@@ -767,7 +767,7 @@ impl Workspace {
                 state.replace(replacement, window, cx);
             });
         }
-        let position = vim_engine::byte_offset_to_position(&outcome.text, outcome.cursor_offset);
+        let mut position = vim_engine::byte_offset_to_position(&outcome.text, outcome.cursor_offset);
         let visual_range = outcome.visual_range.clone();
         editor.update(cx, |state, cx| {
             state.set_cursor_position(position, window, cx);
@@ -778,11 +778,25 @@ impl Workspace {
         if let Some(text) = outcome.effects.clipboard_write.take() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
-        if outcome.effects.undo_requests > 0 {
+        let undo = outcome.effects.undo_requests > 0;
+        let redo = outcome.effects.redo_requests > 0;
+        if undo {
             window.dispatch_action(Box::new(Undo), cx);
         }
-        if outcome.effects.redo_requests > 0 {
+        if redo {
             window.dispatch_action(Box::new(Redo), cx);
+        }
+        if undo || redo {
+            // The editor's history restored text and cursor: re-seed the
+            // engine so its next command starts from the restored state.
+            if let Some((_, text, line, column)) = self.vim_editor_context(cx) {
+                position = Position::new(line as u32, column as u32);
+                let offset = vim_engine::position_to_byte_offset(&text, position);
+                if let Some(engine) = self.vim_engine.as_mut() {
+                    engine.sync_cursor(&text, offset);
+                    outcome.summary = engine.summary();
+                }
+            }
         }
 
         self.vim_insert_mode = outcome.summary.insert;

@@ -78,7 +78,7 @@ impl VimEngine {
         }
     }
 
-    fn summary(&self) -> VimModeSummary {
+    pub(super) fn summary(&self) -> VimModeSummary {
         let mode = self.state.mode();
         VimModeSummary {
             insert: matches!(mode, Mode::Insert | Mode::Replace),
@@ -514,8 +514,9 @@ impl VimBufferMut for VimMirror {
 #[cfg(test)]
 mod tests {
     use super::{
-        Key, KeyKind, Keystroke, Modifiers, Position, VimEngine, VisualKind, byte_offset_to_position,
-        keystroke_to_key, position_to_byte_offset, text_diff, visual_range_for,
+        Key, KeyKind, Keystroke, Mode, Modifiers, Position, VimEngine, VisualKind,
+        byte_offset_to_position, keystroke_to_key, position_to_byte_offset, text_diff,
+        visual_range_for,
     };
 
     fn stroke(key: &str) -> Keystroke {
@@ -641,5 +642,281 @@ mod tests {
         let (range, replacement) = text_diff("aé🎉z", &outcome.text).unwrap();
         assert_eq!(range, 1..3);
         assert_eq!(replacement, "");
+    }
+
+    /// Drives the engine like the GPUI integration does: re-seed the cursor
+    /// from the host before every key and let the host place text the engine
+    /// declines in insert mode.
+    struct Session {
+        engine: VimEngine,
+        text: String,
+        cursor: usize,
+    }
+
+    impl Session {
+        fn new(text: &str) -> Self {
+            Self {
+                engine: VimEngine::new(),
+                text: text.to_string(),
+                cursor: 0,
+            }
+        }
+
+        fn feed(&mut self, keys: &str) {
+            for c in keys.chars() {
+                self.feed_key(Key::char(c));
+            }
+        }
+
+        fn feed_key(&mut self, key: Key) {
+            self.engine.sync_cursor(&self.text, self.cursor);
+            let printable = key.printable_char();
+            let outcome = self.engine.handle_key(&self.text, key);
+            if outcome.consumed {
+                self.text = outcome.text;
+                self.cursor = outcome.cursor_offset;
+            } else if outcome.summary.insert {
+                if let Some(c) = printable {
+                    self.text.insert(self.cursor, c);
+                    self.cursor += c.len_utf8();
+                }
+            }
+            self.engine.sync_cursor(&self.text, self.cursor);
+        }
+
+        fn mode(&self) -> Mode {
+            self.engine.state.mode()
+        }
+    }
+
+    #[test]
+    fn normal_mode_motions_and_counts() {
+        let mut s = Session::new("one two\nthree four\nfive");
+        s.feed("w");
+        assert_eq!(s.cursor, 4);
+        s.feed("2w");
+        assert_eq!(s.cursor, 14);
+        s.feed("b");
+        assert_eq!(s.cursor, 8);
+        s.feed("e");
+        assert_eq!(s.cursor, 12);
+        s.feed("ge");
+        assert_eq!(s.cursor, 6);
+        s.feed("$");
+        assert_eq!(s.cursor, 6);
+        s.feed("0");
+        assert_eq!(s.cursor, 0);
+        s.feed("G");
+        assert_eq!(s.cursor, 19);
+        s.feed("gg");
+        assert_eq!(s.cursor, 0);
+        s.feed("j");
+        assert_eq!(s.cursor, 8);
+        s.feed_key(Key::named("right"));
+        assert_eq!(s.cursor, 9);
+        s.feed_key(Key::named("left"));
+        assert_eq!(s.cursor, 8);
+
+        let mut s = Session::new("  indented");
+        s.feed("$");
+        assert_eq!(s.cursor, 9);
+        s.feed("^");
+        assert_eq!(s.cursor, 2);
+
+        let mut s = Session::new("if (x) {\n  y();\n}");
+        s.feed("%");
+        assert_eq!(s.cursor, 5);
+        s.feed("%");
+        assert_eq!(s.cursor, 3);
+    }
+
+    #[test]
+    fn normal_mode_operators() {
+        let mut s = Session::new("foo bar baz");
+        s.feed("dw");
+        assert_eq!(s.text, "bar baz");
+
+        let mut s = Session::new("foo bar baz");
+        s.feed("de");
+        assert_eq!(s.text, " bar baz");
+
+        let mut s = Session::new("one\ntwo\nthree");
+        s.feed("dd");
+        assert_eq!(s.text, "two\nthree");
+
+        let mut s = Session::new("one\ntwo\nthree");
+        s.feed("2dd");
+        assert_eq!(s.text, "three");
+
+        let mut s = Session::new("foo bar");
+        s.feed("cw");
+        assert!(matches!(s.mode(), Mode::Insert));
+        s.feed("baz");
+        s.feed_key(Key::escape());
+        assert_eq!(s.text, "baz bar");
+
+        let mut s = Session::new("hello world");
+        s.feed("C");
+        s.feed("bye");
+        s.feed_key(Key::escape());
+        assert_eq!(s.text, "bye");
+    }
+
+    #[test]
+    fn normal_mode_edits_and_registers() {
+        let mut s = Session::new("abcdef");
+        s.feed("x");
+        assert_eq!(s.text, "bcdef");
+        s.feed("2x");
+        assert_eq!(s.text, "def");
+
+        let mut s = Session::new("abc");
+        s.feed("lX");
+        assert_eq!(s.text, "bc");
+
+        let mut s = Session::new("abc");
+        s.feed("s");
+        s.feed("z");
+        s.feed_key(Key::escape());
+        assert_eq!(s.text, "zbc");
+
+        let mut s = Session::new("one\ntwo");
+        s.feed("S");
+        s.feed("x");
+        s.feed_key(Key::escape());
+        assert_eq!(s.text, "x\ntwo");
+
+        let mut s = Session::new("hello");
+        s.feed("lD");
+        assert_eq!(s.text, "h");
+
+        let mut s = Session::new("ab");
+        s.feed("YP");
+        assert_eq!(s.text, "ab\nab");
+
+        let mut s = Session::new("abc");
+        s.feed("rz");
+        assert_eq!(s.text, "zbc");
+
+        let mut s = Session::new("one\ntwo");
+        s.feed("J");
+        assert_eq!(s.text, "one two");
+
+        let mut s = Session::new("one\ntwo");
+        s.feed(">>");
+        assert_eq!(s.text, "    one\ntwo");
+        s.feed("<<");
+        assert_eq!(s.text, "one\ntwo");
+
+        let mut s = Session::new("ab");
+        s.feed("xp");
+        assert_eq!(s.text, "ba");
+
+        let mut s = Session::new("one\ntwo\nthree");
+        s.feed("yy");
+        s.feed("p");
+        assert_eq!(s.text, "one\none\ntwo\nthree");
+
+        let mut s = Session::new("one\ntwo");
+        s.feed("\"ayy");
+        s.feed("\"ap");
+        assert_eq!(s.text, "one\none\ntwo");
+
+        let mut s = Session::new("one\ntwo\nthree");
+        s.feed("dd\"1p");
+        assert_eq!(s.text, "two\none\nthree");
+    }
+
+    #[test]
+    fn find_motions_repeat_and_count() {
+        let mut s = Session::new("a-b-a-b-a");
+        s.feed("fa");
+        assert_eq!(s.cursor, 4);
+        s.feed(";");
+        assert_eq!(s.cursor, 8);
+        s.feed(",");
+        assert_eq!(s.cursor, 4);
+        s.feed("ta");
+        assert_eq!(s.cursor, 7);
+        s.feed("Fa");
+        assert_eq!(s.cursor, 4);
+        s.feed("0");
+        s.feed("2fa");
+        assert_eq!(s.cursor, 8);
+        s.feed("2T-");
+        assert_eq!(s.cursor, 6);
+    }
+
+    #[test]
+    fn visual_mode_operators() {
+        let mut s = Session::new("abcdef");
+        s.feed("vl");
+        assert!(matches!(s.mode(), Mode::Visual { .. }));
+        s.feed("d");
+        assert_eq!(s.text, "cdef");
+
+        let mut s = Session::new("one\ntwo\nthree");
+        s.feed("Vj");
+        s.feed("d");
+        assert_eq!(s.text, "three");
+
+        let mut s = Session::new("abc");
+        s.feed("vly");
+        s.feed("$p");
+        assert_eq!(s.text, "abcab");
+
+        let mut s = Session::new("abcdef");
+        s.feed("vllc");
+        s.feed("z");
+        s.feed_key(Key::escape());
+        assert_eq!(s.text, "zdef");
+
+        let mut s = Session::new("one\ntwo");
+        s.feed("V>");
+        assert_eq!(s.text, "    one\ntwo");
+
+        let mut s = Session::new("one\ntwo");
+        s.feed("Vj>");
+        assert_eq!(s.text, "    one\n    two");
+    }
+
+    #[test]
+    fn insert_mode_transitions() {
+        let mut s = Session::new("bc");
+        s.feed("ia");
+        s.feed_key(Key::escape());
+        assert_eq!(s.text, "abc");
+
+        let mut s = Session::new("bc");
+        s.feed("ax");
+        s.feed_key(Key::escape());
+        assert_eq!(s.text, "bxc");
+
+        let mut s = Session::new("bc");
+        s.feed("Ax");
+        s.feed_key(Key::escape());
+        assert_eq!(s.text, "bcx");
+
+        let mut s = Session::new("bc");
+        s.feed("ox");
+        s.feed_key(Key::escape());
+        assert_eq!(s.text, "bc\nx");
+
+        let mut s = Session::new("bc");
+        s.feed("Ox");
+        s.feed_key(Key::escape());
+        assert_eq!(s.text, "x\nbc");
+    }
+
+    #[test]
+    fn undo_and_redo_are_requested_from_the_host() {
+        let mut engine = VimEngine::new();
+        engine.sync_cursor("abc", 0);
+        engine.handle_key("abc", Key::char('x'));
+        engine.sync_cursor("bc", 0);
+        let outcome = engine.handle_key("bc", Key::char('u'));
+        assert_eq!(outcome.effects.undo_requests, 1);
+        let outcome = engine.handle_key("bc", Key::ctrl_char('r'));
+        assert_eq!(outcome.effects.redo_requests, 1);
     }
 }
