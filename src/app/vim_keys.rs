@@ -755,9 +755,42 @@ impl Workspace {
             &text,
             Position::new(line as u32, column as u32),
         );
+        // Viewport in lines, from the editor's scroll offset and geometry.
+        let fallback_line_height = self.settings.editor_font_size as f32
+            * self.settings.editor_line_spacing_percent as f32
+            / 100.0;
+        let (scroll_y, line_height, visible_rows) = {
+            let state = editor.read(cx);
+            let line_height = state
+                .line_height()
+                .map(|height| height.as_f32())
+                .unwrap_or(fallback_line_height)
+                .max(1.0);
+            (
+                state.scroll_offset().y.as_f32(),
+                line_height,
+                (state.input_bounds().size.height.as_f32() / line_height).max(1.0) as usize,
+            )
+        };
+        let first_line = (scroll_y / line_height).max(0.0) as usize;
+        let last_line = first_line + visible_rows.saturating_sub(1);
+        let clipboard = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text());
+        let buffer_name = self
+            .active()
+            .map(|document| match &document.path {
+                Some(path) => path.display().to_string(),
+                None => document.title.clone(),
+            })
+            .unwrap_or_default();
+
         let engine = self
             .vim_engine
             .get_or_insert_with(vim_engine::VimEngine::new);
+        engine.set_viewport(Some((first_line, last_line)));
+        engine.set_clipboard_read(clipboard);
+        engine.set_buffer_name(buffer_name);
         if vim_engine::insert_mode_chord_passthrough(engine.summary().insert, &event.keystroke) {
             // Insert-mode chords (Ctrl-r redo, Ctrl-a select all, ...) stay
             // with the editor, exactly as before vimcore.
@@ -813,6 +846,14 @@ impl Workspace {
                 }
             }
         }
+        Self::apply_vimcore_scroll(
+            &editor,
+            &outcome,
+            first_line,
+            visible_rows,
+            line_height,
+            cx,
+        );
 
         self.vim_insert_mode = outcome.summary.insert;
         self.vim_visual_linewise = outcome.summary.visual_linewise;
@@ -821,14 +862,71 @@ impl Workspace {
             .visual
             .then(|| (position.line as usize, position.character as usize));
         self.status = self.vimcore_status_text(&outcome.summary);
+        if let Some(message) = outcome.effects.status_message.take() {
+            self.status = message;
+        }
         if outcome.consumed {
             window.prevent_default();
             cx.stop_propagation();
         }
         cx.notify();
+
+        // Ex host commands run last: `:q` may drop the document this key was
+        // aimed at.
+        if outcome.effects.save_requests > 0 {
+            self.save_active(window, cx);
+        }
+        if outcome.effects.close_requests > 0 {
+            self.close_active(window, cx);
+        }
+    }
+
+    fn apply_vimcore_scroll(
+        editor: &Entity<EditorState>,
+        outcome: &vim_engine::VimKeyOutcome,
+        first_line: usize,
+        visible_rows: usize,
+        line_height: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let mut top = first_line;
+        if let Some(delta) = outcome.effects.scroll_lines {
+            let new_top = (top as i64 + delta as i64).max(0) as usize;
+            top = new_top;
+            editor.update(cx, |state, cx| {
+                state.set_scroll_y_f64(new_top as f64 * line_height as f64, cx);
+            });
+        }
+        if let Some((line, anchor)) = outcome.effects.scroll_to_line {
+            let bottom = top + visible_rows.saturating_sub(1);
+            let target = match anchor {
+                vim_engine::ScrollAnchor::Top => line,
+                vim_engine::ScrollAnchor::Center => line.saturating_sub(visible_rows / 2),
+                vim_engine::ScrollAnchor::Bottom => {
+                    line.saturating_sub(visible_rows.saturating_sub(1))
+                }
+                vim_engine::ScrollAnchor::Cursor => {
+                    if line < top {
+                        line
+                    } else if line > bottom {
+                        line.saturating_sub(visible_rows.saturating_sub(1))
+                    } else {
+                        top
+                    }
+                }
+            };
+            if target != top {
+                editor.update(cx, |state, cx| {
+                    state.set_scroll_y_f64(target as f64 * line_height as f64, cx);
+                });
+            }
+        }
     }
 
     fn vimcore_status_text(&self, summary: &VimModeSummary) -> String {
+        if let Some(line) = &summary.command_line {
+            return line.clone();
+        }
         let prefix = if self.settings.ui_language == "es" {
             "Modo Vim"
         } else {

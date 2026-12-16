@@ -19,6 +19,8 @@ use vimcore::{
 
 use super::*;
 
+pub(super) use vimcore::host::ScrollAnchor;
+
 /// Whether the vimcore path is enabled (`APIARY_VIMCORE=1`). Cached: the
 /// environment does not change while the app runs.
 pub(super) fn enabled() -> bool {
@@ -32,6 +34,8 @@ pub(super) struct VimEngine {
     state: VimState,
     clipboard: Option<String>,
     last_text: Option<String>,
+    viewport: Option<(usize, usize)>,
+    buffer_name: String,
 }
 
 impl VimEngine {
@@ -40,7 +44,26 @@ impl VimEngine {
             state: VimState::new(),
             clipboard: None,
             last_text: None,
+            viewport: None,
+            buffer_name: String::new(),
         }
+    }
+
+    /// Adopt the host's visible line range for scroll motions (`H`/`M`/`L`,
+    /// `C-d`, `zz`, ...). `None` means the whole buffer is visible.
+    pub(super) fn set_viewport(&mut self, viewport: Option<(usize, usize)>) {
+        self.viewport = viewport;
+    }
+
+    /// Seed the system clipboard contents read at key time; `"+` register
+    /// operations read from here.
+    pub(super) fn set_clipboard_read(&mut self, text: Option<String>) {
+        self.clipboard = text;
+    }
+
+    /// Name used by `:w` and the `"%` register.
+    pub(super) fn set_buffer_name(&mut self, name: String) {
+        self.buffer_name = name;
     }
 
     /// Align the engine with the host before a key. Normal mode always adopts
@@ -98,9 +121,13 @@ impl VimEngine {
     }
 
     fn host_for(&self, mirror: &VimMirror) -> VimHostAdapter {
+        let line_count = mirror.line_count();
         VimHostAdapter {
             clipboard: self.clipboard.clone(),
-            line_count: mirror.line_count(),
+            viewport: self
+                .viewport
+                .unwrap_or((0, line_count.saturating_sub(1))),
+            buffer_name: self.buffer_name.clone(),
             ..VimHostAdapter::default()
         }
     }
@@ -135,6 +162,12 @@ impl VimEngine {
             visual_linewise: matches!(mode, Mode::Visual { kind: VisualKind::Line }),
             indicator: mode.indicator(),
             showcmd: self.state.showcmd(),
+            command_line: match mode {
+                Mode::CommandLine { prompt } => {
+                    Some(format!("{prompt}{}", self.state.cmdline.buffer))
+                }
+                _ => None,
+            },
         }
     }
 
@@ -165,6 +198,8 @@ pub(super) struct VimModeSummary {
     pub(super) visual_linewise: bool,
     pub(super) indicator: &'static str,
     pub(super) showcmd: String,
+    /// Active `:`/`/`/`?` prompt line, ready to display as-is.
+    pub(super) command_line: Option<String>,
 }
 
 /// Translate a GPUI keystroke into a vimcore key.
@@ -434,15 +469,31 @@ pub(super) struct VimHostAdapter {
     pub(super) clipboard_write: Option<String>,
     pub(super) undo_requests: usize,
     pub(super) redo_requests: usize,
-    line_count: usize,
+    pub(super) save_requests: usize,
+    pub(super) close_requests: usize,
+    pub(super) scroll_to_line: Option<(usize, ScrollAnchor)>,
+    pub(super) scroll_lines: Option<i32>,
+    pub(super) status_message: Option<String>,
+    buffer_name: String,
+    viewport: (usize, usize),
 }
 
 impl VimHost for VimHostAdapter {
     fn viewport(&self) -> (usize, usize) {
-        (0, self.line_count.saturating_sub(1))
+        self.viewport
     }
 
-    fn scroll_to_line(&mut self, _line: usize) {}
+    fn scroll_to_line(&mut self, line: usize) {
+        self.scroll_to_line = Some((line, ScrollAnchor::Cursor));
+    }
+
+    fn scroll_to_line_anchored(&mut self, line: usize, anchor: ScrollAnchor) {
+        self.scroll_to_line = Some((line, anchor));
+    }
+
+    fn scroll_lines(&mut self, lines: i32) {
+        self.scroll_lines = Some(lines);
+    }
 
     fn clipboard_write(&mut self, text: &str) {
         self.clipboard_write = Some(text.to_string());
@@ -457,9 +508,37 @@ impl VimHost for VimHostAdapter {
         _matches: &[Range<usize>],
         _current: Option<Range<usize>>,
     ) {
+        // The gpui editor exposes no arbitrary highlight-range API; the
+        // cursor landing on the match is the visible feedback for now.
     }
 
-    fn begin_undo_group(&mut self, _id: u64, _cursor_offset: usize) {}
+    fn begin_undo_group(&mut self, _id: u64, _cursor_offset: usize) {
+        // The editor's native undo stack stays authoritative: every key is
+        // flushed as one `replace`, so it already yields one undo entry.
+        // Merging whole insert sessions needs an editor-side transaction API.
+    }
+
+    fn save(&mut self) {
+        self.save_requests += 1;
+    }
+
+    fn request_close(&mut self) {
+        self.close_requests += 1;
+    }
+
+    fn request_close_forced(&mut self, _forced: bool) {
+        // Route both through the safe close path: `:q!` must never discard
+        // unsaved work without the app's confirmation dialog.
+        self.close_requests += 1;
+    }
+
+    fn status_message(&mut self, message: &str) {
+        self.status_message = Some(message.to_string());
+    }
+
+    fn buffer_name(&self) -> &str {
+        &self.buffer_name
+    }
 
     fn undo(&mut self) -> Option<usize> {
         self.undo_requests += 1;
@@ -581,9 +660,9 @@ impl VimBufferMut for VimMirror {
 #[cfg(test)]
 mod tests {
     use super::{
-        Key, KeyKind, Keystroke, Mode, Modifiers, Position, VimEngine, VisualKind,
-        byte_offset_to_position, insert_mode_chord_passthrough, keystroke_to_key,
-        position_to_byte_offset, text_diff, visual_range_for,
+        Key, KeyKind, Keystroke, Mode, Modifiers, Position, ScrollAnchor, VimEngine,
+        VimKeyOutcome, VisualKind, byte_offset_to_position, insert_mode_chord_passthrough,
+        keystroke_to_key, position_to_byte_offset, text_diff, visual_range_for,
     };
 
     fn stroke(key: &str) -> Keystroke {
@@ -718,6 +797,7 @@ mod tests {
         engine: VimEngine,
         text: String,
         cursor: usize,
+        last: Option<VimKeyOutcome>,
     }
 
     impl Session {
@@ -726,6 +806,7 @@ mod tests {
                 engine: VimEngine::new(),
                 text: text.to_string(),
                 cursor: 0,
+                last: None,
             }
         }
 
@@ -740,20 +821,25 @@ mod tests {
             let printable = key.printable_char();
             let named_enter =
                 matches!(&key.kind, KeyKind::Named(name) if name.as_str() == "enter");
-            let outcome = self.engine.handle_key(&self.text, key);
+            let mut outcome = self.engine.handle_key(&self.text, key);
             if outcome.consumed {
-                self.text = outcome.text;
+                self.text = outcome.text.clone();
                 self.cursor = outcome.cursor_offset;
             } else if outcome.summary.insert {
                 let placed = printable
                     .map(|c| c.to_string())
                     .or_else(|| named_enter.then(|| "\n".to_string()));
                 if let Some(text) = placed {
-                    let inserted = self.engine.insert_text(&outcome.text, &text);
-                    self.text = inserted.text;
-                    self.cursor = inserted.cursor_offset;
+                    outcome = self.engine.insert_text(&outcome.text, &text);
+                    self.text = outcome.text.clone();
+                    self.cursor = outcome.cursor_offset;
                 }
             }
+            self.last = Some(outcome);
+        }
+
+        fn last(&self) -> &VimKeyOutcome {
+            self.last.as_ref().expect("a key was fed")
         }
 
         fn mode(&self) -> Mode {
@@ -1066,5 +1152,59 @@ mod tests {
         assert!(insert_mode_chord_passthrough(true, &ctrl_r));
         assert!(!insert_mode_chord_passthrough(false, &ctrl_r));
         assert!(!insert_mode_chord_passthrough(true, &stroke("a")));
+    }
+
+    #[test]
+    fn host_services_record_effects() {
+        let mut s = Session::new("one\ntwo\nthree");
+        s.feed("zz");
+        assert_eq!(
+            s.last().effects.scroll_to_line,
+            Some((0, ScrollAnchor::Center))
+        );
+
+        let mut s = Session::new("one\ntwo\nthree");
+        s.feed_key(Key::ctrl_char('e'));
+        assert_eq!(s.last().effects.scroll_lines, Some(1));
+
+        let mut s = Session::new("0\n1\n2\n3\n4\n5\n6");
+        s.engine.set_viewport(Some((3, 5)));
+        s.feed("L");
+        assert_eq!(s.cursor, s.text.find("5").unwrap());
+
+        let mut s = Session::new("abc");
+        s.engine.set_buffer_name("test.yaml".into());
+        s.feed(":w");
+        s.feed_key(Key::enter());
+        assert_eq!(s.last().effects.save_requests, 1);
+
+        let mut s = Session::new("abc");
+        s.feed(":q");
+        s.feed_key(Key::enter());
+        assert_eq!(s.last().effects.close_requests, 1);
+    }
+
+    #[test]
+    fn command_line_edits_and_reports_errors() {
+        let mut s = Session::new("abc");
+        s.feed(":");
+        assert_eq!(s.last().summary.command_line.as_deref(), Some(":"));
+        s.feed("s/b/X/");
+        assert_eq!(s.last().summary.command_line.as_deref(), Some(":s/b/X/"));
+        s.feed_key(Key::enter());
+        assert_eq!(s.text, "aXc");
+
+        let mut s = Session::new("abc");
+        s.feed(":bogus");
+        s.feed_key(Key::enter());
+        assert!(s.last().effects.status_message.is_some());
+    }
+
+    #[test]
+    fn clipboard_register_reads_host_clipboard() {
+        let mut s = Session::new("abc");
+        s.engine.set_clipboard_read(Some("ZZ".into()));
+        s.feed("\"+p");
+        assert_eq!(s.text, "aZZbc");
     }
 }
