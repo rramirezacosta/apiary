@@ -31,6 +31,7 @@ pub(super) fn enabled() -> bool {
 pub(super) struct VimEngine {
     state: VimState,
     clipboard: Option<String>,
+    last_text: Option<String>,
 }
 
 impl VimEngine {
@@ -38,24 +39,54 @@ impl VimEngine {
         Self {
             state: VimState::new(),
             clipboard: None,
+            last_text: None,
         }
     }
 
-    /// Point the engine cursor at the host cursor before feeding a key.
+    /// Align the engine with the host before a key. Normal mode always adopts
+    /// the host cursor (clicks, undo, document switches). Insert/replace mode
+    /// keeps the engine's cursor while the host agrees with it, because
+    /// re-seeding would clamp a line-end insert position back onto the last
+    /// character; a host-side move or external edit (mouse, IME) is adopted.
+    pub(super) fn prepare_key(&mut self, text: &str, cursor_offset: usize) {
+        let insert = matches!(self.state.mode(), Mode::Insert | Mode::Replace);
+        let host_moved =
+            cursor_offset != self.state.cursor_offset() || self.last_text.as_deref() != Some(text);
+        if !insert || host_moved {
+            self.sync_cursor(text, cursor_offset);
+        }
+        self.last_text = Some(text.to_string());
+    }
+
+    /// Point the engine cursor at the host cursor.
     pub(super) fn sync_cursor(&mut self, text: &str, offset: usize) {
         let mirror = VimMirror::new(text);
         self.state.set_cursor_offset(&mirror, offset);
+    }
+
+    /// Place typed text through the engine (printable keys it declined in
+    /// insert/replace mode). Records the text for `.`/macro replay and runs
+    /// it through the insert pipeline so replace-mode overwrite and the
+    /// insert-session replica stay correct.
+    pub(super) fn insert_text(&mut self, text: &str, typed: &str) -> VimKeyOutcome {
+        self.state.record_typed_text(typed);
+        let mut mirror = VimMirror::new(text);
+        let mut host = self.host_for(&mirror);
+        {
+            let mut ctx = Ctx {
+                buf: &mut mirror,
+                host: &mut host,
+            };
+            self.state.insert_text_at_cursor(&mut ctx, typed);
+        }
+        self.finish(mirror, host, true)
     }
 
     /// Feed one keystroke over a mirror of `text` and report what the caller
     /// must apply back to the editor.
     pub(super) fn handle_key(&mut self, text: &str, key: Key) -> VimKeyOutcome {
         let mut mirror = VimMirror::new(text);
-        let mut host = VimHostAdapter {
-            clipboard: self.clipboard.clone(),
-            line_count: mirror.line_count(),
-            ..VimHostAdapter::default()
-        };
+        let mut host = self.host_for(&mirror);
         let consumed = {
             let mut ctx = Ctx {
                 buf: &mut mirror,
@@ -63,11 +94,29 @@ impl VimEngine {
             };
             self.state.handle_key(&mut ctx, key) == KeyResult::Consumed
         };
+        self.finish(mirror, host, consumed)
+    }
+
+    fn host_for(&self, mirror: &VimMirror) -> VimHostAdapter {
+        VimHostAdapter {
+            clipboard: self.clipboard.clone(),
+            line_count: mirror.line_count(),
+            ..VimHostAdapter::default()
+        }
+    }
+
+    fn finish(
+        &mut self,
+        mirror: VimMirror,
+        mut host: VimHostAdapter,
+        consumed: bool,
+    ) -> VimKeyOutcome {
         if let Some(written) = host.clipboard_write.take() {
             self.clipboard = Some(written.clone());
             host.clipboard_write = Some(written);
         }
         let text = mirror.text;
+        self.last_text = Some(text.clone());
         VimKeyOutcome {
             consumed,
             cursor_offset: self.state.cursor_offset(),
@@ -211,6 +260,24 @@ fn named_key(key: &str) -> Option<&'static str> {
         "delete" => "delete",
         _ => return None,
     })
+}
+
+/// The text the host editor would place for a key the engine declined in
+/// insert/replace mode: the printable character, or a newline for Enter.
+pub(super) fn host_text_for_key(key: &Key) -> Option<String> {
+    key.printable_char().map(|c| c.to_string()).or_else(|| {
+        matches!(&key.kind, KeyKind::Named(name) if name == "enter").then(|| "\n".to_string())
+    })
+}
+
+/// In insert/replace mode, modifier chords stay with the host editor
+/// (Ctrl-r redo, Ctrl-a select all, ...) exactly as before vimcore: only
+/// plain keys, Escape, navigation and editing keys reach the engine.
+pub(super) fn insert_mode_chord_passthrough(insert: bool, keystroke: &Keystroke) -> bool {
+    insert
+        && (keystroke.modifiers.control
+            || keystroke.modifiers.alt
+            || keystroke.modifiers.platform)
 }
 
 /// Shift fallback for platforms that do not resolve `key_char`.
@@ -515,8 +582,8 @@ impl VimBufferMut for VimMirror {
 mod tests {
     use super::{
         Key, KeyKind, Keystroke, Mode, Modifiers, Position, VimEngine, VisualKind,
-        byte_offset_to_position, keystroke_to_key, position_to_byte_offset, text_diff,
-        visual_range_for,
+        byte_offset_to_position, insert_mode_chord_passthrough, keystroke_to_key,
+        position_to_byte_offset, text_diff, visual_range_for,
     };
 
     fn stroke(key: &str) -> Keystroke {
@@ -669,19 +736,24 @@ mod tests {
         }
 
         fn feed_key(&mut self, key: Key) {
-            self.engine.sync_cursor(&self.text, self.cursor);
+            self.engine.prepare_key(&self.text, self.cursor);
             let printable = key.printable_char();
+            let named_enter =
+                matches!(&key.kind, KeyKind::Named(name) if name.as_str() == "enter");
             let outcome = self.engine.handle_key(&self.text, key);
             if outcome.consumed {
                 self.text = outcome.text;
                 self.cursor = outcome.cursor_offset;
             } else if outcome.summary.insert {
-                if let Some(c) = printable {
-                    self.text.insert(self.cursor, c);
-                    self.cursor += c.len_utf8();
+                let placed = printable
+                    .map(|c| c.to_string())
+                    .or_else(|| named_enter.then(|| "\n".to_string()));
+                if let Some(text) = placed {
+                    let inserted = self.engine.insert_text(&outcome.text, &text);
+                    self.text = inserted.text;
+                    self.cursor = inserted.cursor_offset;
                 }
             }
-            self.engine.sync_cursor(&self.text, self.cursor);
         }
 
         fn mode(&self) -> Mode {
@@ -906,6 +978,11 @@ mod tests {
         s.feed("Ox");
         s.feed_key(Key::escape());
         assert_eq!(s.text, "x\nbc");
+
+        let mut s = Session::new("  bc");
+        s.feed("Ix");
+        s.feed_key(Key::escape());
+        assert_eq!(s.text, "  xbc");
     }
 
     #[test]
@@ -918,5 +995,76 @@ mod tests {
         assert_eq!(outcome.effects.undo_requests, 1);
         let outcome = engine.handle_key("bc", Key::ctrl_char('r'));
         assert_eq!(outcome.effects.redo_requests, 1);
+    }
+
+    #[test]
+    fn replace_mode_overwrites_characters() {
+        let mut s = Session::new("abc");
+        s.feed("Rxy");
+        s.feed_key(Key::escape());
+        assert_eq!(s.text, "xyc");
+    }
+
+    #[test]
+    fn insert_mode_editing_keys() {
+        // Backspace deletes the previous character, including multibyte ones.
+        let mut s = Session::new("");
+        s.feed("iHé");
+        s.feed_key(Key::backspace());
+        assert_eq!(s.text, "H");
+
+        // Left arrow repositions the cursor for the next typed character.
+        let mut s = Session::new("");
+        s.feed("iab");
+        s.feed_key(Key::named("left"));
+        s.feed("x");
+        assert_eq!(s.text, "axb");
+
+        // Delete removes the character under the cursor.
+        let mut s = Session::new("");
+        s.feed("iab");
+        s.feed_key(Key::named("left"));
+        s.feed_key(Key::named("delete"));
+        assert_eq!(s.text, "a");
+
+        // Enter splits the line.
+        let mut s = Session::new("");
+        s.feed("ia");
+        s.feed_key(Key::enter());
+        s.feed("b");
+        s.feed_key(Key::escape());
+        assert_eq!(s.text, "a\nb");
+    }
+
+    #[test]
+    fn typed_text_repeats_with_dot() {
+        let mut s = Session::new("x");
+        s.feed("ia");
+        s.feed_key(Key::escape());
+        s.feed(".");
+        assert_eq!(s.text, "aax");
+    }
+
+    #[test]
+    fn unicode_paragraph_roundtrip() {
+        let mut s = Session::new("x");
+        s.feed("iHéllo 🎉");
+        s.feed_key(Key::escape());
+        assert_eq!(s.text, "Héllo 🎉x");
+    }
+
+    #[test]
+    fn insert_mode_chords_stay_with_the_host() {
+        let ctrl_r = Keystroke {
+            key: "r".into(),
+            modifiers: Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            ..Keystroke::default()
+        };
+        assert!(insert_mode_chord_passthrough(true, &ctrl_r));
+        assert!(!insert_mode_chord_passthrough(false, &ctrl_r));
+        assert!(!insert_mode_chord_passthrough(true, &stroke("a")));
     }
 }

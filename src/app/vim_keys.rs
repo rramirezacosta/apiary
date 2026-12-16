@@ -758,8 +758,23 @@ impl Workspace {
         let engine = self
             .vim_engine
             .get_or_insert_with(vim_engine::VimEngine::new);
-        engine.sync_cursor(&text, cursor_offset);
+        if vim_engine::insert_mode_chord_passthrough(engine.summary().insert, &event.keystroke) {
+            // Insert-mode chords (Ctrl-r redo, Ctrl-a select all, ...) stay
+            // with the editor, exactly as before vimcore.
+            return;
+        }
+        engine.prepare_key(&text, cursor_offset);
+        let typed = vim_engine::host_text_for_key(&key);
         let mut outcome = engine.handle_key(&text, key);
+        if !outcome.consumed && outcome.summary.insert {
+            // The engine declined a printable (or Enter) in insert/replace
+            // mode: place it through the engine so replace-mode overwrite,
+            // the insert-session replica and `.` repeat stay correct, and
+            // consume it so the editor does not insert it twice.
+            if let Some(typed) = typed {
+                outcome = engine.insert_text(&outcome.text, &typed);
+            }
+        }
 
         if let Some((range, replacement)) = vim_engine::text_diff(&text, &outcome.text) {
             editor.update(cx, |state, cx| {
