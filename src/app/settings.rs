@@ -265,6 +265,7 @@ impl Workspace {
             self.vim_insert_mode = false;
             self.vim_anchor = None;
             self.vim_visual_linewise = false;
+            self.vim_engine = None;
             self.vim_clear_pending();
             save_settings(&self.settings);
             self.status = if self.settings.vim_mode {

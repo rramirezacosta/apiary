@@ -1,0 +1,645 @@
+//! vimcore-backed Vim engine (Phase 1 scaffolding).
+//!
+//! Only routed to when `APIARY_VIMCORE` is set in the environment; the
+//! hand-written engine in `crate::vim` stays the default until parity is
+//! reached. vimcore is host-agnostic, so this module adapts the GPUI editor
+//! text to `VimBuffer`/`VimBufferMut` and collects host side effects for the
+//! caller to apply.
+
+use std::ops::Range;
+use std::sync::OnceLock;
+
+use vimcore::{
+    buffer::{VimBuffer, VimBufferMut},
+    host::VimHost,
+    key::{Key, KeyKind, Modifiers as VimModifiers},
+    mode::{Mode, VisualKind},
+    state::{Ctx, KeyResult, VimState},
+};
+
+use super::*;
+
+/// Whether the vimcore path is enabled (`APIARY_VIMCORE=1`). Cached: the
+/// environment does not change while the app runs.
+pub(super) fn enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("APIARY_VIMCORE").map(|v| v != "0").unwrap_or(false))
+}
+
+/// Long-lived engine session: one `VimState` per workspace (registers, marks
+/// and pending command state survive between keys).
+pub(super) struct VimEngine {
+    state: VimState,
+    clipboard: Option<String>,
+}
+
+impl VimEngine {
+    pub(super) fn new() -> Self {
+        Self {
+            state: VimState::new(),
+            clipboard: None,
+        }
+    }
+
+    /// Point the engine cursor at the host cursor before feeding a key.
+    pub(super) fn sync_cursor(&mut self, text: &str, offset: usize) {
+        let mirror = VimMirror::new(text);
+        self.state.set_cursor_offset(&mirror, offset);
+    }
+
+    /// Feed one keystroke over a mirror of `text` and report what the caller
+    /// must apply back to the editor.
+    pub(super) fn handle_key(&mut self, text: &str, key: Key) -> VimKeyOutcome {
+        let mut mirror = VimMirror::new(text);
+        let mut host = VimHostAdapter {
+            clipboard: self.clipboard.clone(),
+            line_count: mirror.line_count(),
+            ..VimHostAdapter::default()
+        };
+        let consumed = {
+            let mut ctx = Ctx {
+                buf: &mut mirror,
+                host: &mut host,
+            };
+            self.state.handle_key(&mut ctx, key) == KeyResult::Consumed
+        };
+        if let Some(written) = host.clipboard_write.take() {
+            self.clipboard = Some(written.clone());
+            host.clipboard_write = Some(written);
+        }
+        let text = mirror.text;
+        VimKeyOutcome {
+            consumed,
+            cursor_offset: self.state.cursor_offset(),
+            visual_range: self.visual_range(&text),
+            summary: self.summary(),
+            text,
+            effects: host,
+        }
+    }
+
+    fn summary(&self) -> VimModeSummary {
+        let mode = self.state.mode();
+        VimModeSummary {
+            insert: matches!(mode, Mode::Insert | Mode::Replace),
+            visual: matches!(mode, Mode::Visual { .. }),
+            visual_linewise: matches!(mode, Mode::Visual { kind: VisualKind::Line }),
+            indicator: mode.indicator(),
+            showcmd: self.state.showcmd(),
+        }
+    }
+
+    fn visual_range(&self, text: &str) -> Option<Range<usize>> {
+        let (anchor, cursor, kind) = self.state.visual_selection()?;
+        Some(visual_range_for(text, anchor, cursor, kind))
+    }
+}
+
+/// What one engine keypress means for the GPUI editor.
+pub(super) struct VimKeyOutcome {
+    /// The engine used the key; the host must not process it further.
+    pub(super) consumed: bool,
+    /// Buffer text after the key (equals the input text when unchanged).
+    pub(super) text: String,
+    /// Engine cursor as a UTF-8 byte offset into `text`.
+    pub(super) cursor_offset: usize,
+    /// Selection to show while in visual mode.
+    pub(super) visual_range: Option<Range<usize>>,
+    pub(super) summary: VimModeSummary,
+    pub(super) effects: VimHostAdapter,
+}
+
+/// Mode data the status bar needs, independent of vimcore types.
+pub(super) struct VimModeSummary {
+    pub(super) insert: bool,
+    pub(super) visual: bool,
+    pub(super) visual_linewise: bool,
+    pub(super) indicator: &'static str,
+    pub(super) showcmd: String,
+}
+
+/// Translate a GPUI keystroke into a vimcore key.
+pub(super) fn keystroke_to_key(keystroke: &Keystroke) -> Option<Key> {
+    let modifiers = VimModifiers {
+        control: keystroke.modifiers.control,
+        alt: keystroke.modifiers.alt,
+        shift: keystroke.modifiers.shift,
+        platform: keystroke.modifiers.platform,
+    };
+    if keystroke.key == "space" {
+        return Some(Key {
+            modifiers,
+            kind: KeyKind::Char(' '),
+        });
+    }
+    if let Some(name) = named_key(&keystroke.key) {
+        return Some(Key {
+            modifiers,
+            kind: KeyKind::Named(name.to_string()),
+        });
+    }
+    // Prefer the platform-resolved character: with shift held, `key` is the
+    // printed key ("g") while `key_char` is what was typed ("G"). vimcore
+    // canonicalizes plain char keys by dropping shift, so the resolved
+    // character must already carry it.
+    let key_char = keystroke
+        .key_char
+        .as_deref()
+        .filter(|text| text.chars().count() == 1);
+    let mut chars = match key_char {
+        Some(text) => text.chars(),
+        None => {
+            let shifted = if keystroke.modifiers.shift && !keystroke.modifiers.control && !keystroke.modifiers.alt && !keystroke.modifiers.platform {
+                keystroke.key.chars().next().map(shifted_char)
+            } else {
+                None
+            };
+            return match shifted {
+                Some(c) => Some(Key {
+                    modifiers,
+                    kind: KeyKind::Char(c),
+                }),
+                None => single_char_key(&keystroke.key, modifiers),
+            };
+        }
+    };
+    let c = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    let modifiers = if modifiers.control || modifiers.alt || modifiers.platform {
+        modifiers
+    } else {
+        VimModifiers {
+            shift: false,
+            ..modifiers
+        }
+    };
+    Some(Key {
+        modifiers,
+        kind: KeyKind::Char(c),
+    })
+}
+
+fn single_char_key(key: &str, modifiers: VimModifiers) -> Option<Key> {
+    let mut chars = key.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    Some(Key {
+        modifiers,
+        kind: KeyKind::Char(c),
+    })
+}
+
+/// GPUI key names → the lowercase names vimcore's tables use.
+fn named_key(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "escape" => "escape",
+        "enter" => "enter",
+        "backspace" => "backspace",
+        "tab" => "tab",
+        "arrowleft" => "left",
+        "arrowright" => "right",
+        "arrowup" => "up",
+        "arrowdown" => "down",
+        "home" => "home",
+        "end" => "end",
+        "pageup" => "pageup",
+        "pagedown" => "pagedown",
+        "delete" => "delete",
+        _ => return None,
+    })
+}
+
+/// Shift fallback for platforms that do not resolve `key_char`.
+fn shifted_char(c: char) -> char {
+    match c {
+        'a'..='z' => c.to_ascii_uppercase(),
+        '1' => '!',
+        '2' => '@',
+        '3' => '#',
+        '4' => '$',
+        '5' => '%',
+        '6' => '^',
+        '7' => '&',
+        '8' => '*',
+        '9' => '(',
+        '0' => ')',
+        '-' => '_',
+        '=' => '+',
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        ';' => ':',
+        '\'' => '"',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        '`' => '~',
+        _ => c,
+    }
+}
+
+/// Minimal single-range diff: the byte range of `old` to replace and the
+/// replacement text. Both ends are char boundaries.
+pub(super) fn text_diff(old: &str, new: &str) -> Option<(Range<usize>, String)> {
+    if old == new {
+        return None;
+    }
+    let old_bytes = old.as_bytes();
+    let new_bytes = new.as_bytes();
+    let mut prefix = 0;
+    while prefix < old_bytes.len()
+        && prefix < new_bytes.len()
+        && old_bytes[prefix] == new_bytes[prefix]
+    {
+        prefix += 1;
+    }
+    while prefix > 0 && (!old.is_char_boundary(prefix) || !new.is_char_boundary(prefix)) {
+        prefix -= 1;
+    }
+    let mut suffix = 0;
+    while suffix < old_bytes.len() - prefix
+        && suffix < new_bytes.len() - prefix
+        && old_bytes[old_bytes.len() - 1 - suffix] == new_bytes[new_bytes.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    while suffix > 0
+        && (!old.is_char_boundary(old_bytes.len() - suffix)
+            || !new.is_char_boundary(new_bytes.len() - suffix))
+    {
+        suffix -= 1;
+    }
+    Some((
+        prefix..old_bytes.len() - suffix,
+        new[prefix..new_bytes.len() - suffix].to_string(),
+    ))
+}
+
+/// Byte offset → GPUI `Position` (line, char column).
+pub(super) fn byte_offset_to_position(text: &str, offset: usize) -> Position {
+    let offset = floor_char_boundary(text, offset);
+    let before = &text[..offset];
+    let line = before.matches('\n').count();
+    let line_start = before.rfind('\n').map(|index| index + 1).unwrap_or(0);
+    let character = text[line_start..offset].chars().count();
+    Position::new(line as u32, character as u32)
+}
+
+/// GPUI `Position` (line, char column) → byte offset.
+pub(super) fn position_to_byte_offset(text: &str, position: Position) -> usize {
+    let mut line_start = 0;
+    for _ in 0..position.line {
+        let Some(newline) = text[line_start..].find('\n') else {
+            return text.len();
+        };
+        line_start += newline + 1;
+    }
+    let line_end = text[line_start..]
+        .find('\n')
+        .map(|index| line_start + index)
+        .unwrap_or(text.len());
+    let line_text = &text[line_start..line_end];
+    let within_line = line_text
+        .char_indices()
+        .nth(position.character as usize)
+        .map(|(byte, _)| byte)
+        .unwrap_or(line_text.len());
+    line_start + within_line
+}
+
+fn floor_char_boundary(text: &str, offset: usize) -> usize {
+    let mut offset = offset.min(text.len());
+    while offset > 0 && !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
+/// Vim's inclusive visual selection as a byte range for the editor.
+pub(super) fn visual_range_for(
+    text: &str,
+    anchor: usize,
+    cursor: usize,
+    kind: VisualKind,
+) -> Range<usize> {
+    let (start, end) = if anchor <= cursor {
+        (anchor, cursor)
+    } else {
+        (cursor, anchor)
+    };
+    match kind {
+        VisualKind::Line => {
+            let start = line_start_of(text, start);
+            let end_line_start = line_start_of(text, end);
+            let end = text[end_line_start..]
+                .find('\n')
+                .map(|index| end_line_start + index + 1)
+                .unwrap_or(text.len());
+            start..end
+        }
+        VisualKind::Char | VisualKind::Block => start..inclusive_end(text, end),
+    }
+}
+
+fn inclusive_end(text: &str, offset: usize) -> usize {
+    text.get(offset..)
+        .and_then(|rest| rest.chars().next())
+        .map(|c| offset + c.len_utf8())
+        .unwrap_or(text.len())
+}
+
+fn line_start_of(text: &str, offset: usize) -> usize {
+    text[..floor_char_boundary(text, offset)]
+        .rfind('\n')
+        .map(|index| index + 1)
+        .unwrap_or(0)
+}
+
+/// Host side effects collected during one keypress, applied by the caller
+/// once the engine call returns.
+#[derive(Default)]
+pub(super) struct VimHostAdapter {
+    clipboard: Option<String>,
+    pub(super) clipboard_write: Option<String>,
+    pub(super) undo_requests: usize,
+    pub(super) redo_requests: usize,
+    line_count: usize,
+}
+
+impl VimHost for VimHostAdapter {
+    fn viewport(&self) -> (usize, usize) {
+        (0, self.line_count.saturating_sub(1))
+    }
+
+    fn scroll_to_line(&mut self, _line: usize) {}
+
+    fn clipboard_write(&mut self, text: &str) {
+        self.clipboard_write = Some(text.to_string());
+    }
+
+    fn clipboard_read(&self) -> Option<String> {
+        self.clipboard.clone()
+    }
+
+    fn set_search_highlights(
+        &mut self,
+        _matches: &[Range<usize>],
+        _current: Option<Range<usize>>,
+    ) {
+    }
+
+    fn begin_undo_group(&mut self, _id: u64, _cursor_offset: usize) {}
+
+    fn undo(&mut self) -> Option<usize> {
+        self.undo_requests += 1;
+        None
+    }
+
+    fn redo(&mut self) -> Option<usize> {
+        self.redo_requests += 1;
+        None
+    }
+}
+
+/// Text mirror handed to the engine for one keypress. Owning the text keeps
+/// the buffer and host borrows disjoint, which `Ctx` requires.
+struct VimMirror {
+    text: String,
+}
+
+impl VimMirror {
+    fn new(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+        }
+    }
+}
+
+impl VimBuffer for VimMirror {
+    fn len(&self) -> usize {
+        self.text.len()
+    }
+
+    fn line_count(&self) -> usize {
+        if self.text.is_empty() {
+            1
+        } else if self.text.ends_with('\n') {
+            self.text.split('\n').count() - 1
+        } else {
+            self.text.split('\n').count()
+        }
+    }
+
+    fn char_at(&self, offset: usize) -> Option<char> {
+        if offset > self.text.len() || !self.text.is_char_boundary(offset) {
+            return None;
+        }
+        self.text[offset..].chars().next()
+    }
+
+    fn prev_char_offset(&self, offset: usize) -> Option<usize> {
+        if offset == 0 || offset > self.text.len() || !self.text.is_char_boundary(offset) {
+            return None;
+        }
+        self.text[..offset]
+            .chars()
+            .next_back()
+            .map(|c| offset - c.len_utf8())
+    }
+
+    fn line_range(&self, line: usize) -> Range<usize> {
+        let mut start = 0;
+        for (index, part) in self.text.split('\n').enumerate() {
+            if index == line {
+                let end = if start + part.len() < self.text.len() {
+                    start + part.len() + 1
+                } else {
+                    self.text.len()
+                };
+                return start..end;
+            }
+            start += part.len() + 1;
+        }
+        self.text.len()..self.text.len()
+    }
+
+    fn offset_to_line(&self, offset: usize) -> usize {
+        let offset = floor_char_boundary(&self.text, offset);
+        self.text[..offset].split('\n').count() - 1
+    }
+
+    fn slice(&self, range: Range<usize>) -> String {
+        self.text.get(range).unwrap_or("").to_string()
+    }
+}
+
+impl VimBufferMut for VimMirror {
+    fn insert_text(&mut self, offset: usize, text: &str) -> bool {
+        if offset > self.text.len() || !self.text.is_char_boundary(offset) {
+            return false;
+        }
+        self.text.insert_str(offset, text);
+        true
+    }
+
+    fn delete_range(&mut self, range: Range<usize>) -> bool {
+        if range.start > range.end
+            || range.end > self.text.len()
+            || !self.text.is_char_boundary(range.start)
+            || !self.text.is_char_boundary(range.end)
+        {
+            return false;
+        }
+        self.text.replace_range(range, "");
+        true
+    }
+
+    fn replace_range(&mut self, range: Range<usize>, text: &str) -> bool {
+        if range.start > range.end
+            || range.end > self.text.len()
+            || !self.text.is_char_boundary(range.start)
+            || !self.text.is_char_boundary(range.end)
+        {
+            return false;
+        }
+        self.text.replace_range(range, text);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Key, KeyKind, Keystroke, Modifiers, Position, VimEngine, VisualKind, byte_offset_to_position,
+        keystroke_to_key, position_to_byte_offset, text_diff, visual_range_for,
+    };
+
+    fn stroke(key: &str) -> Keystroke {
+        Keystroke {
+            key: key.to_string(),
+            ..Keystroke::default()
+        }
+    }
+
+    #[test]
+    fn text_diff_finds_the_minimal_range() {
+        assert_eq!(text_diff("same", "same"), None);
+        assert_eq!(text_diff("foo bar", "bar"), Some((0..4, String::new())));
+        assert_eq!(text_diff("abc", "abXc"), Some((2..2, "X".to_string())));
+        assert_eq!(text_diff("aéz", "az"), Some((1..3, String::new())));
+        assert_eq!(
+            text_diff("hello", "hello world"),
+            Some((5..5, " world".to_string()))
+        );
+        assert_eq!(text_diff("x🎉y", "xy"), Some((1..5, String::new())));
+    }
+
+    #[test]
+    fn offsets_roundtrip_on_unicode() {
+        let text = "aéz\n🎉x\n\nlast";
+        for (offset, _) in text
+            .char_indices()
+            .chain(std::iter::once((text.len(), '\0')))
+        {
+            let position = byte_offset_to_position(text, offset);
+            assert_eq!(
+                position_to_byte_offset(text, position),
+                offset,
+                "offset {offset}"
+            );
+        }
+        // Mid-character offsets floor instead of panicking.
+        assert_eq!(byte_offset_to_position(text, 2), Position::new(0, 1));
+    }
+
+    #[test]
+    fn keystrokes_translate_to_vim_keys() {
+        assert_eq!(
+            keystroke_to_key(&stroke("escape")).unwrap().kind,
+            KeyKind::Named("escape".into())
+        );
+        assert_eq!(
+            keystroke_to_key(&stroke("arrowleft")).unwrap().kind,
+            KeyKind::Named("left".into())
+        );
+        assert_eq!(
+            keystroke_to_key(&stroke("space")).unwrap().kind,
+            KeyKind::Char(' ')
+        );
+        assert_eq!(
+            keystroke_to_key(&stroke("a")).unwrap().kind,
+            KeyKind::Char('a')
+        );
+
+        let shifted = Keystroke {
+            key: "g".into(),
+            key_char: Some("G".into()),
+            modifiers: Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        };
+        let key = keystroke_to_key(&shifted).unwrap();
+        assert_eq!(key.kind, KeyKind::Char('G'));
+        assert!(!key.modifiers.shift);
+
+        let ctrl_r = Keystroke {
+            key: "r".into(),
+            modifiers: Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            ..Keystroke::default()
+        };
+        let key = keystroke_to_key(&ctrl_r).unwrap();
+        assert_eq!(key.kind, KeyKind::Char('r'));
+        assert!(key.modifiers.control);
+    }
+
+    #[test]
+    fn visual_range_is_inclusive_and_linewise_expands() {
+        let text = "one\ntwo\nthree";
+        assert_eq!(visual_range_for(text, 0, 1, VisualKind::Char), 0..2);
+        assert_eq!(visual_range_for(text, 1, 0, VisualKind::Char), 0..2);
+        assert_eq!(visual_range_for(text, 0, 4, VisualKind::Line), 0..8);
+    }
+
+    #[test]
+    fn engine_executes_an_operator_over_the_mirror() {
+        let mut engine = VimEngine::new();
+        engine.sync_cursor("foo bar", 0);
+        let outcome = engine.handle_key("foo bar", Key::char('d'));
+        assert!(outcome.consumed);
+        assert_eq!(outcome.text, "foo bar");
+        let outcome = engine.handle_key("foo bar", Key::char('w'));
+        assert!(outcome.consumed);
+        assert_eq!(outcome.text, "bar");
+        assert_eq!(outcome.cursor_offset, 0);
+    }
+
+    #[test]
+    fn insert_mode_declines_printable_keys_to_the_host() {
+        let mut engine = VimEngine::new();
+        engine.sync_cursor("abc", 0);
+        assert!(engine.handle_key("abc", Key::char('i')).consumed);
+        let outcome = engine.handle_key("abc", Key::char('x'));
+        assert!(!outcome.consumed);
+        assert!(outcome.summary.insert);
+        assert_eq!(outcome.text, "abc");
+    }
+
+    #[test]
+    fn unicode_edits_stay_on_char_boundaries() {
+        let mut engine = VimEngine::new();
+        engine.sync_cursor("aé🎉z", 1);
+        let outcome = engine.handle_key("aé🎉z", Key::char('x'));
+        assert_eq!(outcome.text, "a🎉z");
+        let (range, replacement) = text_diff("aé🎉z", &outcome.text).unwrap();
+        assert_eq!(range, 1..3);
+        assert_eq!(replacement, "");
+    }
+}

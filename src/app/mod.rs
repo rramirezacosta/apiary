@@ -530,6 +530,7 @@ pub struct Workspace {
     vim_expect_find: Option<(char, Option<usize>)>,
     vim_anchor: Option<(usize, usize)>,
     vim_visual_linewise: bool,
+    vim_engine: Option<VimEngine>,
 }
 
 
@@ -1054,6 +1055,7 @@ impl Workspace {
             vim_expect_find: None,
             vim_anchor: None,
             vim_visual_linewise: false,
+            vim_engine: None,
         };
 
         let restore_active_file = workspace.settings.active_file.clone();
@@ -1706,9 +1708,11 @@ impl Render for Workspace {
 
 pub(crate) use self::settings::{AppSettings, load_settings};
 use self::settings::{save_settings, settings_path};
+use self::vim_engine::VimEngine;
 
 #[cfg(test)]
 mod tests;
+mod vim_engine;
 mod vim_keys;
 mod requests;
 mod documents;

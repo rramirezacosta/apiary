@@ -1,6 +1,7 @@
 //! Vim key handling for the document editor.
 
 use super::*;
+use super::vim_engine::{self, VimModeSummary};
 
 impl Workspace {
     pub(super) fn vim_clear_pending(&mut self) {
@@ -306,6 +307,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !self.settings.vim_mode {
+            return;
+        }
+        if vim_engine::enabled() {
+            self.vimcore_key_down(event, window, cx);
             return;
         }
         let modifiers = &event.keystroke.modifiers;
@@ -730,6 +735,82 @@ impl Workspace {
         }
         self.status = self.vim_status_text();
         cx.notify();
+    }
+
+    /// vimcore path (Phase 1): feed the key through the engine, then mirror
+    /// its text, cursor and selection back into the editor.
+    fn vimcore_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((editor, text, line, column)) = self.vim_editor_context(cx) else {
+            return;
+        };
+        let Some(key) = vim_engine::keystroke_to_key(&event.keystroke) else {
+            return;
+        };
+        let cursor_offset = vim_engine::position_to_byte_offset(
+            &text,
+            Position::new(line as u32, column as u32),
+        );
+        let engine = self
+            .vim_engine
+            .get_or_insert_with(vim_engine::VimEngine::new);
+        engine.sync_cursor(&text, cursor_offset);
+        let mut outcome = engine.handle_key(&text, key);
+
+        if let Some((range, replacement)) = vim_engine::text_diff(&text, &outcome.text) {
+            editor.update(cx, |state, cx| {
+                state.set_selected_range(range, cx);
+                state.replace(replacement, window, cx);
+            });
+        }
+        let position = vim_engine::byte_offset_to_position(&outcome.text, outcome.cursor_offset);
+        let visual_range = outcome.visual_range.clone();
+        editor.update(cx, |state, cx| {
+            state.set_cursor_position(position, window, cx);
+            if let Some(range) = visual_range {
+                state.set_selected_range(range, cx);
+            }
+        });
+        if let Some(text) = outcome.effects.clipboard_write.take() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        if outcome.effects.undo_requests > 0 {
+            window.dispatch_action(Box::new(Undo), cx);
+        }
+        if outcome.effects.redo_requests > 0 {
+            window.dispatch_action(Box::new(Redo), cx);
+        }
+
+        self.vim_insert_mode = outcome.summary.insert;
+        self.vim_visual_linewise = outcome.summary.visual_linewise;
+        self.vim_anchor = outcome
+            .summary
+            .visual
+            .then(|| (position.line as usize, position.character as usize));
+        self.status = self.vimcore_status_text(&outcome.summary);
+        if outcome.consumed {
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+        cx.notify();
+    }
+
+    fn vimcore_status_text(&self, summary: &VimModeSummary) -> String {
+        let prefix = if self.settings.ui_language == "es" {
+            "Modo Vim"
+        } else {
+            "Vim mode"
+        };
+        let mut status = format!("{prefix} · {}", summary.indicator);
+        if !summary.showcmd.is_empty() {
+            status.push_str(" · ");
+            status.push_str(&summary.showcmd);
+        }
+        status
     }
 
     pub(super) fn vim_move_after_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
