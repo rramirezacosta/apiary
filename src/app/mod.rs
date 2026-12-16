@@ -1,0 +1,1718 @@
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        OnceLock,
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use directories::ProjectDirs;
+use notify::Watcher as _;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::{
+    base::input::{Diagnostic, DiagnosticSeverity, Position},
+    component::{
+        alert::Alert,
+        button::{Button, ButtonVariants as _},
+        checkbox::Checkbox,
+        clipboard::Clipboard,
+        dialog::{DialogAction, DialogClose, DialogFooter},
+        h_flex,
+        input::{Editor, EditorState, Input, InputEvent, InputState, Redo, Undo},
+        kbd::Kbd,
+        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
+        resizable::{h_resizable, resizable_panel, ResizableState},
+        switch::Switch,
+        text::TextView,
+        theme::{ActiveTheme as _, Theme, ThemeMode},
+        v_flex,
+        window_corner_radii,
+        Disableable as _,
+        Icon,
+        Selectable as _,
+        Sizable as _,
+        WindowExt as _,
+    },
+    InteractiveElement as _,
+    StatefulInteractiveElement as _,
+    prelude::FluentBuilder as _,
+    *,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    api::{self, ApiInfo, AuthInput, Operation},
+    design::{breakpoint, chrome, motion, opacity},
+    formats::{
+        convert_document, file_stem, language_for_path, language_from_string,
+        language_from_string_checked,
+    },
+    i18n::ui_text,
+    openapi_lsp::{OpenApiDefinitionProvider, OpenApiFormatCodeActionProvider},
+    response::parse_response,
+    spec::{self, Format, SpecDocument},
+    theme::{ThemePreset, apply_theme_preset},
+    ui::{
+        code_block, empty_state, example_code_block, method_badge, method_color, micro_label,
+        page_title, panel_card, parameter_row, request_body_media_types, required_badge,
+        response_body_preview, response_code_block, response_copy_buttons, response_status_chips,
+        schema_code_line, section_label_owned, selected_request_content_type, settings_row,
+        settings_section_header, settings_segmented_control, status_chip, status_color, tab_shell,
+        visible_schema_tree_lines, RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
+    },
+    vim::{
+        VimMotion, vim_append_position, vim_apply_lines, vim_apply_operator, vim_apply_range,
+        vim_clamp_position, vim_delete_characters, vim_find_char, vim_first_nonblank_column,
+        vim_inclusive_end, vim_join_lines, vim_line_len, vim_motion_for_char, vim_motion_target,
+        vim_next_offset, vim_offset_of, vim_put, vim_replace_chars, vim_shift_lines,
+        vim_shifted_char,
+    },
+    window_controls::{
+        WindowControl, WindowControlsLayout, WindowControlsPosition, system_window_controls_layout,
+    },
+};
+
+const WORKSPACE_CONTEXT: &str = "ApiaryWorkspace";
+const STARTER_DOCUMENT: &str = "openapi: 3.1.0\ninfo:\n  title: Untitled API\n  version: 1.0.0\npaths: {}\n";
+const SAMPLE_DOCUMENT: &str = "openapi: 3.1.0\ninfo:\n  title: Pet Store\n  version: 1.0.0\n  description: A small API to explore endpoint documentation and schemas.\nservers:\n  - url: https://petstore.example.com\npaths:\n  /pets:\n    get:\n      summary: List pets\n      tags: [Pets]\n      parameters:\n        - name: limit\n          in: query\n          required: false\n          schema:\n            type: integer\n            default: 20\n      responses:\n        '200':\n          description: A page of pets\n          content:\n            application/json:\n              schema:\n                type: array\n                items:\n                  $ref: '#/components/schemas/Pet'\ncomponents:\n  schemas:\n    Pet:\n      type: object\n      required: [id, name]\n      properties:\n        id:\n          type: integer\n        name:\n          type: string\n";
+const TRY_IT_RESPONSE_LIMIT: usize = 1024 * 1024;
+const URL_IMPORT_RESPONSE_LIMIT: usize = 5 * 1024 * 1024;
+const SCHEMA_PAGE_SIZE: usize = 100;
+const EDITOR_FONT_SIZE_MIN: u8 = 10;
+const EDITOR_FONT_SIZE_MAX: u8 = 24;
+const EDITOR_LINE_SPACING_MIN: u8 = 100;
+const EDITOR_LINE_SPACING_MAX: u8 = 200;
+static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+
+async fn read_bounded_response(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<(Vec<u8>, bool), String> {
+    let mut body = Vec::with_capacity(limit.min(64 * 1024));
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| error.without_url().to_string())?
+    {
+        if append_bounded_chunk(&mut body, &chunk, limit) {
+            return Ok((body, true));
+        }
+    }
+    Ok((body, false))
+}
+
+fn append_bounded_chunk(body: &mut Vec<u8>, chunk: &[u8], limit: usize) -> bool {
+    let available = limit.saturating_sub(body.len());
+    let copied = available.min(chunk.len());
+    body.extend_from_slice(&chunk[..copied]);
+    copied < chunk.len()
+}
+
+fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let (temporary_path, mut file) = loop {
+        let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temporary_path = parent.join(format!(".apiary-{}-{sequence}.tmp", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary_path)
+        {
+            Ok(file) => break (temporary_path, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let result = (|| {
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        if cfg!(windows) && path.exists() {
+            fs::remove_file(path)?;
+        }
+        fs::rename(&temporary_path, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary_path);
+    }
+    result
+}
+
+actions!(apiary, [
+    NewDocument,
+    OpenDocument,
+    OpenUrl,
+    SaveDocument,
+    SaveDocumentAs,
+    ExportJson,
+    ExportYaml,
+    ConvertToJson,
+    ConvertToYaml,
+    CloseDocument,
+    FormatDocument,
+    ValidateRemoteRefs,
+    TogglePreview,
+    ToggleProblems,
+    ToggleTheme,
+    ShowSettings,
+    LoadSample,
+    ShowAbout,
+    ShowCommandPalette,
+    DismissOverlay,
+    ShowShortcuts,
+    FocusEditorPane,
+    FocusPreviewPane,
+    SplitPanes,
+]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PaneLayout {
+    Split,
+    Editor,
+    Preview,
+}
+
+fn is_preview_visible(
+    pane_layout: PaneLayout,
+    show_preview: bool,
+    welcome_screen: bool,
+    narrow_window: bool,
+) -> bool {
+    match pane_layout {
+        PaneLayout::Split => !welcome_screen && show_preview && !narrow_window,
+        PaneLayout::Editor => false,
+        PaneLayout::Preview => !welcome_screen,
+    }
+}
+
+fn toggle_preview_layout(
+    pane_layout: PaneLayout,
+    show_preview: bool,
+    welcome_screen: bool,
+    narrow_window: bool,
+) -> (PaneLayout, bool) {
+    let preview_visible = is_preview_visible(
+        pane_layout,
+        show_preview,
+        welcome_screen,
+        narrow_window,
+    );
+    if narrow_window {
+        (
+            if preview_visible {
+                PaneLayout::Editor
+            } else {
+                PaneLayout::Preview
+            },
+            show_preview,
+        )
+    } else if preview_visible {
+        (PaneLayout::Editor, false)
+    } else {
+        (PaneLayout::Split, true)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PaletteCommand {
+    NewDocument,
+    OpenFile,
+    OpenUrl,
+    Save,
+    SaveAs,
+    Format,
+    TogglePreview,
+    FocusEditor,
+    FocusPreview,
+    SplitView,
+    ToggleProblems,
+    ToggleTheme,
+    Settings,
+    LoadSample,
+    Shortcuts,
+}
+
+impl PaletteCommand {
+    const ALL: [Self; 15] = [
+        Self::NewDocument,
+        Self::OpenFile,
+        Self::OpenUrl,
+        Self::Save,
+        Self::SaveAs,
+        Self::Format,
+        Self::TogglePreview,
+        Self::FocusEditor,
+        Self::FocusPreview,
+        Self::SplitView,
+        Self::ToggleProblems,
+        Self::ToggleTheme,
+        Self::Settings,
+        Self::LoadSample,
+        Self::Shortcuts,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::NewDocument => "New document",
+            Self::OpenFile => "Open file",
+            Self::OpenUrl => "Open URL",
+            Self::Save => "Save",
+            Self::SaveAs => "Save as",
+            Self::Format => "Format document",
+            Self::TogglePreview => "Toggle preview",
+            Self::FocusEditor => "Focus editor",
+            Self::FocusPreview => "Focus preview",
+            Self::SplitView => "Split view",
+            Self::ToggleProblems => "Toggle problems",
+            Self::ToggleTheme => "Toggle theme",
+            Self::Settings => "Settings",
+            Self::LoadSample => "Load Pet Store sample",
+            Self::Shortcuts => "Keyboard shortcuts",
+        }
+    }
+
+    fn shortcut(self) -> Option<&'static str> {
+        match self {
+            Self::NewDocument => Some("N"),
+            Self::OpenFile => Some("O"),
+            Self::Save => Some("S"),
+            Self::SaveAs => Some("Shift+S"),
+            Self::TogglePreview => Some("Alt+P"),
+            _ => None,
+        }
+    }
+}
+
+fn matching_palette_commands(query: &str) -> Vec<PaletteCommand> {
+    let query = query.trim().to_lowercase();
+    PaletteCommand::ALL
+        .into_iter()
+        .filter(|command| command.label().to_lowercase().contains(&query))
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PreviewSection {
+    #[default]
+    Endpoints,
+    Schemas,
+    History,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SettingsSection {
+    #[default]
+    Appearance,
+    Interface,
+    Editor,
+    Requests,
+}
+
+struct Document {
+    id: u64,
+    title: String,
+    path: Option<PathBuf>,
+    language: &'static str,
+    editor: Entity<EditorState>,
+    saved_contents: String,
+    dirty: bool,
+    external_change: bool,
+    diagnostics: Vec<Diagnostic>,
+    spec_diagnostics: Vec<spec::Diagnostic>,
+    spec_document: Option<SpecDocument>,
+    api_info: Option<ApiInfo>,
+    operations: Vec<Operation>,
+    selected_operation: usize,
+    expanded_operations: HashSet<usize>,
+    collapsed_tags: HashSet<String>,
+    try_it_open: bool,
+    collapsed_schemas: HashSet<String>,
+    collapsed_schema_nodes: HashSet<String>,
+    schema_display_limit: usize,
+    validation_generation: u64,
+    /// True while a debounced validation for this document is in flight.
+    validation_pending: bool,
+    _subscription: Subscription,
+    _observation: Subscription,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct DocumentDraft {
+    path: Option<PathBuf>,
+    title: String,
+    language: String,
+    contents: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct RequestHistoryEntry {
+    method: String,
+    url: String,
+    status: String,
+    timestamp: u64,
+    operation_path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SettingsFeedback {
+    is_error: bool,
+    message: String,
+}
+
+impl SettingsFeedback {
+    fn success(message: impl Into<String>) -> Self {
+        Self {
+            is_error: false,
+            message: message.into(),
+        }
+    }
+
+    fn error(message: impl Into<String>) -> Self {
+        Self {
+            is_error: true,
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RequestSection {
+    #[default]
+    Params,
+    Body,
+    Headers,
+    Auth,
+    Vars,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RequestResponseSection {
+    #[default]
+    Response,
+    Headers,
+    Timeline,
+}
+
+struct RequestParamRow {
+    location: String,
+    name: String,
+    name_input: Option<Entity<InputState>>,
+    value_input: Entity<InputState>,
+    enabled: bool,
+    custom: bool,
+}
+
+struct RequestHeaderRow {
+    name_input: Entity<InputState>,
+    value_input: Entity<InputState>,
+    enabled: bool,
+}
+
+struct RequestTab {
+    id: u64,
+    document_id: u64,
+    operation_index: usize,
+    method: String,
+    operation_path: String,
+    summary: String,
+    section: RequestSection,
+    response_section: RequestResponseSection,
+    server_input: Entity<InputState>,
+    params: Vec<RequestParamRow>,
+    headers: Vec<RequestHeaderRow>,
+    body_input: Entity<EditorState>,
+    response_input: Entity<EditorState>,
+    content_type: String,
+    auth_mode: String,
+    auth_name_input: Entity<InputState>,
+    bearer_input: Entity<InputState>,
+    _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone)]
+pub(crate) struct RequestParamRowView {
+    index: usize,
+    location: String,
+    name: String,
+    enabled: bool,
+    custom: bool,
+    required: bool,
+    description: String,
+    value: String,
+    name_input: Option<Entity<InputState>>,
+    value_input: Entity<InputState>,
+}
+
+pub struct Workspace {
+    documents: Vec<Document>,
+    active_document: usize,
+    window_controls_layout: WindowControlsLayout,
+    pending_window_close_discards: HashSet<u64>,
+    title_bar_drag_origin: Option<Point<Pixels>>,
+    next_document_id: u64,
+    pending_documents: Vec<(String, Option<PathBuf>, String, &'static str)>,
+    url_input: Entity<InputState>,
+    server_input: Entity<InputState>,
+    parameter_input: Entity<InputState>,
+    body_input: Entity<EditorState>,
+    selected_content_type: String,
+    bearer_input: Entity<InputState>,
+    auth_mode: String,
+    auth_name_input: Entity<InputState>,
+    operation_filter: Entity<InputState>,
+    endpoint_list_filter: Entity<InputState>,
+    preview_section: PreviewSection,
+    method_filter: String,
+    deprecated_only: bool,
+    diagnostics_open: bool,
+    request_validation_message: String,
+    focused_schema: Option<String>,
+    command_palette_input: Entity<InputState>,
+    command_palette_open: bool,
+    shortcuts_open: bool,
+    pane_layout: PaneLayout,
+    welcome_screen: bool,
+    validation_limit_input: Entity<InputState>,
+    timeout_input: Entity<InputState>,
+    editor_font_size_input: Entity<InputState>,
+    editor_line_spacing_input: Entity<InputState>,
+    settings_feedback: Option<SettingsFeedback>,
+    settings_tab_open: bool,
+    settings_tab_active: bool,
+    settings_section: SettingsSection,
+    runtime: tokio::runtime::Handle,
+    http_client: reqwest::Client,
+    settings: AppSettings,
+    file_watcher: Option<notify::RecommendedWatcher>,
+    watched_directories: HashSet<PathBuf>,
+    draft_save_generation: u64,
+    status: String,
+    request_result: String,
+    response_body_expanded: bool,
+    request_snippet: String,
+    request_history: Vec<RequestHistoryEntry>,
+    request_generation: u64,
+    active_request: Option<tokio::task::JoinHandle<()>>,
+    active_request_document: Option<u64>,
+    active_request_operation: Option<usize>,
+    request_result_document: Option<u64>,
+    request_result_operation: Option<usize>,
+    pending_extra_query: Vec<(String, String)>,
+    pending_extra_headers: Vec<(String, String)>,
+    request_tabs: Vec<RequestTab>,
+    active_request_tab: Option<u64>,
+    next_request_tab_id: u64,
+    request_main_state: Entity<ResizableState>,
+    _request_main_observation: Subscription,
+    selected_response_content_types: HashMap<(u64, usize, String), String>,
+    workspace_main_state: Entity<ResizableState>,
+    _workspace_main_observation: Subscription,
+    focus_handle: FocusHandle,
+    connection_details_open: bool,
+    hovered_document_tab: Option<u64>,
+    hovered_operation: Option<(u64, usize)>,
+    problems_drag_origin: Option<(Point<Pixels>, f32)>,
+    vim_insert_mode: bool,
+    vim_pending_command: Option<char>,
+    vim_register: String,
+    vim_register_linewise: bool,
+    vim_count: Option<usize>,
+    vim_operator_count: Option<usize>,
+    vim_pending_g: bool,
+    vim_expect_replace: bool,
+    vim_expect_find: Option<(char, Option<usize>)>,
+    vim_anchor: Option<(usize, usize)>,
+    vim_visual_linewise: bool,
+}
+
+
+const AUTH_MODES: [&str; 6] = ["none", "bearer", "basic", "header", "query", "cookie"];
+
+fn auth_mode_value(mode: &str) -> &'static str {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "bearer" => "bearer",
+        "basic" => "basic",
+        "header" => "header",
+        "query" => "query",
+        "cookie" => "cookie",
+        _ => "none",
+    }
+}
+
+fn auth_mode_label(mode: &str) -> &'static str {
+    match auth_mode_value(mode) {
+        "bearer" => "Bearer token",
+        "basic" => "Basic auth",
+        "header" => "API key · header",
+        "query" => "API key · query",
+        "cookie" => "API key · cookie",
+        _ => "No authentication",
+    }
+}
+
+fn auth_field_placeholders(mode: &str) -> (&'static str, &'static str) {
+    match auth_mode_value(mode) {
+        "bearer" => ("Bearer token (memory only)", "API-key name"),
+        "basic" => ("username:password (memory only)", "API-key name"),
+        "header" => ("API-key value (memory only)", "Header name"),
+        "query" => ("API-key value (memory only)", "Query parameter name"),
+        "cookie" => ("API-key value (memory only)", "Cookie name"),
+        _ => ("Credential value (memory only)", "API-key name"),
+    }
+}
+
+fn utc_date_from_timestamp(timestamp: u64) -> String {
+    let days = (timestamp / 86_400) as i64;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    if month <= 2 {
+        year += 1;
+    }
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn relative_history_time(timestamp: u64, now: u64, language: &str) -> String {
+    if timestamp == 0 {
+        return String::new();
+    }
+    let spanish = language == "es";
+    if timestamp >= now {
+        return if spanish { "ahora mismo" } else { "just now" }.to_string();
+    }
+    let elapsed = now - timestamp;
+    if elapsed < 60 {
+        return if spanish { "ahora mismo" } else { "just now" }.to_string();
+    }
+    if elapsed < 3_600 {
+        let minutes = elapsed / 60;
+        return if spanish {
+            format!("hace {minutes} min")
+        } else {
+            format!("{minutes} min ago")
+        };
+    }
+    if elapsed < 86_400 {
+        let hours = elapsed / 3_600;
+        return if spanish {
+            format!("hace {hours} h")
+        } else {
+            format!("{hours} h ago")
+        };
+    }
+    let days = elapsed / 86_400;
+    if days < 30 {
+        return if spanish {
+            format!("hace {days} d")
+        } else {
+            format!("{days} d ago")
+        };
+    }
+    utc_date_from_timestamp(timestamp)
+}
+
+fn parameter_seed_value(parameter: &api::Parameter) -> String {
+    let value = parameter
+        .example
+        .as_ref()
+        .or_else(|| parameter.schema.get("default"));
+    match value {
+        Some(serde_json::Value::String(text)) => text.clone(),
+        Some(other) => serde_json::to_string(other).unwrap_or_default(),
+        None => String::new(),
+    }
+}
+
+fn request_parameter_value(schema: &serde_json::Value, raw: &str) -> serde_json::Value {
+    let trimmed = raw.trim();
+    match schema.get("type").and_then(serde_json::Value::as_str) {
+        Some("integer") => trimmed
+            .parse::<i64>()
+            .map(|value| serde_json::json!(value))
+            .unwrap_or_else(|_| serde_json::Value::String(trimmed.to_string())),
+        Some("number") => trimmed
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map(serde_json::Value::Number)
+            .unwrap_or_else(|| serde_json::Value::String(trimmed.to_string())),
+        Some("boolean") => trimmed
+            .parse::<bool>()
+            .map(|value| serde_json::json!(value))
+            .unwrap_or_else(|_| serde_json::Value::String(trimmed.to_string())),
+        Some("array" | "object") => serde_json::from_str(trimmed)
+            .unwrap_or_else(|_| serde_json::Value::String(trimmed.to_string())),
+        _ => serde_json::Value::String(raw.to_string()),
+    }
+}
+
+
+fn ease_out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// (operations, schemas) counts for the bundled Pet Store sample,
+/// computed once from `SAMPLE_DOCUMENT` for the welcome screen card.
+fn sample_stats() -> (usize, usize) {
+    static STATS: OnceLock<(usize, usize)> = OnceLock::new();
+    *STATS.get_or_init(|| {
+        let Ok(value) = serde_yaml::from_str::<serde_json::Value>(SAMPLE_DOCUMENT) else {
+            return (0, 0);
+        };
+        let operations = value
+            .get("paths")
+            .and_then(serde_json::Value::as_object)
+            .map(|paths| {
+                paths
+                    .values()
+                    .map(|item| {
+                        item.as_object()
+                            .map(|methods| methods.len())
+                            .unwrap_or(0)
+                    })
+                    .sum()
+            })
+            .unwrap_or(0);
+        let schemas = api::api_info(&value).schemas.len();
+        (operations, schemas)
+    })
+}
+
+
+fn encode_path_segment(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char)
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+fn request_url_preview(
+    server: &str,
+    path: &str,
+    entries: &[(String, String, String, bool)],
+) -> String {
+    let mut resolved_path = path.to_string();
+    for (location, name, value, enabled) in entries {
+        if *enabled && location == "path" && !value.trim().is_empty() {
+            resolved_path = resolved_path.replace(
+                &format!("{{{name}}}"),
+                &encode_path_segment(value.trim()),
+            );
+        }
+    }
+    let base = server.trim().trim_end_matches('/');
+    let mut url = if base.is_empty() {
+        resolved_path.clone()
+    } else if resolved_path.starts_with('/') {
+        format!("{base}{resolved_path}")
+    } else {
+        format!("{base}/{resolved_path}")
+    };
+    let query = entries
+        .iter()
+        .filter(|(location, name, _, enabled)| {
+            *enabled && location == "query" && !name.trim().is_empty()
+        })
+        .map(|(_, name, value, _)| {
+            format!(
+                "{}={}",
+                url::form_urlencoded::byte_serialize(name.trim().as_bytes())
+                    .collect::<String>(),
+                url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
+            )
+        })
+        .collect::<Vec<_>>();
+    if !query.is_empty() {
+        url.push('?');
+        url.push_str(&query.join("&"));
+    }
+    url
+}
+
+fn request_body_example(
+    operation: &Operation,
+    schemas: &[(String, serde_json::Value)],
+    content_type: &str,
+) -> Option<String> {
+    let media = operation
+        .request_body
+        .as_ref()?
+        .get("content")?
+        .as_object()?
+        .get(content_type)?
+        .clone();
+    let example = api::media_type_example(&media, schemas)?;
+    Some(api::format_example_for_media_type(
+        content_type,
+        &example,
+        media.get("schema"),
+    ))
+}
+
+fn observe_request_input(
+    input: &Entity<InputState>,
+    cx: &mut Context<Workspace>,
+    subscriptions: &mut Vec<Subscription>,
+) {
+    subscriptions.push(cx.observe(input, |this, _, cx| {
+        this.request_validation_message.clear();
+        cx.notify();
+    }));
+}
+
+
+/// Enter/Space activate a focused custom row, mirroring button semantics.
+fn is_activation_key(event: &KeyDownEvent) -> bool {
+    matches!(event.keystroke.key.as_str(), "enter" | "space")
+}
+
+fn drafts_path() -> Option<PathBuf> {
+    settings_path().map(|path| path.with_file_name("drafts.json"))
+}
+
+fn request_history_path() -> Option<PathBuf> {
+    settings_path().map(|path| path.with_file_name("request-history.json"))
+}
+
+fn load_request_history() -> Vec<RequestHistoryEntry> {
+    let Some(path) = request_history_path() else {
+        return Vec::new();
+    };
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_request_history(history: &[RequestHistoryEntry]) {
+    let Some(path) = request_history_path() else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if let Err(error) = fs::create_dir_all(parent)
+        .and_then(|()| serde_json::to_vec_pretty(history).map_err(std::io::Error::other))
+        .and_then(|bytes| atomic_write(&path, &bytes))
+    {
+        eprintln!("Could not save request history: {error}");
+    }
+}
+
+fn load_drafts() -> Vec<DocumentDraft> {
+    let Some(path) = drafts_path() else {
+        return Vec::new();
+    };
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_drafts(drafts: &[DocumentDraft]) {
+    let Some(path) = drafts_path() else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let result = fs::create_dir_all(parent)
+        .and_then(|()| serde_json::to_vec(drafts).map_err(std::io::Error::other))
+        .and_then(|bytes| atomic_write(&path, &bytes));
+    if let Err(error) = result {
+        eprintln!("Could not save recovery drafts: {error}");
+    }
+}
+
+pub(crate) fn install_application_commands(cx: &mut App) {
+    let modifier = if cx.platform_info().is_mac() { "cmd" } else { "ctrl" };
+    cx.bind_keys([
+        KeyBinding::new(if modifier == "cmd" { "cmd-n" } else { "ctrl-n" }, NewDocument, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(if modifier == "cmd" { "cmd-o" } else { "ctrl-o" }, OpenDocument, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(if modifier == "cmd" { "cmd-s" } else { "ctrl-s" }, SaveDocument, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(if modifier == "cmd" { "cmd-shift-s" } else { "ctrl-shift-s" }, SaveDocumentAs, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(if modifier == "cmd" { "cmd-w" } else { "ctrl-w" }, CloseDocument, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(if modifier == "cmd" { "cmd-alt-p" } else { "ctrl-alt-p" }, TogglePreview, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(if modifier == "cmd" { "cmd-shift-p" } else { "ctrl-shift-p" }, ShowCommandPalette, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new("escape", DismissOverlay, Some(WORKSPACE_CONTEXT)),
+    ]);
+
+    cx.set_menus([
+        Menu::new("File").items([
+            MenuItem::action("New", NewDocument),
+            MenuItem::action("Load Pet Store sample", LoadSample),
+            MenuItem::action("Open…", OpenDocument),
+            MenuItem::action("Open URL…", OpenUrl),
+            MenuItem::separator(),
+            MenuItem::action("Save", SaveDocument),
+            MenuItem::action("Save As…", SaveDocumentAs),
+            MenuItem::action("Export JSON…", ExportJson),
+            MenuItem::action("Export YAML…", ExportYaml),
+            MenuItem::action("Convert to JSON", ConvertToJson),
+            MenuItem::action("Convert to YAML", ConvertToYaml),
+            MenuItem::separator(),
+            MenuItem::action("Close", CloseDocument),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::action("Undo", Undo),
+            MenuItem::action("Redo", Redo),
+            MenuItem::action("Format", FormatDocument),
+        ]),
+        Menu::new("Spec").items([MenuItem::action(
+            "Validate with remote references…",
+            ValidateRemoteRefs,
+        )]),
+        Menu::new("View").items([
+            MenuItem::action("Toggle Preview", TogglePreview),
+            MenuItem::action("Focus Editor", FocusEditorPane),
+            MenuItem::action("Focus Preview", FocusPreviewPane),
+            MenuItem::action("Split View", SplitPanes),
+            MenuItem::action("Toggle Problems", ToggleProblems),
+            MenuItem::action("Toggle Theme", ToggleTheme),
+        ]),
+        Menu::new("Help").items([
+            MenuItem::action("Keyboard shortcuts", ShowShortcuts),
+            MenuItem::action("About Apiary", ShowAbout),
+        ]),
+    ]);
+}
+
+impl Workspace {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        runtime: tokio::runtime::Handle,
+        http_client: reqwest::Client,
+        settings: AppSettings,
+    ) -> Self {
+        let window_controls_layout = system_window_controls_layout();
+        let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://…"));
+        let server_input = cx.new(|cx| InputState::new(window, cx).placeholder("Server URL override"));
+        let parameter_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(r#"{"path.id":"123","query.limit":10}"#)
+        });
+        let body_input = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("json")
+                .line_number(settings.show_line_numbers)
+                .default_value("")
+        });
+        let bearer_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx)
+                .placeholder("Credential value (memory only)");
+            state.set_masked(true, window, cx);
+            state
+        });
+        let auth_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("API-key name"));
+        let operation_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search endpoints or schemas"));
+        let endpoint_list_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter endpoints…"));
+        let validation_limit_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(format!("{} MiB", settings.validation_limit_mb))
+        });
+        let timeout_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(format!("{} seconds", settings.request_timeout_seconds))
+        });
+        let editor_font_size_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(format!("{} px", settings.editor_font_size))
+        });
+        let editor_line_spacing_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(format!("{}%", settings.editor_line_spacing_percent))
+        });
+        let command_palette_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search commands…"));
+        let workspace_main_state = cx.new(|_| ResizableState::default());
+        let workspace_main_observation = cx.observe(&workspace_main_state, |_, _, cx| cx.notify());
+        let request_main_state = cx.new(|_| ResizableState::default());
+        let request_main_observation =
+            cx.observe(&request_main_state, |_, _, cx| cx.notify());
+        let (watch_sender, mut watch_receiver) = tokio::sync::mpsc::unbounded_channel();
+        let file_watcher = notify::RecommendedWatcher::new(
+            move |result: notify::Result<notify::Event>| {
+                if let Ok(event) = result {
+                    for path in event.paths {
+                        let _ = watch_sender.send(path);
+                    }
+                }
+            },
+            notify::Config::default(),
+        )
+        .ok();
+        let workspace_entity = cx.entity();
+        cx.spawn(async move |_, cx| {
+            while let Some(path) = watch_receiver.recv().await {
+                let _ = workspace_entity.update(cx, |workspace, cx| {
+                    workspace.mark_external_change(&path, cx);
+                });
+            }
+        })
+        .detach();
+
+        let mut workspace = Self {
+            documents: Vec::new(),
+            active_document: 0,
+            window_controls_layout,
+            pending_window_close_discards: HashSet::new(),
+            title_bar_drag_origin: None,
+            next_document_id: 0,
+            pending_documents: Vec::new(),
+            url_input,
+            server_input,
+            parameter_input,
+            body_input,
+            selected_content_type: String::new(),
+            bearer_input,
+            auth_mode: "none".to_string(),
+            auth_name_input,
+            operation_filter,
+            endpoint_list_filter,
+            preview_section: PreviewSection::default(),
+            method_filter: String::new(),
+            deprecated_only: false,
+            diagnostics_open: false,
+            request_validation_message: String::new(),
+            focused_schema: None,
+            command_palette_input,
+            command_palette_open: false,
+            shortcuts_open: false,
+            pane_layout: PaneLayout::Split,
+            welcome_screen: false,
+            validation_limit_input,
+            timeout_input,
+            editor_font_size_input,
+            editor_line_spacing_input,
+            settings_feedback: None,
+            settings_tab_open: false,
+            settings_tab_active: false,
+            settings_section: SettingsSection::Appearance,
+            runtime,
+            http_client,
+            settings,
+            file_watcher,
+            watched_directories: HashSet::new(),
+            draft_save_generation: 0,
+            status: "Ready".to_string(),
+            request_result: String::new(),
+            response_body_expanded: false,
+            request_snippet: String::new(),
+            request_history: load_request_history(),
+            request_generation: 0,
+            active_request: None,
+            active_request_document: None,
+            active_request_operation: None,
+            request_result_document: None,
+            request_result_operation: None,
+            pending_extra_query: Vec::new(),
+            pending_extra_headers: Vec::new(),
+            request_tabs: Vec::new(),
+            active_request_tab: None,
+            next_request_tab_id: 1,
+            request_main_state,
+            _request_main_observation: request_main_observation,
+            selected_response_content_types: HashMap::new(),
+            workspace_main_state,
+            _workspace_main_observation: workspace_main_observation,
+            focus_handle: cx.focus_handle(),
+            connection_details_open: false,
+            hovered_document_tab: None,
+            hovered_operation: None,
+            problems_drag_origin: None,
+            vim_insert_mode: false,
+            vim_pending_command: None,
+            vim_register: String::new(),
+            vim_register_linewise: false,
+            vim_count: None,
+            vim_operator_count: None,
+            vim_pending_g: false,
+            vim_expect_replace: false,
+            vim_expect_find: None,
+            vim_anchor: None,
+            vim_visual_linewise: false,
+        };
+
+        let restore_active_file = workspace.settings.active_file.clone();
+        let drafts = load_drafts();
+        for path in workspace.settings.open_files.clone() {
+            if let Some(draft) = drafts
+                .iter()
+                .find(|draft| draft.path.as_ref() == Some(&path))
+            {
+                workspace.add_document(
+                    draft.title.clone(),
+                    Some(path.clone()),
+                    draft.contents.clone(),
+                    language_from_string(&draft.language),
+                    window,
+                    cx,
+                );
+                if let Some(document) = workspace
+                    .documents
+                    .iter_mut()
+                    .find(|document| document.path.as_ref() == Some(&path))
+                {
+                    document.dirty = true;
+                }
+            } else if path.is_file() {
+                workspace.open_path(&path, window, cx);
+            }
+        }
+        for draft in drafts.iter().filter(|draft| draft.path.is_none()) {
+            workspace.add_document(
+                draft.title.clone(),
+                None,
+                draft.contents.clone(),
+                language_from_string(&draft.language),
+                window,
+                cx,
+            );
+            if let Some(document) = workspace.documents.last_mut() {
+                document.dirty = true;
+            }
+        }
+        if workspace.documents.is_empty() {
+            workspace.add_document(
+                "Untitled API".to_string(),
+                None,
+                STARTER_DOCUMENT.to_string(),
+                "yaml",
+                window,
+                cx,
+            );
+            workspace.welcome_screen = true;
+        }
+        if let Some(active_file) = restore_active_file.as_ref() {
+            if let Some(index) = workspace
+                .documents
+                .iter()
+                .position(|document| document.path.as_ref() == Some(active_file))
+            {
+                workspace.active_document = index;
+            }
+        }
+        workspace
+    }
+
+    fn on_new(&mut self, _: &NewDocument, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_document(window, cx);
+    }
+
+    fn on_open(&mut self, _: &OpenDocument, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_file_dialog(window, cx);
+    }
+
+    fn on_open_url(&mut self, _: &OpenUrl, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_url_dialog(window, cx);
+    }
+
+    fn on_save(&mut self, _: &SaveDocument, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_active(window, cx);
+    }
+
+    fn on_save_as(&mut self, _: &SaveDocumentAs, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_as(window, cx);
+    }
+
+    fn on_export_json(&mut self, _: &ExportJson, _: &mut Window, cx: &mut Context<Self>) {
+        self.export("json", cx);
+    }
+
+    fn on_export_yaml(&mut self, _: &ExportYaml, _: &mut Window, cx: &mut Context<Self>) {
+        self.export("yaml", cx);
+    }
+
+    fn on_convert_json(&mut self, _: &ConvertToJson, window: &mut Window, cx: &mut Context<Self>) {
+        self.convert_active("json", window, cx);
+    }
+
+    fn on_convert_yaml(&mut self, _: &ConvertToYaml, window: &mut Window, cx: &mut Context<Self>) {
+        self.convert_active("yaml", window, cx);
+    }
+
+    fn on_close(&mut self, _: &CloseDocument, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_active(window, cx);
+    }
+
+    fn on_format(&mut self, _: &FormatDocument, window: &mut Window, cx: &mut Context<Self>) {
+        self.format_active(window, cx);
+    }
+
+    fn on_validate_remote_refs(
+        &mut self,
+        _: &ValidateRemoteRefs,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.validate_active(true, cx);
+    }
+
+    fn on_show_command_palette(
+        &mut self,
+        _: &ShowCommandPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.shortcuts_open = false;
+        self.command_palette_open = true;
+        self.command_palette_input.update(cx, |input, cx| {
+            input.set_value(String::new(), window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+
+    fn on_dismiss_overlay(
+        &mut self,
+        _: &DismissOverlay,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.command_palette_open || self.shortcuts_open {
+            self.command_palette_open = false;
+            self.shortcuts_open = false;
+            cx.notify();
+        }
+    }
+
+    fn on_show_shortcuts(&mut self, _: &ShowShortcuts, _: &mut Window, cx: &mut Context<Self>) {
+        self.command_palette_open = false;
+        self.shortcuts_open = true;
+        cx.notify();
+    }
+
+    fn on_focus_editor_pane(&mut self, _: &FocusEditorPane, _: &mut Window, cx: &mut Context<Self>) {
+        self.pane_layout = PaneLayout::Editor;
+        self.status = "Editor focus enabled".to_string();
+        cx.notify();
+    }
+
+    fn on_focus_preview_pane(&mut self, _: &FocusPreviewPane, _: &mut Window, cx: &mut Context<Self>) {
+        self.pane_layout = PaneLayout::Preview;
+        self.status = "Preview focus enabled".to_string();
+        cx.notify();
+    }
+
+    fn on_split_panes(&mut self, _: &SplitPanes, _: &mut Window, cx: &mut Context<Self>) {
+        self.pane_layout = PaneLayout::Split;
+        self.settings.show_preview = true;
+        save_settings(&self.settings);
+        self.status = "Split view enabled".to_string();
+        cx.notify();
+    }
+
+    fn run_palette_command(
+        &mut self,
+        command: PaletteCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.command_palette_open = false;
+        self.shortcuts_open = false;
+        match command {
+            PaletteCommand::NewDocument => self.new_document(window, cx),
+            PaletteCommand::OpenFile => self.open_file_dialog(window, cx),
+            PaletteCommand::OpenUrl => self.open_url_dialog(window, cx),
+            PaletteCommand::Save => {
+                self.save_active(window, cx);
+            }
+            PaletteCommand::SaveAs => {
+                self.save_as(window, cx);
+            }
+            PaletteCommand::Format => self.format_active(window, cx),
+            PaletteCommand::TogglePreview => self.on_toggle_preview(&TogglePreview, window, cx),
+            PaletteCommand::FocusEditor => {
+                self.pane_layout = PaneLayout::Editor;
+                self.status = "Editor focus enabled".to_string();
+            }
+            PaletteCommand::FocusPreview => {
+                self.pane_layout = PaneLayout::Preview;
+                self.status = "Preview focus enabled".to_string();
+            }
+            PaletteCommand::SplitView => {
+                self.pane_layout = PaneLayout::Split;
+                self.settings.show_preview = true;
+                save_settings(&self.settings);
+                self.status = "Split view enabled".to_string();
+            }
+            PaletteCommand::ToggleProblems => {
+                self.diagnostics_open = !self.diagnostics_open;
+            }
+            PaletteCommand::ToggleTheme => self.on_toggle_theme(&ToggleTheme, window, cx),
+            PaletteCommand::Settings => self.on_show_settings(&ShowSettings, window, cx),
+            PaletteCommand::LoadSample => self.on_load_sample(&LoadSample, window, cx),
+            PaletteCommand::Shortcuts => self.shortcuts_open = true,
+        }
+        cx.notify();
+    }
+
+
+    fn on_toggle_preview(&mut self, _: &TogglePreview, window: &mut Window, cx: &mut Context<Self>) {
+        let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
+        let (pane_layout, show_preview) = toggle_preview_layout(
+            self.pane_layout,
+            self.settings.show_preview,
+            self.welcome_screen,
+            narrow_window,
+        );
+        self.pane_layout = pane_layout;
+        self.settings.show_preview = show_preview;
+        if !narrow_window {
+            save_settings(&self.settings);
+        }
+        let preview_visible = is_preview_visible(
+            self.pane_layout,
+            self.settings.show_preview,
+            self.welcome_screen,
+            narrow_window,
+        );
+        self.status = if preview_visible {
+            "Preview shown"
+        } else {
+            "Preview hidden"
+        }
+        .to_string();
+        cx.notify();
+    }
+
+    fn on_toggle_problems(&mut self, _: &ToggleProblems, _: &mut Window, cx: &mut Context<Self>) {
+        self.diagnostics_open = !self.diagnostics_open;
+        cx.notify();
+    }
+
+    fn on_load_sample(&mut self, _: &LoadSample, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_document(
+            "Pet Store sample".to_string(),
+            None,
+            SAMPLE_DOCUMENT.to_string(),
+            "yaml",
+            window,
+            cx,
+        );
+        self.status = "Loaded the Pet Store sample in a new document".to_string();
+        cx.notify();
+    }
+
+    fn on_about(&mut self, _: &ShowAbout, window: &mut Window, cx: &mut Context<Self>) {
+        let ui_language = self.settings.ui_language.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let theme = cx.theme();
+            dialog
+                .title(ui_text(&ui_language, "About Apiary"))
+                .w(px(420.))
+                .centered()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .py_3()
+                        .child(
+                            Icon::new(assets::IconName::Hexagon)
+                                .large()
+                                .text_color(theme.blue),
+                        )
+                        .child(
+                            div()
+                                .text_xl()
+                                .font_weight(FontWeight::BOLD)
+                                .child("Apiary"),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(format!(
+                                    "{} {}",
+                                    ui_text(&ui_language, "Version"),
+                                    env!("CARGO_PKG_VERSION")
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_center()
+                                .child(ui_text(
+                                    &ui_language,
+                                    "A native OpenAPI editor, validator, documentation explorer, and HTTP client.",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(ui_text(
+                                    &ui_language,
+                                    "Built with GPUI Kit. No browser runtime required.",
+                                )),
+                        ),
+                )
+                .footer(
+                    DialogFooter::new().child(DialogClose::new().trigger(|button| {
+                        button.label(ui_text(&ui_language, "Close"))
+                    })),
+                )
+        });
+        self.status = "Apiary — native OpenAPI editor, built with GPUI Kit".to_string();
+        cx.notify();
+    }
+
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for (title, path, contents, language) in std::mem::take(&mut self.pending_documents) {
+            self.add_document(title, path, contents, language, window, cx);
+        }
+
+        let document = &self.documents[self.active_document];
+        let title = document.title.clone();
+        let dirty = document.dirty;
+        window.set_window_title(&format!(
+            "{title}{}",
+            if dirty { " •" } else { "" }
+        ));
+        let document_id = document.id;
+        let external_change = document.external_change;
+        let spec_diagnostics = document.spec_diagnostics.clone();
+        let tab_border = cx.theme().border;
+        let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
+        let preview_visible = is_preview_visible(
+            self.pane_layout,
+            self.settings.show_preview,
+            self.welcome_screen,
+            narrow_window,
+        );
+        let ui_language = self.settings.ui_language.clone();
+        let window_corners = window_corner_radii(window, cx);
+        let tab_bar = self.render_title_bar(window, cx);
+        let preview = self.render_preview_pane(document_id, narrow_window, cx);
+
+        let workspace = cx.entity();
+        let diagnostics_panel = self.render_problems_panel(&spec_diagnostics, cx);
+
+        let editor_visible = self.pane_layout != PaneLayout::Preview;
+
+
+        let command_overlay = self.render_command_overlay(cx);
+
+        let pane_switcher = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(tab_border)
+            .bg(cx.theme().tab_bar)
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(ui_text(&ui_language, "View")),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("narrow-editor-pane")
+                            .label(ui_text(&ui_language, "Editor"))
+                            .ghost()
+                            .selected(self.pane_layout != PaneLayout::Preview)
+                            .aria_selected(self.pane_layout != PaneLayout::Preview)
+                            .accessibility_label(ui_text(&ui_language, "Show editor pane"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.on_focus_editor_pane(&FocusEditorPane, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("narrow-preview-pane")
+                            .label(ui_text(&ui_language, "Preview"))
+                            .ghost()
+                            .selected(self.pane_layout == PaneLayout::Preview)
+                            .aria_selected(self.pane_layout == PaneLayout::Preview)
+                            .accessibility_label(ui_text(&ui_language, "Show preview pane"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.on_focus_preview_pane(&FocusPreviewPane, window, cx);
+                            })),
+                    ),
+            );
+        let additional_window_border = match window.window_decorations() {
+            Decorations::Client { tiling } => (
+                !tiling.top,
+                !tiling.right,
+                !tiling.bottom,
+                !tiling.left,
+            ),
+            Decorations::Server => (false, false, false, false),
+        };
+        let settings_tab_content = if self.settings_tab_active {
+            Some(self.render_settings_tab(narrow_window, cx))
+        } else {
+            None
+        };
+        let request_tab_content = if self.active_request_tab.is_some() && !self.settings_tab_active {
+            Some(self.render_request_tab(window, cx))
+        } else {
+            None
+        };
+        let root = v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .border_color(cx.theme().window_border)
+            .when(additional_window_border.0, |this| this.border_t_1())
+            .when(additional_window_border.1, |this| this.border_r_1())
+            .when(additional_window_border.2, |this| this.border_b_1())
+            .when(additional_window_border.3, |this| this.border_l_1())
+            .rounded_tl(window_corners.top_left)
+            .rounded_tr(window_corners.top_right)
+            .rounded_bl(window_corners.bottom_left)
+            .rounded_br(window_corners.bottom_right)
+            .overflow_hidden()
+            .key_context(WORKSPACE_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::on_new))
+            .on_action(cx.listener(Self::on_open))
+            .on_action(cx.listener(Self::on_open_url))
+            .on_action(cx.listener(Self::on_save))
+            .on_action(cx.listener(Self::on_save_as))
+            .on_action(cx.listener(Self::on_export_json))
+            .on_action(cx.listener(Self::on_export_yaml))
+            .on_action(cx.listener(Self::on_convert_json))
+            .on_action(cx.listener(Self::on_convert_yaml))
+            .on_action(cx.listener(Self::on_close))
+            .on_action(cx.listener(Self::on_format))
+            .on_action(cx.listener(Self::on_validate_remote_refs))
+            .on_action(cx.listener(Self::on_toggle_preview))
+            .on_action(cx.listener(Self::on_toggle_problems))
+            .on_action(cx.listener(Self::on_load_sample))
+            .on_action(cx.listener(Self::on_toggle_theme))
+            .on_action(cx.listener(Self::on_show_settings))
+            .on_action(cx.listener(Self::on_about))
+            .on_action(cx.listener(Self::on_show_command_palette))
+            .on_action(cx.listener(Self::on_dismiss_overlay))
+            .on_action(cx.listener(Self::on_show_shortcuts))
+            .on_action(cx.listener(Self::on_focus_editor_pane))
+            .on_action(cx.listener(Self::on_focus_preview_pane))
+            .on_action(cx.listener(Self::on_split_panes))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                if let Some(path) = paths.paths().first() {
+                    this.open_path(path, window, cx);
+                }
+            }))
+            .when(external_change, |this| {
+                this.child(
+                    h_flex()
+                        .w_full()
+                        .h(px(42.))
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_3()
+                        .border_b_1()
+                        .border_color(cx.theme().yellow.opacity(0.4))
+                        .bg(cx.theme().yellow.opacity(0.12))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(assets::IconName::TriangleAlert)
+                                        .flex_none()
+                                        .small()
+                                        .text_color(cx.theme().yellow),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .child(ui_text(&ui_language, "This file changed on disk. Reloading will discard local edits.")),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("confirm-reload-external-file")
+                                        .label(ui_text(&ui_language, "Reload from Disk"))
+                                        .primary()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.reload_external_change(document_id, window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("keep-external-file-edits")
+                                        .label(ui_text(&ui_language, "Keep Editing"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let title = this
+                                                .documents
+                                                .iter_mut()
+                                                .find(|document| document.id == document_id)
+                                                .map(|document| {
+                                                    document.external_change = false;
+                                                    document.title.clone()
+                                                });
+                                            if let Some(title) = title {
+                                                this.status = format!("Keeping local contents for {title}");
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
+            })
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(tab_bar)
+                    .when(
+                        narrow_window
+                            && !self.welcome_screen
+                            && self.active_request_tab.is_none()
+                            && !self.settings_tab_active,
+                        |this| this.child(pane_switcher),
+                    )
+                    .when_some(settings_tab_content, |this, content| {
+                        this.child(div().flex_1().min_h_0().child(content))
+                    })
+                    .when_some(request_tab_content, |this, content| {
+                        this.child(div().flex_1().min_h_0().child(content))
+                    })
+                    .when(
+                        self.active_request_tab.is_none() && !self.settings_tab_active,
+                        |this| {
+                        this.child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                h_resizable("workspace-main")
+                                    .with_state(&self.workspace_main_state)
+                                    .on_resize(move |state, _, cx| {
+                                        let sizes = state.read(cx).sizes();
+                                        if let Some(width) = sizes
+                                            .get(1)
+                                            .map(|size| size.as_f32().clamp(360., 700.))
+                                        {
+                                            workspace.update(cx, |this, _| {
+                                                if (this.settings.preview_width - width).abs() >= 1. {
+                                                    this.settings.preview_width = width;
+                                                    save_settings(&this.settings);
+                                                }
+                                            });
+                                        }
+                                    })
+                                    .child(
+                                        resizable_panel()
+                                            .visible(editor_visible)
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .size_full()
+                                                    .child(self.render_editor_content(window, cx))
+                                            ),
+                                    )
+                                    .child(
+                                        resizable_panel()
+                                            .size(px(if self.pane_layout == PaneLayout::Preview {
+                                                window.bounds().size.width.as_f32()
+                                            } else {
+                                                self.settings.preview_width
+                                            }))
+                                            .size_range(
+                                                px(360.)
+                                                    ..px(if self.pane_layout == PaneLayout::Preview {
+                                                        window.bounds().size.width.as_f32()
+                                                    } else {
+                                                        700.
+                                                    }),
+                                            )
+                                            .visible(preview_visible)
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .size_full()
+                                                    .child(preview)
+                                                    .with_animation(
+                                                        "preview-pane-fade",
+                                                        Animation::new(motion::SLOW)
+                                                            .with_easing(ease_out_cubic),
+                                                        |element, progress| {
+                                                            element.opacity(progress)
+                                                        },
+                                                    ),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    })
+                    .when(
+                        self.diagnostics_open
+                            && self.active_request_tab.is_none()
+                            && !self.settings_tab_active,
+                        |this| this.child(diagnostics_panel),
+                    ),
+            )
+            .child(self.render_status_bar(window, cx));
+
+        root.when(self.command_palette_open || self.shortcuts_open, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .pt(px(54.))
+                    .bg(rgba(0x00000066))
+                    .child(command_overlay),
+            )
+        })
+    }
+}
+
+
+pub(crate) use self::settings::{AppSettings, load_settings};
+use self::settings::{save_settings, settings_path};
+
+#[cfg(test)]
+mod tests;
+mod vim_keys;
+mod requests;
+mod documents;
+mod settings;
+mod views;
+
+

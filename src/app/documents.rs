@@ -1,0 +1,1105 @@
+//! Document lifecycle: open/save/close, file watching, drafts and validation.
+
+use super::*;
+
+impl Workspace {
+    pub(super) fn add_document(
+        &mut self,
+        title: String,
+        path: Option<PathBuf>,
+        contents: String,
+        language: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.welcome_screen = false;
+        if let Some(path) = path.as_ref() {
+            if let Some(index) = self
+                .documents
+                .iter()
+                .position(|document| document.path.as_ref() == Some(path))
+            {
+                self.active_document = index;
+                return;
+            }
+        }
+
+        let id = self.next_document_id;
+        self.next_document_id += 1;
+        let saved_contents = path
+            .as_ref()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        let format_provider = Rc::new(OpenApiFormatCodeActionProvider {
+            language,
+            title: ui_text(&self.settings.ui_language, "Format API document"),
+        });
+        let editor = cx.new(|cx| {
+            let mut state = EditorState::new(window, cx)
+                .language(language)
+                .line_number(self.settings.show_line_numbers)
+                .folding(true)
+                .default_value(contents);
+            state.lsp_mut().definition_provider = Some(Rc::new(OpenApiDefinitionProvider));
+            state
+                .lsp_mut()
+                .code_action_providers
+                .push(format_provider.clone());
+            state
+        });
+        let subscription = cx.subscribe(&editor, move |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                if let Some(document) = this.documents.iter_mut().find(|document| document.id == id) {
+                    document.dirty = true;
+                }
+                this.persist_drafts(cx);
+                this.schedule_validation(id, false, cx);
+                cx.notify();
+            }
+        });
+        let observation = cx.observe(&editor, |_, _, cx| cx.notify());
+        if let Some(path) = path.as_ref() {
+            self.watch_path(path);
+        }
+        self.documents.push(Document {
+            id,
+            title,
+            path,
+            language,
+            editor,
+            saved_contents,
+            dirty: false,
+            external_change: false,
+            diagnostics: Vec::new(),
+            spec_diagnostics: Vec::new(),
+            spec_document: None,
+            api_info: None,
+            operations: Vec::new(),
+            selected_operation: 0,
+            expanded_operations: HashSet::new(),
+            collapsed_tags: HashSet::new(),
+            try_it_open: false,
+            collapsed_schemas: HashSet::new(),
+            collapsed_schema_nodes: HashSet::new(),
+            schema_display_limit: SCHEMA_PAGE_SIZE,
+            validation_generation: 0,
+            validation_pending: false,
+            _subscription: subscription,
+            _observation: observation,
+        });
+        self.active_document = self.documents.len() - 1;
+        self.persist_workspace();
+        self.schedule_validation(id, false, cx);
+        cx.notify();
+    }
+
+    pub(super) fn active(&self) -> Option<&Document> {
+        self.documents.get(self.active_document)
+    }
+
+    pub(super) fn watch_path(&mut self, path: &Path) {
+        let Some(directory) = path.parent().filter(|directory| !directory.as_os_str().is_empty())
+        else {
+            return;
+        };
+        let directory = directory.to_path_buf();
+        if !self.watched_directories.insert(directory.clone()) {
+            return;
+        }
+        if let Some(watcher) = self.file_watcher.as_mut() {
+            if let Err(error) = watcher.watch(&directory, notify::RecursiveMode::NonRecursive) {
+                self.watched_directories.remove(&directory);
+                self.status = format!("Could not watch {}: {error}", directory.display());
+            }
+        }
+    }
+
+    pub(super) fn persist_drafts(&mut self, cx: &mut Context<Self>) {
+        self.draft_save_generation += 1;
+        if !self.documents.iter().any(|document| document.dirty) {
+            save_drafts(&[]);
+            return;
+        }
+        let generation = self.draft_save_generation;
+        let workspace = cx.entity();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            let _ = workspace.update(cx, |workspace, cx| {
+                if workspace.draft_save_generation == generation {
+                    workspace.persist_drafts_now(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn persist_drafts_now(&self, cx: &mut Context<Self>) {
+        let drafts = self
+            .documents
+            .iter()
+            .filter(|document| document.dirty)
+            .map(|document| DocumentDraft {
+                path: document.path.clone(),
+                title: document.title.clone(),
+                language: document.language.to_string(),
+                contents: document.editor.read(cx).value().to_string(),
+            })
+            .collect::<Vec<_>>();
+        save_drafts(&drafts);
+    }
+
+    pub(super) fn mark_external_change(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(document) = self
+            .documents
+            .iter_mut()
+            .find(|document| document.path.as_deref() == Some(path))
+        else {
+            return;
+        };
+        let disk_contents = fs::read_to_string(path).ok();
+        if disk_contents.as_deref() == Some(document.saved_contents.as_str()) {
+            return;
+        }
+        if disk_contents
+            .as_deref()
+            .is_some_and(|contents| contents == document.editor.read(cx).value().as_ref())
+        {
+            document.saved_contents = disk_contents.unwrap_or_default();
+            document.dirty = false;
+            document.external_change = false;
+            self.persist_drafts(cx);
+            cx.notify();
+            return;
+        }
+        document.external_change = true;
+        let title = document.title.clone();
+        self.status = format!("{title} changed on disk; choose whether to reload");
+        cx.notify();
+    }
+
+    pub(super) fn reload_external_change(
+        &mut self,
+        document_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((path, editor)) = self
+            .documents
+            .iter()
+            .find(|document| document.id == document_id && document.external_change)
+            .and_then(|document| Some((document.path.clone()?, document.editor.clone())))
+        else {
+            return;
+        };
+        let contents = match fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(error) => {
+                self.status = format!("Could not reload {}: {error}", path.display());
+                cx.notify();
+                return;
+            }
+        };
+        let language = language_for_path(&path, &contents);
+        editor.update(cx, |state, cx| {
+            state.set_value(contents.clone(), window, cx);
+            state.set_highlighter(language, cx);
+        });
+        if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id) {
+            document.language = language;
+            document.saved_contents = contents;
+            document.dirty = false;
+            document.external_change = false;
+        }
+        self.set_document_diagnostics(document_id, Vec::new(), cx);
+        self.persist_drafts(cx);
+        self.status = format!("Reloaded {}", path.display());
+        cx.notify();
+    }
+
+    pub(super) fn set_document_diagnostics(
+        &mut self,
+        document_id: u64,
+        diagnostics: Vec<Diagnostic>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
+        else {
+            return;
+        };
+        document.diagnostics = diagnostics.clone();
+        document.editor.update(cx, |state, cx| {
+            let text = state.text().clone();
+            if let Some(diagnostic_set) = state.diagnostics_mut() {
+                diagnostic_set.reset(&text);
+                diagnostic_set.extend(diagnostics);
+            }
+            cx.notify();
+        });
+    }
+
+    pub(super) fn schedule_validation(
+        &mut self,
+        document_id: u64,
+        fetch_remote_refs: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
+        else {
+            return;
+        };
+        document.validation_generation += 1;
+        document.validation_pending = true;
+        let generation = document.validation_generation;
+        let source = document.editor.read(cx).value().to_string();
+        let format = if document.language == "json" {
+            Format::Json
+        } else {
+            Format::Yaml
+        };
+        let path = document.path.clone();
+        let validation_limit = self.settings.validation_limit_mb.saturating_mul(1024 * 1024);
+        if source.len() > validation_limit {
+            document.validation_pending = false;
+            document.spec_document = None;
+            document.api_info = None;
+            document.operations.clear();
+            document.spec_diagnostics.clear();
+            self.set_document_diagnostics(document_id, Vec::new(), cx);
+            self.status = format!(
+                "Document exceeds {} MiB; automatic validation skipped",
+                self.settings.validation_limit_mb
+            );
+            cx.notify();
+            return;
+        }
+        let runtime = self.runtime.clone();
+        let workspace = cx.entity();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(Duration::from_millis(350)).await;
+            let result = runtime
+                .spawn_blocking(move || {
+                    spec::analyze(&source, format, path.as_deref(), fetch_remote_refs)
+                })
+                .await;
+            match result {
+                Ok(analysis) => {
+                    let _ = workspace.update(cx, |workspace, cx| {
+                        workspace.apply_analysis(document_id, generation, analysis, cx);
+                    });
+                }
+                Err(_) => {
+                    let _ = workspace.update(cx, |workspace, cx| {
+                        workspace.clear_validation_pending(document_id, generation, cx);
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn apply_analysis(
+        &mut self,
+        document_id: u64,
+        generation: u64,
+        analysis: spec::Analysis,
+        cx: &mut Context<Self>,
+    ) {
+        let (diagnostics, problem_count) = {
+            let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
+            else {
+                return;
+            };
+            if document.validation_generation != generation {
+                return;
+            }
+            document.validation_pending = false;
+            let next_api_info = analysis.value.as_ref().map(api::api_info);
+            if let Some(next_api_info) = &next_api_info {
+                for (schema_name, _) in &next_api_info.schemas {
+                    let existed = document.api_info.as_ref().is_some_and(|api_info| {
+                        api_info.schemas.iter().any(|(name, _)| name == schema_name)
+                    });
+                    if !existed {
+                        document.collapsed_schemas.insert(schema_name.clone());
+                    }
+                }
+            }
+            document.api_info = next_api_info;
+            document.operations = analysis
+                .value
+                .as_ref()
+                .map(api::operations)
+                .unwrap_or_default();
+            document.selected_operation = document
+                .selected_operation
+                .min(document.operations.len().saturating_sub(1));
+            document.expanded_operations.retain(|index| *index < document.operations.len());
+            if !document.expanded_operations.contains(&document.selected_operation) {
+                document.try_it_open = false;
+            }
+            document.spec_document = analysis.document;
+            document.spec_diagnostics = analysis.diagnostics.clone();
+            let diagnostics = analysis
+                .diagnostics
+                .iter()
+                .map(|diagnostic| {
+                    let range = Position::new(
+                        diagnostic.range.start_line.try_into().unwrap_or(u32::MAX),
+                        diagnostic.range.start_column.try_into().unwrap_or(u32::MAX),
+                    )..Position::new(
+                        diagnostic.range.end_line.try_into().unwrap_or(u32::MAX),
+                        diagnostic.range.end_column.try_into().unwrap_or(u32::MAX),
+                    );
+                    Diagnostic::new(range, diagnostic.message.clone())
+                        .with_severity(DiagnosticSeverity::Error)
+                })
+                .collect::<Vec<_>>();
+            (diagnostics, document.spec_diagnostics.len())
+        };
+        let operation_updates = self
+            .documents
+            .iter()
+            .find(|document| document.id == document_id)
+            .map(|document| {
+                document
+                    .operations
+                    .iter()
+                    .enumerate()
+                    .map(|(index, operation)| {
+                        (
+                            operation.method.clone(),
+                            operation.path.clone(),
+                            index,
+                            operation.summary.clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        for tab in self
+            .request_tabs
+            .iter_mut()
+            .filter(|tab| tab.document_id == document_id)
+        {
+            if let Some((_, _, index, summary)) = operation_updates
+                .iter()
+                .find(|(method, path, _, _)| {
+                    method == &tab.method && path == &tab.operation_path
+                })
+            {
+                tab.operation_index = *index;
+                tab.summary = summary.clone();
+            }
+        }
+        self.set_document_diagnostics(document_id, diagnostics, cx);
+        self.status = if problem_count == 0 {
+            "OpenAPI document is valid".to_string()
+        } else {
+            format!("OpenAPI validation found {problem_count} problem(s)")
+        };
+        cx.notify();
+    }
+
+    pub(super) fn clear_validation_pending(
+        &mut self,
+        document_id: u64,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(document) = self
+            .documents
+            .iter_mut()
+            .find(|document| document.id == document_id)
+            && document.validation_generation == generation
+        {
+            document.validation_pending = false;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn validate_active(&mut self, fetch_remote_refs: bool, cx: &mut Context<Self>) {
+        if let Some(document_id) = self.active().map(|document| document.id) {
+            self.schedule_validation(document_id, fetch_remote_refs, cx);
+            self.status = if fetch_remote_refs {
+                "Validating, including remote references…".to_string()
+            } else {
+                "Validating OpenAPI document…".to_string()
+            };
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_operation(&mut self, document_id: u64, index: usize, cx: &mut Context<Self>) {
+        if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
+        {
+            if document.expanded_operations.remove(&index) {
+                if document.selected_operation == index {
+                    document.try_it_open = false;
+                }
+            } else {
+                document.expanded_operations.insert(index);
+                if document.selected_operation != index {
+                    document.try_it_open = false;
+                }
+                document.selected_operation = index;
+            }
+        }
+        self.request_validation_message.clear();
+        cx.notify();
+    }
+
+    pub(super) fn toggle_tag(&mut self, document_id: u64, tag: &str, cx: &mut Context<Self>) {
+        if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
+        {
+            if !document.collapsed_tags.remove(tag) {
+                document.collapsed_tags.insert(tag.to_string());
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn show_more_schemas(&mut self, document_id: u64, cx: &mut Context<Self>) {
+        if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
+        {
+            document.schema_display_limit =
+                document.schema_display_limit.saturating_add(SCHEMA_PAGE_SIZE);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_schema_node(&mut self, document_id: u64, node_key: String, cx: &mut Context<Self>) {
+        if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
+        {
+            if !document.collapsed_schema_nodes.remove(&node_key) {
+                document.collapsed_schema_nodes.insert(node_key);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn navigate_to_referring_operation(
+        &mut self,
+        document_id: u64,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document_index) = self.documents.iter().position(|document| document.id == document_id)
+        else {
+            return;
+        };
+        let Some((tag, method, path)) = self.documents[document_index]
+            .operations
+            .get(index)
+            .map(|operation| (operation.tag.clone(), operation.method.clone(), operation.path.clone()))
+        else {
+            return;
+        };
+
+        self.active_document = document_index;
+        self.operation_filter.update(cx, |state, cx| {
+            state.set_value(String::new(), window, cx);
+        });
+        self.method_filter.clear();
+        self.deprecated_only = false;
+        self.preview_section = PreviewSection::Endpoints;
+        if let Some(document) = self.documents.get_mut(document_index) {
+            document.selected_operation = index;
+            document.expanded_operations.insert(index);
+            document.collapsed_tags.remove(&tag);
+            document.try_it_open = false;
+        }
+        self.status = format!("Opened {method} {path} from its schema reference");
+        cx.notify();
+    }
+
+    pub(super) fn navigate_to_schema_definition(
+        &mut self,
+        document_id: u64,
+        target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.operation_filter.update(cx, |state, cx| {
+            state.set_value(String::new(), window, cx);
+        });
+        self.preview_section = PreviewSection::Schemas;
+        self.focused_schema = Some(target.clone());
+        if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id) {
+            document.collapsed_schemas.remove(&target);
+        }
+        self.status = format!("Opened schema definition for {target}");
+        cx.notify();
+    }
+
+// ---- next extracted chunk ----
+    pub(super) fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let contents = match fs::read_to_string(path) {
+            Ok(contents) => contents,
+            Err(error) => {
+                self.status = format!("Could not open {}: {error}", path.display());
+                cx.notify();
+                return;
+            }
+        };
+        let language = language_for_path(path, &contents);
+        let title = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        self.add_document(
+            title,
+            Some(path.to_path_buf()),
+            contents,
+            language,
+            window,
+            cx,
+        );
+        self.add_recent_file(path.to_path_buf());
+        self.status = format!("Opened {}", path.display());
+        self.persist_workspace();
+    }
+
+    pub(super) fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("OpenAPI and Swagger", &["yaml", "yml", "json"])
+            .pick_file()
+        {
+            self.open_path(&path, window, cx);
+        }
+    }
+
+    pub(super) fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some((path, language)) = self
+            .active()
+            .and_then(|document| Some((document.path.clone()?, document.language)))
+        {
+            if language_for_path(&path, "") == language {
+                self.save_active_to(path, window, cx)
+            } else {
+                self.save_as(window, cx)
+            }
+        } else {
+            self.save_as(window, cx)
+        }
+    }
+
+    pub(super) fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let file_name = self
+            .active()
+            .map(|document| format!("{}.{}", file_stem(&document.title), document.language))
+            .unwrap_or_else(|| "openapi.yaml".to_string());
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("OpenAPI and Swagger", &["yaml", "yml", "json"])
+            .set_file_name(file_name)
+            .save_file()
+        {
+            self.save_active_to(path, window, cx)
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn save_active_to(
+        &mut self,
+        path: PathBuf,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(document) = self.active() else {
+            return false;
+        };
+        let contents = document.editor.read(cx).value().to_string();
+        let saved = match atomic_write(&path, contents.as_bytes()) {
+            Ok(()) => {
+                let language = language_for_path(&path, "");
+                let Some(document) = self.documents.get_mut(self.active_document) else {
+                    return false;
+                };
+                document.path = Some(path.clone());
+                document.title = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("Untitled")
+                    .to_string();
+                document.language = language;
+                document.saved_contents = contents;
+                document.dirty = false;
+                document.external_change = false;
+                document.editor.update(cx, |state, cx| state.set_highlighter(language, cx));
+                self.add_recent_file(path.clone());
+                self.watch_path(&path);
+                self.status = format!("Saved {}", path.display());
+                self.persist_workspace();
+                self.persist_drafts(cx);
+                cx.notify();
+                true
+            }
+            Err(error) => {
+                self.status = format!("Could not save {}: {error}", path.display());
+                cx.notify();
+                false
+            }
+        };
+        saved
+    }
+
+    pub(super) fn export(&mut self, target: &'static str, cx: &mut Context<Self>) {
+        let Some(document) = self.active() else {
+            return;
+        };
+        let source = document.editor.read(cx).value().to_string();
+        let Some(contents) = convert_document(&source, target) else {
+            self.status = format!("Cannot export invalid {} as {target}", document.language);
+            cx.notify();
+            return;
+        };
+        let default_name = format!("{}.{}", file_stem(&document.title), target);
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter(target, &[target])
+            .set_file_name(default_name)
+            .save_file()
+        {
+            match atomic_write(&path, contents.as_bytes()) {
+                Ok(()) => self.status = format!("Exported {}", path.display()),
+                Err(error) => self.status = format!("Could not export file: {error}"),
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn convert_active(&mut self, target: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.active() else {
+            return;
+        };
+        let source = document.editor.read(cx).value().to_string();
+        let Some(contents) = convert_document(&source, target) else {
+            self.status = format!("Cannot convert invalid {} to {target}", document.language);
+            cx.notify();
+            return;
+        };
+        let editor = document.editor.clone();
+        let Some(language) = language_from_string_checked(target) else {
+            return;
+        };
+        editor.update(cx, |state, cx| {
+            state.replace_all(contents, window, cx);
+            state.set_highlighter(language, cx);
+        });
+        if let Some(document) = self.documents.get_mut(self.active_document) {
+            document.language = language;
+            document.dirty = true;
+        }
+        self.persist_drafts(cx);
+        self.status = format!("Converted document to {}", language.to_uppercase());
+        cx.notify();
+    }
+
+    pub(super) fn format_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.active() else {
+            return;
+        };
+        let language = document.language;
+        let editor = document.editor.clone();
+        let source = editor.read(cx).value().to_string();
+        match convert_document(&source, language) {
+            Some(formatted) => {
+                editor.update(cx, |state, cx| state.replace_all(formatted, window, cx));
+                if let Some(document) = self.documents.get_mut(self.active_document) {
+                    document.dirty = true;
+                }
+                self.persist_drafts(cx);
+                self.status = "Formatted document".to_string();
+                cx.notify();
+            }
+            None => {
+                self.status = format!("Cannot format invalid {language}");
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn open_url(&mut self, cx: &mut Context<Self>) {
+        let url = self.url_input.read(cx).value().trim().to_string();
+        if url.is_empty() {
+            self.status = "Enter a URL to open".to_string();
+            cx.notify();
+            return;
+        }
+        let safe_url = api::safe_url_for_display(&url);
+        self.status = format!("Fetching {safe_url}…");
+        cx.notify();
+
+        let client = self.http_client.clone();
+        let url_for_request = url.clone();
+        let safe_url_for_task = safe_url.clone();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let result = async {
+                let response = client
+                    .get(&url_for_request)
+                    .send()
+                    .await
+                    .map_err(|error| error.without_url().to_string())?
+                    .error_for_status()
+                    .map_err(|error| error.without_url().to_string())?;
+                let (contents, truncated) = read_bounded_response(response, URL_IMPORT_RESPONSE_LIMIT).await?;
+                if truncated {
+                    return Err("URL response exceeds the 5 MiB import limit".to_string());
+                }
+                let contents = String::from_utf8_lossy(&contents).into_owned();
+                Ok::<_, String>(contents)
+            }
+            .await;
+            let _ = sender.send(result);
+        });
+
+        let entity = cx.entity();
+        cx.spawn(async move |_, cx| {
+            if let Ok(result) = receiver.await {
+                entity.update(cx, |workspace, cx| match result {
+                    Ok(contents) => {
+                        let title = url::Url::parse(&safe_url_for_task)
+                            .ok()
+                            .and_then(|url| {
+                                url.path_segments()
+                                    .and_then(|segments| segments.filter(|segment| !segment.is_empty()).next_back())
+                                    .map(str::to_string)
+                            })
+                            .filter(|title| title != "%3CREDACTED%3E")
+                            .unwrap_or_else(|| "remote-spec.yaml".to_string());
+                        let language = language_for_path(Path::new(&title), &contents);
+                        workspace.pending_documents.push((title, None, contents, language));
+                        workspace.status = format!("Opened {safe_url_for_task}");
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        workspace.status = format!("Could not open URL: {error}");
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn open_url_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url_input = self.url_input.clone();
+        let workspace = cx.entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let workspace = workspace.clone();
+            dialog
+                .title("Open URL")
+                .child(Input::new(&url_input).w_full())
+                .on_ok(move |_, _, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        if workspace.url_input.read(cx).value().trim().is_empty() {
+                            workspace.status = "Enter a URL to open".to_string();
+                            cx.notify();
+                            false
+                        } else {
+                            workspace.open_url(cx);
+                            true
+                        }
+                    })
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                        .child(
+                            DialogAction::new()
+                                .child(Button::new("submit-open-url").primary().label("Open")),
+                        ),
+                )
+        });
+    }
+
+    pub(super) fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((document_id, title, dirty)) = self
+            .active()
+            .map(|document| (document.id, document.title.clone(), document.dirty))
+        else {
+            return;
+        };
+        if dirty {
+            self.confirm_close_document(document_id, title, window, cx);
+        } else {
+            self.close_document(document_id, window, cx);
+        }
+    }
+
+    pub(super) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_window_close_discards.clear();
+        self.continue_close_window(window, cx);
+    }
+
+    pub(super) fn continue_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next_dirty_document = self
+            .documents
+            .iter()
+            .find(|document| {
+                document.dirty && !self.pending_window_close_discards.contains(&document.id)
+            })
+            .map(|document| (document.id, document.title.clone()));
+        let Some((document_id, title)) = next_dirty_document else {
+            self.pending_window_close_discards.clear();
+            save_drafts(&[]);
+            window.remove_window();
+            return;
+        };
+
+        self.confirm_close_window_document(document_id, title, window, cx);
+    }
+
+    pub(super) fn confirm_close_window_document(
+        &mut self,
+        document_id: u64,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = cx.entity();
+        let cancel_workspace = workspace.clone();
+        let discard_workspace = workspace.clone();
+        let save_workspace = workspace;
+        window.open_dialog(cx, move |dialog, _, _| {
+            let cancel_workspace = cancel_workspace.clone();
+            let discard_workspace = discard_workspace.clone();
+            let save_workspace = save_workspace.clone();
+            dialog
+                .title("Unsaved Changes")
+                .child(format!("Save changes to {title} before closing the window?"))
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            Button::new("cancel-window-close")
+                                .label("Cancel")
+                                .on_click(move |_, window, cx| {
+                                    cancel_workspace.update(cx, |workspace, cx| {
+                                        workspace.pending_window_close_discards.clear();
+                                        window.close_dialog(cx);
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("discard-window-document")
+                                .danger()
+                                .label("Discard")
+                                .on_click(move |_, window, cx| {
+                                    discard_workspace.update(cx, |workspace, cx| {
+                                        workspace.pending_window_close_discards.insert(document_id);
+                                        window.close_dialog(cx);
+                                        workspace.continue_close_window(window, cx);
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("save-window-document")
+                                .primary()
+                                .label("Save")
+                                .on_click(move |_, window, cx| {
+                                    save_workspace.update(cx, |workspace, cx| {
+                                        if let Some(index) = workspace
+                                            .documents
+                                            .iter()
+                                            .position(|document| document.id == document_id)
+                                        {
+                                            workspace.active_document = index;
+                                            if workspace.save_active(window, cx) {
+                                                window.close_dialog(cx);
+                                                workspace.continue_close_window(window, cx);
+                                            }
+                                        }
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
+    pub(super) fn confirm_close_document(
+        &mut self,
+        document_id: u64,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = cx.entity();
+        let save_workspace = workspace.clone();
+        let discard_workspace = workspace;
+        window.open_dialog(cx, move |dialog, _, _| {
+            let save_workspace = save_workspace.clone();
+            let discard_workspace = discard_workspace.clone();
+            dialog
+                .title("Unsaved Changes")
+                .child(format!("Save changes to {title} before closing?"))
+                .on_ok(move |_, window, cx| {
+                    discard_workspace.update(cx, |workspace, cx| {
+                        workspace.close_document(document_id, window, cx);
+                    });
+                    true
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                        .child(
+                            DialogAction::new()
+                                .child(Button::new("discard-document").danger().label("Discard")),
+                        )
+                        .child(
+                            Button::new("save-and-close-document")
+                                .primary()
+                                .label("Save")
+                                .on_click(move |_, window, cx| {
+                                    save_workspace.update(cx, |workspace, cx| {
+                                        if let Some(index) = workspace
+                                            .documents
+                                            .iter()
+                                            .position(|document| document.id == document_id)
+                                        {
+                                            workspace.active_document = index;
+                                            if workspace.save_active(window, cx) {
+                                                workspace.close_document(document_id, window, cx);
+                                                window.close_dialog(cx);
+                                            }
+                                        }
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
+    pub(super) fn close_document(
+        &mut self,
+        document_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self
+            .documents
+            .iter()
+            .position(|document| document.id == document_id)
+        else {
+            return;
+        };
+        self.active_document = index;
+        if self.active_request_document == Some(document_id) {
+            self.cancel_request(cx);
+        }
+        if self.documents.len() <= 1 {
+            self.new_document(window, cx);
+        }
+        self.documents.remove(index);
+        self.request_tabs
+            .retain(|tab| tab.document_id != document_id);
+        if self
+            .active_request_tab
+            .is_some_and(|tab_id| !self.request_tabs.iter().any(|tab| tab.id == tab_id))
+        {
+            self.active_request_tab = None;
+        }
+        self.active_document = index.min(self.documents.len() - 1);
+        self.status = "Closed document".to_string();
+        self.persist_workspace();
+        self.persist_drafts(cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_tabs_except(
+        &mut self,
+        keep_ids: HashSet<u64>,
+        active_id: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active_index) = self.documents.iter().position(|document| document.id == active_id) else {
+            return;
+        };
+        let closing_ids = self
+            .documents
+            .iter()
+            .filter(|document| !keep_ids.contains(&document.id))
+            .map(|document| document.id)
+            .collect::<HashSet<_>>();
+        if closing_ids.is_empty() {
+            return;
+        }
+        if self.documents.iter().any(|document| {
+            closing_ids.contains(&document.id) && document.dirty
+        }) {
+            self.status = "Save or discard unsaved tabs before closing them together".to_string();
+            cx.notify();
+            return;
+        }
+        if self
+            .active_request_document
+            .is_some_and(|document_id| closing_ids.contains(&document_id))
+        {
+            self.cancel_request(cx);
+        }
+        self.documents.retain(|document| keep_ids.contains(&document.id));
+        self.request_tabs
+            .retain(|tab| keep_ids.contains(&tab.document_id));
+        if self
+            .active_request_tab
+            .is_some_and(|tab_id| !self.request_tabs.iter().any(|tab| tab.id == tab_id))
+        {
+            self.active_request_tab = None;
+        }
+        self.active_document = self
+            .documents
+            .iter()
+            .position(|document| document.id == active_id)
+            .unwrap_or(active_index.min(self.documents.len().saturating_sub(1)));
+        self.status = "Closed other documents".to_string();
+        self.persist_workspace();
+        self.persist_drafts(cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_other_tabs(&mut self, document_id: u64, cx: &mut Context<Self>) {
+        self.close_tabs_except(HashSet::from([document_id]), document_id, cx);
+    }
+
+    pub(super) fn close_tabs_to_right(&mut self, document_id: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.documents.iter().position(|document| document.id == document_id) else {
+            return;
+        };
+        let keep_ids = self.documents[..=index]
+            .iter()
+            .map(|document| document.id)
+            .collect();
+        self.close_tabs_except(keep_ids, document_id, cx);
+    }
+
+    pub(super) fn add_recent_file(&mut self, path: PathBuf) {
+        self.settings.recent_files.retain(|recent| recent != &path);
+        self.settings.recent_files.insert(0, path);
+        self.settings.recent_files.truncate(12);
+    }
+
+    pub(super) fn persist_workspace(&mut self) {
+        self.settings.open_files = self
+            .documents
+            .iter()
+            .filter_map(|document| document.path.clone())
+            .collect();
+        self.settings.active_file = self.active().and_then(|document| document.path.clone());
+        save_settings(&self.settings);
+    }
+
+// ---- next extracted chunk ----
+    pub(super) fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_document(
+            "Untitled API".to_string(),
+            None,
+            STARTER_DOCUMENT.to_string(),
+            "yaml",
+            window,
+            cx,
+        );
+        self.status = "Created new document".to_string();
+    }
+
+}

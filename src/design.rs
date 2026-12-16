@@ -1,0 +1,78 @@
+//! Shared visual tokens for Apiary's UI.
+//!
+//! Every value is a plain number so this module stays independent of GPUI:
+//! call sites wrap them with `px(...)`. Keep this file the single source of
+//! truth for spacing, type, chrome, radii, motion and opacity. If a value is
+//! needed twice, add it here instead of repeating a magic number.
+//!
+//! Tokens are adopted incrementally: unused entries stay here as the canonical
+//! scale so new UI can pick from them instead of inventing another value.
+#![allow(dead_code)]
+
+/// Spacing scale (4 px base) for padding, gaps and margins.
+pub(crate) mod space {
+    pub const XS: f32 = 4.;
+    pub const SM: f32 = 8.;
+    pub const MD: f32 = 12.;
+    pub const LG: f32 = 16.;
+    pub const XL: f32 = 24.;
+    pub const XXL: f32 = 32.;
+}
+
+/// Type ramp. `MICRO` is the smallest legible size; `DISPLAY` is reserved for
+/// the welcome screen.
+pub(crate) mod text {
+    pub const MICRO: f32 = 11.;
+    pub const CAPTION: f32 = 12.;
+    pub const BODY: f32 = 13.;
+    pub const BODY_LG: f32 = 14.;
+    pub const TITLE: f32 = 16.;
+    pub const PAGE: f32 = 20.;
+    pub const DISPLAY: f32 = 24.;
+}
+
+/// Window chrome sizes, in logical pixels.
+pub(crate) mod chrome {
+    /// Tab / title strip at the top of the window.
+    pub const TAB_BAR: f32 = 38.;
+    /// Status bar at the bottom of the window.
+    pub const STATUS_BAR: f32 = 26.;
+    /// Square icon buttons in the title bar (window controls).
+    pub const WINDOW_CONTROL: f32 = 28.;
+    /// Height of compact toolbar buttons and inputs.
+    pub const CONTROL: f32 = 26.;
+    /// Width of the drag region between tabs and window controls.
+    pub const DRAG_REGION: f32 = 140.;
+}
+
+/// Radii not supplied by the active theme.
+pub(crate) mod radius {
+    /// Floating chips and the preview toggle.
+    pub const FLOATING: f32 = 8.;
+    /// Half of `chrome::WINDOW_CONTROL`, for circular window buttons.
+    pub const WINDOW_CONTROL: f32 = 14.;
+}
+
+/// Motion. One easing (`ease_out_cubic`) is used for every transition.
+pub(crate) mod motion {
+    use std::time::Duration;
+
+    pub const FAST: Duration = Duration::from_millis(120);
+    pub const BASE: Duration = Duration::from_millis(180);
+    pub const SLOW: Duration = Duration::from_millis(240);
+}
+
+/// Opacity levels for borders and tinted badge fills.
+pub(crate) mod opacity {
+    pub const BORDER_SUBTLE: f32 = 0.6;
+    pub const BORDER: f32 = 0.8;
+    pub const BADGE_FILL: f32 = 0.15;
+}
+
+/// Layout breakpoints, in logical pixels.
+pub(crate) mod breakpoint {
+    /// Below this width the preview collapses and the pane switcher appears.
+    pub const NARROW: f32 = 980.;
+    /// Below this editor width toolbar buttons drop their labels.
+    pub const COMPACT_TOOLBAR: f32 = 560.;
+}

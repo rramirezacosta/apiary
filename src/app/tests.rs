@@ -1,0 +1,999 @@
+use super::{
+    append_bounded_chunk, atomic_write, auth_field_placeholders, auth_mode_label,
+    auth_mode_value, is_preview_visible, matching_palette_commands,
+    parameter_seed_value, relative_history_time, request_parameter_value,
+    request_url_preview, sample_stats, toggle_preview_layout, utc_date_from_timestamp, AppSettings,
+    PaneLayout, RequestHistoryEntry, SettingsFeedback, EDITOR_FONT_SIZE_MIN,
+    EDITOR_LINE_SPACING_MAX, SAMPLE_DOCUMENT,
+};
+use super::settings::{bounded_setting_value, normalize_settings};
+use crate::api::Operation;
+use crate::formats::{
+    convert_document, format_document_code_action, format_document_contents, language_for_path,
+};
+use crate::i18n::ui_text;
+use crate::openapi_lsp::find_openapi_definition;
+use crate::response::{parse_response, split_request_result};
+use crate::spec::{self, Format};
+use crate::theme::{vscode_dark_theme_config, vscode_light_theme_config, ThemePreset};
+use crate::ui::{
+    example_language, form_example_highlights, json_example_highlights, request_body_media_types,
+    response_body_preview, selected_request_content_type, visible_schema_tree_lines,
+    xml_example_highlights, ExampleLanguage, RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
+};
+use crate::vim::{
+    vim_append_position, vim_apply_lines, vim_apply_operator, vim_delete_characters, vim_find_char,
+    vim_join_lines, vim_motion_target, vim_put, vim_replace_chars, vim_shift_lines, VimMotion,
+    VimMotionKind,
+};
+use crate::window_controls::{
+    gnome_button_layout, WindowControl, WindowControlsLayout, WindowControlsPosition,
+};
+use gpui_kit::component::theme::Theme;
+use gpui_kit::Hsla;
+use std::{fs, path::Path, time::{SystemTime, UNIX_EPOCH}};
+
+#[test]
+fn command_palette_filters_case_insensitively_and_handles_empty_results() {
+    assert_eq!(matching_palette_commands("").len(), 15);
+    assert_eq!(
+        matching_palette_commands(" TOGGLE PREVIEW "),
+        vec![super::PaletteCommand::TogglePreview]
+    );
+    assert!(matching_palette_commands("not a command").is_empty());
+}
+
+#[test]
+fn preview_toggle_tracks_actual_visibility_across_layouts() {
+    assert!(is_preview_visible(PaneLayout::Split, true, false, false));
+    assert!(!is_preview_visible(PaneLayout::Split, true, false, true));
+    assert!(!is_preview_visible(PaneLayout::Editor, true, false, false));
+    assert!(is_preview_visible(PaneLayout::Preview, true, false, true));
+    assert!(!is_preview_visible(PaneLayout::Preview, true, true, false));
+
+    assert_eq!(
+        toggle_preview_layout(PaneLayout::Preview, true, false, false),
+        (PaneLayout::Editor, false)
+    );
+    assert_eq!(
+        toggle_preview_layout(PaneLayout::Editor, true, false, false),
+        (PaneLayout::Split, true)
+    );
+    assert_eq!(
+        toggle_preview_layout(PaneLayout::Split, true, false, false),
+        (PaneLayout::Editor, false)
+    );
+    assert_eq!(
+        toggle_preview_layout(PaneLayout::Split, true, false, true),
+        (PaneLayout::Preview, true)
+    );
+}
+
+#[test]
+fn app_settings_keep_defaults_for_older_files_and_round_trip_preferences() {
+    let legacy: AppSettings = serde_json::from_str(r#"{"dark_theme":true}"#).unwrap();
+    let legacy = normalize_settings(legacy);
+    assert!(legacy.dark_theme);
+    assert!(!legacy.vim_mode);
+    assert!(legacy.show_line_numbers);
+    assert_eq!(legacy.editor_font_size, 14);
+    assert_eq!(legacy.editor_line_spacing_percent, 150);
+    assert_eq!(legacy.ui_language, "en");
+    assert_eq!(ui_text("es", "Show line numbers"), "Mostrar números de línea");
+    assert_eq!(ui_text("es", "Copy response body"), "Copiar cuerpo de la respuesta");
+    assert_eq!(ui_text("es", "Settings"), "Configuración");
+    assert_eq!(ui_text("es", "Enabled"), "Activado");
+    assert_eq!(ui_text("es", "Disabled"), "Desactivado");
+
+    let settings = AppSettings {
+        vim_mode: true,
+        show_line_numbers: false,
+        editor_font_size: 18,
+        editor_line_spacing_percent: 125,
+        ui_language: "es".to_string(),
+        ..AppSettings::default()
+    };
+    let encoded = serde_json::to_vec(&settings).unwrap();
+    let restored: AppSettings = serde_json::from_slice(&encoded).unwrap();
+    assert!(restored.vim_mode);
+    assert!(!restored.show_line_numbers);
+    assert_eq!(restored.editor_font_size, 18);
+    assert_eq!(restored.editor_line_spacing_percent, 125);
+    assert_eq!(restored.ui_language, "es");
+}
+
+#[test]
+fn editor_typography_settings_are_bounded_and_reject_non_numbers() {
+    assert_eq!(bounded_setting_value("", 14, 10, 24), Some(14));
+    assert_eq!(bounded_setting_value("9", 14, 10, 24), Some(10));
+    assert_eq!(bounded_setting_value("300", 14, 10, 24), Some(24));
+    assert_eq!(bounded_setting_value("large", 14, 10, 24), None);
+
+    let settings = normalize_settings(AppSettings {
+        editor_font_size: 1,
+        editor_line_spacing_percent: 250,
+        ..AppSettings::default()
+    });
+    assert_eq!(settings.editor_font_size, EDITOR_FONT_SIZE_MIN);
+    assert_eq!(settings.editor_line_spacing_percent, EDITOR_LINE_SPACING_MAX);
+}
+
+#[test]
+fn response_body_preview_collapses_by_unicode_characters_and_expands() {
+    let body = "é".repeat(RESPONSE_BODY_PREVIEW_CHAR_LIMIT + 2);
+
+    let preview = response_body_preview(&body, false);
+
+    assert!(preview.starts_with(&"é".repeat(RESPONSE_BODY_PREVIEW_CHAR_LIMIT)));
+    assert!(preview.ends_with("… response body collapsed …"));
+    assert_eq!(response_body_preview(&body, true), body);
+    assert_eq!(response_body_preview("short", false), "short");
+}
+
+#[test]
+fn request_url_preview_substitutes_path_and_enabled_query_params() {
+    let url = request_url_preview(
+        "https://example.test/v1/",
+        "/pets/{id}",
+        &[
+            ("path".to_string(), "id".to_string(), "a/b".to_string(), true),
+            (
+                "query".to_string(),
+                "q".to_string(),
+                "bruno api".to_string(),
+                true,
+            ),
+            (
+                "query".to_string(),
+                "off".to_string(),
+                "1".to_string(),
+                false,
+            ),
+        ],
+    );
+    assert_eq!(url, "https://example.test/v1/pets/a%2Fb?q=bruno+api");
+}
+
+#[test]
+fn request_parameter_values_follow_schema_types() {
+    assert_eq!(
+        request_parameter_value(&serde_json::json!({"type": "integer"}), "42"),
+        serde_json::json!(42)
+    );
+    assert_eq!(
+        request_parameter_value(&serde_json::json!({"type": "boolean"}), "true"),
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        request_parameter_value(&serde_json::json!({"type": "string"}), " 42 "),
+        serde_json::json!(" 42 ")
+    );
+    let parameter = crate::api::Parameter {
+        name: "limit".to_string(),
+        location: "query".to_string(),
+        required: false,
+        style: "form".to_string(),
+        explode: true,
+        schema: serde_json::json!({"type": "integer", "default": 20}),
+        description: String::new(),
+        example: None,
+    };
+    assert_eq!(parameter_seed_value(&parameter), "20");
+}
+
+#[test]
+fn split_request_result_separates_summary_headers_and_body() {
+    let (summary, headers, body) =
+        split_request_result("HTTP 200 OK · 12 ms · 5 bytes\nx-a: 1\n\nhello");
+    assert_eq!(summary.as_deref(), Some("HTTP 200 OK · 12 ms · 5 bytes"));
+    assert_eq!(headers, "x-a: 1");
+    assert_eq!(body, "hello");
+    let (summary, headers, body) = split_request_result("Request failed: boom");
+    assert!(summary.is_none());
+    assert!(headers.is_empty());
+    assert_eq!(body, "Request failed: boom");
+}
+
+#[test]
+fn sample_stats_count_sample_operations_and_schemas() {
+    assert_eq!(sample_stats(), (1, 1));
+}
+
+#[test]
+fn parse_response_extracts_status_metrics_headers_and_body() {
+    let parsed = parse_response("HTTP 404 Not Found · 3 ms · 9 bytes\nx-a: 1\n\nmissing");
+    assert_eq!(parsed.summary.as_deref(), Some("HTTP 404 Not Found · 3 ms · 9 bytes"));
+    assert_eq!(parsed.status, "HTTP 404 Not Found");
+    assert_eq!(parsed.status_code(), Some("404"));
+    assert_eq!(parsed.metrics, ["3 ms", "9 bytes"]);
+    assert_eq!(parsed.headers, "x-a: 1");
+    assert_eq!(parsed.body, "missing");
+
+    let failed = parse_response("Request failed: boom");
+    assert!(failed.summary.is_none());
+    assert_eq!(failed.status_code(), None);
+    assert!(failed.metrics.is_empty());
+    assert_eq!(failed.body, "Request failed: boom");
+
+    let empty = parse_response("");
+    assert!(empty.summary.is_none());
+    assert!(empty.body.is_empty());
+}
+
+#[test]
+fn unsupported_interface_language_falls_back_to_english() {
+    let settings = normalize_settings(AppSettings {
+        ui_language: "fr".to_string(),
+        ..AppSettings::default()
+    });
+    assert_eq!(settings.ui_language, "en");
+}
+
+#[test]
+fn vim_motions_and_deletions_handle_bounds_and_unicode() {
+    let text = "alpha\nxy";
+    assert_eq!(
+        vim_motion_target(text, 0, 0, VimMotion::Left, None),
+        Some(((0, 0), VimMotionKind::Exclusive))
+    );
+    assert_eq!(
+        vim_motion_target(text, 0, 4, VimMotion::Right, None),
+        Some(((0, 4), VimMotionKind::Inclusive))
+    );
+    assert_eq!(
+        vim_motion_target(text, 0, 2, VimMotion::Down, None),
+        Some(((1, 1), VimMotionKind::Linewise))
+    );
+    assert_eq!(
+        vim_motion_target(text, 1, 1, VimMotion::Up, None),
+        Some(((0, 1), VimMotionKind::Linewise))
+    );
+    assert_eq!(vim_append_position("alpha", 0, 4), (0, 5));
+    let edit = vim_delete_characters("aéz", 0, 1, 1).unwrap();
+    assert_eq!(edit.text, "az");
+    assert_eq!((edit.line, edit.column), (0, 1));
+    let deleted = vim_apply_lines("one\ntwo", 0, 0, 'd', 0, 1);
+    assert_eq!(deleted.text, "two");
+    assert_eq!(deleted.register, "one");
+    assert!(deleted.register_linewise);
+    let only = vim_apply_lines("only", 0, 0, 'd', 0, 0);
+    assert_eq!(only.text, "");
+    assert_eq!(only.register, "only");
+}
+
+#[test]
+fn vim_word_motions_cross_punctuation_and_whitespace() {
+    let text = "foo bar.baz  qux";
+    let target = |line: usize, col: usize, motion: VimMotion, count: Option<usize>| {
+        vim_motion_target(text, line, col, motion, count).map(|(pos, _)| pos)
+    };
+    assert_eq!(target(0, 0, VimMotion::WordForward, None), Some((0, 4)));
+    assert_eq!(target(0, 4, VimMotion::WordForward, None), Some((0, 7)));
+    assert_eq!(target(0, 7, VimMotion::WordForward, None), Some((0, 8)));
+    assert_eq!(target(0, 0, VimMotion::WordForward, Some(2)), Some((0, 7)));
+    assert_eq!(target(0, 0, VimMotion::WordEnd, None), Some((0, 2)));
+    assert_eq!(target(0, 4, VimMotion::WordBackward, None), Some((0, 0)));
+    assert_eq!(target(0, 5, VimMotion::WordEndBackward, None), Some((0, 2)));
+    assert_eq!(target(0, 4, VimMotion::WordEndBackward, None), Some((0, 2)));
+    assert_eq!(target(0, 2, VimMotion::WordEndBackward, None), Some((0, 0)));
+}
+
+#[test]
+fn vim_line_motions_support_counts_and_brackets() {
+    let text = "  indented\nsecond\nthird line\n(last)";
+    let target = |line: usize, col: usize, motion: VimMotion, count: Option<usize>| {
+        vim_motion_target(text, line, col, motion, count).map(|(pos, _)| pos)
+    };
+    assert_eq!(target(0, 5, VimMotion::FirstNonBlank, None), Some((0, 2)));
+    assert_eq!(target(0, 0, VimMotion::LineEnd, None), Some((0, 9)));
+    assert_eq!(target(0, 0, VimMotion::LineEnd, Some(2)), Some((1, 5)));
+    assert_eq!(target(2, 3, VimMotion::FirstLine, None), Some((0, 2)));
+    assert_eq!(target(0, 0, VimMotion::FirstLine, Some(3)), Some((2, 0)));
+    assert_eq!(target(0, 0, VimMotion::LastLine, None), Some((3, 0)));
+    assert_eq!(target(0, 0, VimMotion::LastLine, Some(2)), Some((1, 0)));
+    assert_eq!(target(3, 0, VimMotion::MatchBracket, None), Some((3, 5)));
+    assert_eq!(target(3, 5, VimMotion::MatchBracket, None), Some((3, 0)));
+}
+
+#[test]
+fn vim_operators_delete_yank_and_change_ranges() {
+    let dw = vim_apply_operator("foo bar", 0, 0, 'd', VimMotion::WordForward, None).unwrap();
+    assert_eq!(dw.text, "bar");
+    assert_eq!(dw.register, "foo ");
+    let de = vim_apply_operator("foo bar", 0, 0, 'd', VimMotion::WordEnd, None).unwrap();
+    assert_eq!(de.text, " bar");
+    let db = vim_apply_operator("foo bar", 0, 4, 'd', VimMotion::WordBackward, None).unwrap();
+    assert_eq!(db.text, "bar");
+    let d_dollar =
+        vim_apply_operator("hello", 0, 1, 'd', VimMotion::LineEnd, None).unwrap();
+    assert_eq!(d_dollar.text, "h");
+    let d_zero =
+        vim_apply_operator("hello", 0, 3, 'd', VimMotion::LineStart, None).unwrap();
+    assert_eq!(d_zero.text, "lo");
+    let yw = vim_apply_operator("foo bar", 0, 0, 'y', VimMotion::WordForward, None).unwrap();
+    assert_eq!(yw.text, "foo bar");
+    assert_eq!(yw.register, "foo ");
+    let cw = vim_apply_operator("foo bar", 0, 0, 'c', VimMotion::WordForward, None).unwrap();
+    assert!(cw.enter_insert);
+    assert_eq!(cw.text, "bar");
+    let dd = vim_apply_operator("one\ntwo\nthree", 0, 0, 'd', VimMotion::Down, None)
+        .unwrap();
+    assert_eq!(dd.text, "three");
+    assert_eq!(dd.register, "one\ntwo");
+    assert!(dd.register_linewise);
+}
+
+#[test]
+fn vim_put_join_shift_replace_and_find() {
+    assert_eq!(
+        vim_put("abc", 0, 0, "X", false, true, 2),
+        Some(("aXXbc".to_string(), 0, 1))
+    );
+    assert_eq!(
+        vim_put("one\ntwo", 0, 0, "mid", true, true, 1),
+        Some(("one\nmid\ntwo".to_string(), 1, 0))
+    );
+    assert_eq!(
+        vim_put("one\ntwo", 0, 0, "mid", true, false, 1),
+        Some(("mid\none\ntwo".to_string(), 0, 0))
+    );
+    assert_eq!(
+        vim_join_lines("one  \n  two\nthree", 0, 2),
+        ("one two\nthree".to_string(), 0, 4)
+    );
+    assert_eq!(
+        vim_shift_lines("one\n  two", 0, 2, true),
+        "    one\n      two"
+    );
+    assert_eq!(
+        vim_shift_lines("    one\n  two", 0, 2, false),
+        "one\ntwo"
+    );
+    assert_eq!(vim_replace_chars("abc", 0, 0, 2, 'x'), Some("xxc".to_string()));
+    assert_eq!(vim_replace_chars("abc", 0, 3, 1, 'x'), None);
+    assert_eq!(vim_find_char("aXbXc", 0, 0, 'X', true, false), Some(1));
+    assert_eq!(vim_find_char("aXbXc", 0, 0, 'X', true, true), Some(0));
+    assert_eq!(vim_find_char("aXbXc", 0, 4, 'X', false, false), Some(3));
+    assert_eq!(vim_find_char("aXbXc", 0, 4, 'X', false, true), Some(4));
+    assert_eq!(vim_find_char("aXbXc", 0, 4, 'z', true, false), None);
+}
+
+#[test]
+fn vscode_dark_theme_configuration_is_valid() {
+    let theme = vscode_dark_theme_config();
+
+    assert_eq!(theme.name.as_ref(), "VS Code Dark+");
+    assert_eq!(theme.mode, super::ThemeMode::Dark);
+    assert!(theme.highlight.is_some());
+    assert_eq!(theme.radius, Some(6));
+    assert_eq!(theme.radius_lg, Some(8));
+    assert_eq!(theme.window_radius, Some(16));
+    assert_eq!(theme.colors.ring.as_deref(), Some("#569cd6"));
+    assert_eq!(theme.colors.link.as_deref(), Some("#79a9ff"));
+    assert_eq!(theme.colors.primary.as_deref(), Some("#2f6fd0"));
+}
+
+#[test]
+fn all_theme_presets_have_valid_configurations() {
+    let mut ids = std::collections::HashSet::new();
+    for preset in ThemePreset::all() {
+        assert!(ids.insert(preset.id()), "duplicate theme id {}", preset.id());
+        assert_eq!(ThemePreset::from_id(preset.id()), Some(preset));
+        let config = preset.config();
+        assert!(!config.name.is_empty(), "{}", preset.id());
+        assert_eq!(
+            config.mode == super::ThemeMode::Dark,
+            preset.is_dark(),
+            "{}",
+            preset.id()
+        );
+        assert!(config.highlight.is_some(), "{}", preset.id());
+        assert_eq!(config.radius, Some(6), "{}", preset.id());
+        assert_eq!(config.radius_lg, Some(8), "{}", preset.id());
+        assert_eq!(config.window_radius, Some(16), "{}", preset.id());
+    }
+}
+
+#[test]
+fn normalize_settings_derives_theme_preset_from_dark_flag() {
+    let dark = normalize_settings(AppSettings {
+        dark_theme: true,
+        ..AppSettings::default()
+    });
+    assert_eq!(dark.theme_preset, "vscode-dark");
+    assert!(dark.dark_theme);
+
+    let light = normalize_settings(AppSettings::default());
+    assert_eq!(light.theme_preset, "vscode-light");
+    assert!(!light.dark_theme);
+
+    let dracula = normalize_settings(AppSettings {
+        dark_theme: false,
+        theme_preset: "dracula".to_string(),
+        ..AppSettings::default()
+    });
+    assert_eq!(dracula.theme_preset, "dracula");
+    assert!(dracula.dark_theme);
+
+    let unknown = normalize_settings(AppSettings {
+        dark_theme: true,
+        theme_preset: "not-a-theme".to_string(),
+        ..AppSettings::default()
+    });
+    assert_eq!(unknown.theme_preset, "vscode-dark");
+}
+
+#[test]
+fn vscode_light_theme_configuration_is_valid() {
+    let theme = vscode_light_theme_config();
+
+    assert_eq!(theme.name.as_ref(), "VS Code Light+");
+    assert_eq!(theme.mode, super::ThemeMode::Light);
+    assert!(theme.highlight.is_some());
+    assert_eq!(theme.radius, Some(6));
+    assert_eq!(theme.radius_lg, Some(8));
+    assert_eq!(theme.window_radius, Some(16));
+    assert_eq!(theme.colors.primary.as_deref(), Some("#0e639c"));
+    assert_eq!(theme.colors.background.as_deref(), Some("#ffffff"));
+}
+
+#[test]
+fn follows_gnome_window_button_layout() {
+    assert_eq!(
+        gnome_button_layout("'close,minimize,maximize:appmenu'"),
+        Some(WindowControlsLayout {
+            position: WindowControlsPosition::Left,
+            order: vec![
+                WindowControl::Close,
+                WindowControl::Minimize,
+                WindowControl::Maximize,
+            ],
+        }),
+    );
+    assert_eq!(
+        gnome_button_layout("'appmenu:maximize,close,minimize'"),
+        Some(WindowControlsLayout {
+            position: WindowControlsPosition::Right,
+            order: vec![
+                WindowControl::Maximize,
+                WindowControl::Close,
+                WindowControl::Minimize,
+            ],
+        }),
+    );
+    assert_eq!(gnome_button_layout("'appmenu:'"), None);
+}
+
+#[test]
+fn detects_language_from_extension_and_content() {
+    assert_eq!(language_for_path(Path::new("api.json"), "{}"), "json");
+    assert_eq!(language_for_path(Path::new("api.JSON"), "{}"), "json");
+    assert_eq!(language_for_path(Path::new("api.yml"), "{}"), "yaml");
+    assert_eq!(language_for_path(Path::new("api"), " {\"openapi\": \"3.1.0\"}"), "json");
+    assert_eq!(language_for_path(Path::new("api"), "openapi: 3.1.0"), "yaml");
+}
+
+#[test]
+fn converts_valid_yaml_and_json_and_rejects_invalid_input() {
+    let yaml = "openapi: 3.1.0\npaths: {}\n";
+    let json = convert_document(yaml, "json").unwrap();
+    assert!(json.contains("\"openapi\": \"3.1.0\""));
+    let formatted_yaml = convert_document(&json, "yaml").unwrap();
+    assert!(formatted_yaml.contains("openapi: 3.1.0"));
+    assert!(convert_document("openapi: [", "json").is_none());
+}
+
+#[test]
+fn format_code_action_is_offered_only_when_it_can_format_an_api_document() {
+    let source = r#"{"openapi":"3.1.0","info":{"title":"API","version":"1.0.0"},"paths":{}}"#;
+    let action = format_document_code_action(source, "json", "Format API document").unwrap();
+    assert_eq!(action.title, "Format API document");
+    assert_eq!(action.kind, Some(lsp_types::CodeActionKind::SOURCE));
+    let formatted = format_document_contents(source, "json").unwrap();
+    assert!(formatted.contains("\n  \"openapi\": \"3.1.0\""));
+    assert!(format_document_code_action(&formatted, "json", "Format API document").is_none());
+    let yaml = "openapi: 3.1.0\ninfo: { title: API, version: 1.0.0 }\npaths: {}\n";
+    assert!(format_document_code_action(yaml, "yaml", "Format API document").is_some());
+    assert!(format_document_code_action("openapi: [", "yaml", "Format API document").is_none());
+    assert!(format_document_code_action("just text", "yaml", "Format API document").is_none());
+}
+
+#[test]
+fn document_drafts_round_trip_without_losing_recovery_content() {
+    let draft = super::DocumentDraft {
+        path: Some(Path::new("api.yaml").to_path_buf()),
+        title: "api.yaml".to_string(),
+        language: "yaml".to_string(),
+        contents: "openapi: 3.1.0\n".to_string(),
+    };
+    let encoded = serde_json::to_vec(&draft).unwrap();
+    let decoded: super::DocumentDraft = serde_json::from_slice(&encoded).unwrap();
+
+    assert_eq!(decoded.path, draft.path);
+    assert_eq!(decoded.title, draft.title);
+    assert_eq!(decoded.language, draft.language);
+    assert_eq!(decoded.contents, draft.contents);
+}
+
+#[test]
+fn response_chunks_are_capped_at_the_configured_byte_limit() {
+    let mut body = Vec::new();
+    assert!(!append_bounded_chunk(&mut body, b"123", 5));
+    assert!(append_bounded_chunk(&mut body, b"456", 5));
+    assert_eq!(body, b"12345");
+}
+
+#[test]
+fn old_request_history_without_operation_path_remains_loadable() {
+    let entry: RequestHistoryEntry = serde_json::from_str(
+        r#"{"method":"GET","url":"https://example.test/pets","status":"200","timestamp":1}"#,
+    )
+    .unwrap();
+
+    assert_eq!(entry.operation_path, "");
+}
+
+#[test]
+fn embedded_sample_is_a_valid_openapi_document() {
+    let analysis = spec::analyze(SAMPLE_DOCUMENT, Format::Yaml, None, false);
+
+    assert!(analysis.document.is_some(), "sample failed to parse: {:?}", analysis.diagnostics);
+    assert!(analysis.diagnostics.is_empty(), "sample has diagnostics: {:?}", analysis.diagnostics);
+}
+
+#[test]
+fn collapsed_schema_branch_hides_only_its_descendants() {
+    let lines = vec![
+        "Pet: object".to_string(),
+        "  address: object".to_string(),
+        "    city: string".to_string(),
+        "  name: string".to_string(),
+    ];
+    let collapsed = std::collections::HashSet::from(["Pet:1".to_string()]);
+
+    let visible = visible_schema_tree_lines("Pet", &lines, &collapsed);
+
+    assert_eq!(
+        visible.iter().map(|(_, line, _, _)| line.as_str()).collect::<Vec<_>>(),
+        vec!["Pet: object", "  address: object", "  name: string"]
+    );
+    assert!(visible[1].3, "the collapsed property should remain expandable");
+}
+
+#[test]
+fn atomic_write_replaces_existing_file_contents() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!("apiary-atomic-write-{unique}"));
+    fs::create_dir(&directory).unwrap();
+    let path = directory.join("settings.json");
+    fs::write(&path, b"old").unwrap();
+
+    atomic_write(&path, b"new").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn request_content_type_defaults_to_json_and_accepts_declared_types() {
+    let operation = Operation {
+        method: "POST".to_string(),
+        path: "/pets".to_string(),
+        tag: "Pets".to_string(),
+        summary: String::new(),
+        description: String::new(),
+        operation_id: String::new(),
+        deprecated: false,
+        secured: false,
+        servers: Vec::new(),
+        parameters: Vec::new(),
+        request_body: Some(serde_json::json!({
+            "content": {
+                "application/json": {},
+                "application/xml": {}
+            }
+        })),
+        responses: Vec::new(),
+    };
+
+    let media_types = request_body_media_types(&operation);
+    assert_eq!(media_types.len(), 2);
+    assert!(media_types.contains(&"application/json".to_string()));
+    assert!(media_types.contains(&"application/xml".to_string()));
+    assert_eq!(selected_request_content_type(&operation, ""), "application/json");
+    assert_eq!(
+        selected_request_content_type(&operation, "application/xml"),
+        "application/xml"
+    );
+}
+
+#[test]
+fn finds_openapi_schema_definitions_from_references() {
+    use gpui_kit::base::input::Rope;
+
+    let yaml = "openapi: 3.1.0\npaths:\n  /pets:\n    get:\n      responses:\n        '200':\n          content:\n            application/json:\n              schema:\n                $ref: '#/components/schemas/Pet'\ncomponents:\n  schemas:\n    Pet:\n      type: object\n";
+    let offset = yaml.find("#/components/schemas/Pet").unwrap() + 4;
+    let link = find_openapi_definition(&Rope::from(yaml), offset).unwrap();
+    assert_eq!(link.target_selection_range.start.line, 12);
+    assert_eq!(link.target_selection_range.start.character, 4);
+
+    let json = "{\n  \"paths\": {\n    \"/pets\": {\n      \"get\": {\n        \"schema\": {\n          \"$ref\": \"#/components/schemas/Pet\"\n        }\n      }\n    }\n  },\n  \"components\": {\n    \"schemas\": {\n      \"Pet\": {\n        \"type\": \"object\"\n      }\n    }\n  }\n}";
+    let offset = json.find("#/components/schemas/Pet").unwrap() + 4;
+    let link = find_openapi_definition(&Rope::from(json), offset).unwrap();
+    assert_eq!(link.target_selection_range.start.line, 12);
+    assert_eq!(link.target_selection_range.start.character, 7);
+
+    let offset = json.find("object").unwrap();
+    assert!(find_openapi_definition(&Rope::from(json), offset).is_none());
+
+    let offset = SAMPLE_DOCUMENT.find("#/components/schemas/Pet").unwrap() + 4;
+    let link = find_openapi_definition(&Rope::from(SAMPLE_DOCUMENT), offset).unwrap();
+    assert_eq!(link.target_selection_range.start.line, 30);
+    assert_eq!(link.target_selection_range.start.character, 4);
+}
+
+#[test]
+fn highlights_example_payloads_by_media_type() {
+    let theme = Theme::default();
+    let has = |spans: &[(std::ops::Range<usize>, gpui_kit::HighlightStyle)],
+               code: &str,
+               text: &str,
+               color: Hsla| {
+        spans
+            .iter()
+            .any(|(range, style)| &code[range.clone()] == text && style.color == Some(color))
+    };
+
+    let json = "{\n  \"id\": 10,\n  \"name\": \"doggie\",\n  \"active\": true,\n  \"note\": null\n}";
+    assert_eq!(
+        example_language("application/json", json),
+        ExampleLanguage::Json
+    );
+    let spans = json_example_highlights(json, &theme);
+    assert!(has(&spans, json, "\"id\"", theme.blue));
+    assert!(has(&spans, json, "\"doggie\"", theme.green));
+    assert!(has(&spans, json, "10", theme.yellow));
+    assert!(has(&spans, json, "true", theme.magenta));
+    assert!(has(&spans, json, "null", theme.red));
+    assert!(
+        spans
+            .iter()
+            .all(|(range, _)| json.is_char_boundary(range.start)
+                && json.is_char_boundary(range.end))
+    );
+
+    let xml = "<pet id=\"10\">doggie</pet>";
+    assert_eq!(example_language("application/xml", xml), ExampleLanguage::Xml);
+    let spans = xml_example_highlights(xml, &theme);
+    assert!(has(&spans, xml, "pet", theme.blue));
+    assert!(has(&spans, xml, "id", theme.cyan));
+    assert!(has(&spans, xml, "\"10\"", theme.green));
+
+    let form = "name=doggie&status=available";
+    assert_eq!(
+        example_language("application/x-www-form-urlencoded", form),
+        ExampleLanguage::Form
+    );
+    let spans = form_example_highlights(form, &theme);
+    assert!(has(&spans, form, "name", theme.blue));
+    assert!(has(&spans, form, "doggie", theme.green));
+    assert!(has(&spans, form, "status", theme.blue));
+    assert!(has(&spans, form, "available", theme.green));
+}
+
+#[test]
+fn auth_modes_normalize_and_provide_field_placeholders() {
+    assert_eq!(auth_mode_value(" BEARER "), "bearer");
+    assert_eq!(auth_mode_value("unknown"), "none");
+    assert_eq!(auth_mode_label("bearer"), "Bearer token");
+    assert_eq!(
+        auth_field_placeholders("query"),
+        ("API-key value (memory only)", "Query parameter name")
+    );
+    assert_eq!(
+        auth_field_placeholders("none").0,
+        "Credential value (memory only)"
+    );
+}
+
+#[test]
+fn history_relative_times_use_reader_friendly_units() {
+    let now = 1_700_000_000;
+    assert_eq!(relative_history_time(now, now, "en"), "just now");
+    assert_eq!(relative_history_time(now - 5_400, now, "en"), "1 h ago");
+    assert_eq!(relative_history_time(now - 5_400, now, "es"), "hace 1 h");
+    assert_eq!(relative_history_time(now - 172_800, now, "en"), "2 d ago");
+    assert_eq!(utc_date_from_timestamp(0), "1970-01-01");
+    assert_eq!(utc_date_from_timestamp(now), "2023-11-14");
+}
+
+#[test]
+fn settings_feedback_distinguishes_success_from_errors() {
+    assert!(!SettingsFeedback::success("Saved").is_error);
+    assert!(SettingsFeedback::error("Invalid").is_error);
+}
+
+/// Renders a matrix of workspace states to `target/ui-snapshots` through
+/// GPUI's headless wgpu renderer. Set `APIARY_UI_SNAPSHOTS=1` to run; the
+/// images are then inspected manually or diffed between runs.
+fn renders_workspace_snapshots_inner() {
+    use super::{apply_theme_preset, PreviewSection, SettingsSection, Workspace};
+    use gpui_kit::{
+        assets, px, AppContext as _, Context, HeadlessAppContext, Size, Window,
+    };
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    if std::env::var("APIARY_UI_SNAPSHOTS").is_err() {
+        return;
+    }
+
+    fn load_sample(
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        workspace.add_document(
+            "Pet Store".to_string(),
+            None,
+            SAMPLE_DOCUMENT.to_string(),
+            "yaml",
+            window,
+            cx,
+        );
+        let (document_id, generation) = {
+            let document = &workspace.documents[0];
+            (document.id, document.validation_generation)
+        };
+        let analysis = spec::analyze(SAMPLE_DOCUMENT, Format::Yaml, None, false);
+        workspace.apply_analysis(document_id, generation, analysis, cx);
+    }
+
+    fn parse_rgb_hex(value: &str) -> Option<(u8, u8, u8)> {
+        let hex = value.strip_prefix('#')?;
+        if hex.len() < 6 {
+            return None;
+        }
+        Some((
+            u8::from_str_radix(&hex[0..2], 16).ok()?,
+            u8::from_str_radix(&hex[2..4], 16).ok()?,
+            u8::from_str_radix(&hex[4..6], 16).ok()?,
+        ))
+    }
+
+    fn capture(
+        cx: &mut HeadlessAppContext,
+        name: &str,
+        size: (f32, f32),
+        preset: ThemePreset,
+        runtime: &tokio::runtime::Runtime,
+        client: &reqwest::Client,
+        seed: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    ) {
+        cx.update(|app| apply_theme_preset(app, preset));
+        let handle = cx
+            .open_window(Size::new(px(size.0), px(size.1)), |window, cx| {
+                let workspace = cx.new(|cx| {
+                    Workspace::new(
+                        window,
+                        cx,
+                        runtime.handle().clone(),
+                        client.clone(),
+                        AppSettings::default(),
+                    )
+                });
+                workspace.update(cx, |workspace, cx| seed(workspace, window, cx));
+                workspace
+            })
+            .expect("headless window");
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(handle.into()).expect("screenshot");
+        let scale = image.width() as f32 / size.0;
+        assert!(scale >= 1.0, "{name}: unexpected scale {scale}");
+        assert_eq!(
+            image.height(),
+            (size.1 * scale).round() as u32,
+            "{name}: render does not match the requested aspect ratio"
+        );
+        let distinct = image.pixels().map(|pixel| pixel.0).collect::<HashSet<_>>().len();
+        assert!(distinct > 20, "{name}: looks blank ({distinct} colors)");
+
+        // The dominant pixel must be one of the theme's main surfaces,
+        // proving the preset was actually applied to this render. Overlay
+        // frames (the command palette) intentionally dim the surface.
+        let expect_surface = !name.starts_with("command-palette");
+        let config = preset.config();
+        let mut expected = Vec::new();
+        if let Some(background) = config.colors.background.as_deref().and_then(parse_rgb_hex) {
+            expected.push(background);
+        }
+        if let Some(editor) = config
+            .highlight
+            .as_ref()
+            .and_then(|highlight| highlight.editor_background)
+        {
+            let editor = gpui_kit::Rgba::from(editor);
+            expected.push((
+                (editor.r * 255.).round() as u8,
+                (editor.g * 255.).round() as u8,
+                (editor.b * 255.).round() as u8,
+            ));
+        }
+        let mut counts = std::collections::HashMap::new();
+        for pixel in image.pixels() {
+            *counts.entry(pixel.0).or_insert(0usize) += 1;
+        }
+        let dominant = counts
+            .into_iter()
+            .max_by_key(|(_, count)| *count)
+            .map(|(rgba, _)| rgba)
+            .expect("pixels");
+        let close = |a: u8, b: u8| (a as i32 - b as i32).abs() <= 8;
+        assert!(
+            !expect_surface
+                || expected.iter().any(|candidate| {
+                    close(dominant[0], candidate.0)
+                        && close(dominant[1], candidate.1)
+                        && close(dominant[2], candidate.2)
+                }),
+            "{name}: dominant color {:?} matches none of the theme surfaces {expected:?}",
+            &dominant[..3]
+        );
+        image
+            .save(format!("target/ui-snapshots/{name}.png"))
+            .expect("save snapshot");
+    }
+
+    let text_system = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(assets::AllAssets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(|app| gpui_kit::init(app));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let client = reqwest::Client::new();
+    std::fs::create_dir_all("target/ui-snapshots").expect("snapshot dir");
+
+    // Welcome screen, wide and narrow, in two themes.
+    capture(
+        &mut cx,
+        "welcome-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |_, _, _| {},
+    );
+    capture(
+        &mut cx,
+        "welcome-narrow-nord-light",
+        (900., 700.),
+        ThemePreset::NordLight,
+        &runtime,
+        &client,
+        |_, _, _| {},
+    );
+
+    // Editor + preview with a loaded spec.
+    capture(
+        &mut cx,
+        "preview-endpoints-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        load_sample,
+    );
+    capture(
+        &mut cx,
+        "preview-schemas-gruvbox-light",
+        (1440., 900.),
+        ThemePreset::GruvboxLight,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            workspace.preview_section = PreviewSection::Schemas;
+        },
+    );
+    capture(
+        &mut cx,
+        "preview-history-dracula",
+        (1440., 900.),
+        ThemePreset::Dracula,
+        &runtime,
+        &client,
+        |workspace, _, _| {
+            workspace.request_history = vec![
+                RequestHistoryEntry {
+                    method: "GET".into(),
+                    url: "https://petstore.example.com/pets".into(),
+                    status: "200".into(),
+                    timestamp: 1_700_000_000,
+                    operation_path: "/pets".into(),
+                },
+                RequestHistoryEntry {
+                    method: "POST".into(),
+                    url: "https://petstore.example.com/pets".into(),
+                    status: "422".into(),
+                    timestamp: 1_700_000_600,
+                    operation_path: "/pets".into(),
+                },
+            ];
+            workspace.preview_section = PreviewSection::History;
+        },
+    );
+
+    // Settings and the request (Try it out) tab.
+    capture(
+        &mut cx,
+        "settings-appearance-catppuccin",
+        (1440., 900.),
+        ThemePreset::Catppuccin,
+        &runtime,
+        &client,
+        |workspace, _, _| {
+            workspace.settings_tab_open = true;
+            workspace.settings_tab_active = true;
+            workspace.settings_section = SettingsSection::Appearance;
+        },
+    );
+    capture(
+        &mut cx,
+        "request-tab-ayu-dark",
+        (1440., 900.),
+        ThemePreset::AyuDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            let document_id = workspace.documents[0].id;
+            workspace.open_request_tab(document_id, 0, window, cx);
+        },
+    );
+
+    // Command palette overlay.
+    capture(
+        &mut cx,
+        "command-palette-tokyo-night",
+        (1440., 900.),
+        ThemePreset::TokyoNight,
+        &runtime,
+        &client,
+        |workspace, _, _| {
+            workspace.command_palette_open = true;
+        },
+    );
+
+    // Narrow split view falls back to the pane switcher.
+    capture(
+        &mut cx,
+        "narrow-pane-switcher-tokyo-night",
+        (900., 700.),
+        ThemePreset::TokyoNight,
+        &runtime,
+        &client,
+        load_sample,
+    );
+}
+
+#[test]
+fn renders_workspace_snapshots() {
+    if std::env::var("APIARY_UI_SNAPSHOTS").is_err() {
+        return;
+    }
+    // Deep element trees overflow the default test stack in debug builds.
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(renders_workspace_snapshots_inner)
+        .expect("spawn snapshot thread")
+        .join()
+        .expect("snapshot matrix");
+}
