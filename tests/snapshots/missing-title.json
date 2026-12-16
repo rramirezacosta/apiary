@@ -1,0 +1,9 @@
+[
+  {
+    "severity": "error",
+    "message": "'title' is a required property",
+    "pointer": "/info",
+    "line": 3,
+    "column": 3
+  }
+]

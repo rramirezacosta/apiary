@@ -1,0 +1,9 @@
+openapi: 3.1.0
+info:
+  title: External Reference Fixture
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    Pet:
+      $ref: ./shared-schemas.yaml#/components/schemas/Pet
