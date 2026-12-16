@@ -1,0 +1,71 @@
+[package]
+name = "apiary"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[package.metadata.bundle]
+name = "Apiary"
+identifier = "com.apiary.apiary"
+category = "Developer Tool"
+short_description = "Native OpenAPI editor and API explorer"
+long_description = "A native desktop editor, validator, documentation explorer, and HTTP client for OpenAPI specifications."
+deb_depends = [
+    "libasound2",
+    "libfontconfig1",
+    "libvulkan1",
+    "libwayland-client0",
+    "libxkbcommon0",
+]
+
+[features]
+default = ["x11"]
+x11 = ["gpui-kit/x11", "gpui_platform/x11"]
+
+[dependencies]
+anyhow = "1"
+gpui-kit = {
+    version = "=1.0.0",
+    default-features = false,
+    features = [
+        "gpui-pre",
+        "component",
+        "assets",
+        "web-threads",
+        "tree-sitter",
+        "tree-sitter-yaml",
+    ],
+}
+gpui_platform = {
+    version = "=0.3.0",
+    default-features = false,
+    features = ["wayland"],
+}
+reqwest = {
+    version = "0.12",
+    default-features = false,
+    features = ["rustls-tls", "system-proxy", "stream", "blocking"],
+}
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+directories = "6"
+notify = "9"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml = "0.9"
+roas = { version = "0.24.1", default-features = false, features = ["v3_0", "v3_1"] }
+openapi-spec-validator-rs = { version = "0.2.4", features = ["http"] }
+spanned_json_parser = "0.2.0"
+yaml-spanned = "0.0.3"
+url = "2"
+base64 = "0.22"
+lsp-types = "0.97"
+
+[dev-dependencies]
+# Enables GPUI's headless test platform and wgpu renderer so UI snapshot
+# tests can render real pixels without a display. Test builds only.
+gpui_platform = { version = "=0.3.0", default-features = false, features = [
+    "wayland",
+    "test-support",
+] }
+gpui_renderer_wgpu = { version = "=0.3.0", features = ["test-support"] }
