@@ -262,14 +262,16 @@ impl Workspace {
 
         pub(super) fn on_toggle_vim_mode(&mut self, _: &mut Window, cx: &mut Context<Self>) {
             self.settings.vim_mode = !self.settings.vim_mode;
-            self.vim_insert_mode = false;
-            self.vim_anchor = None;
-            self.vim_visual_linewise = false;
-            self.vim_engine = None;
-            self.vim_clear_pending();
+            for document in &mut self.documents {
+                document.vim_engine = VimEngine::new(&self.vim_globals);
+            }
             save_settings(&self.settings);
             self.status = if self.settings.vim_mode {
-                self.vim_status_text()
+                if self.settings.ui_language == "es" {
+                    "Modo Vim activado".to_string()
+                } else {
+                    "Vim mode enabled".to_string()
+                }
             } else if self.settings.ui_language == "es" {
                 "Modo Vim desactivado".to_string()
             } else {

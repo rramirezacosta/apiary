@@ -65,13 +65,6 @@ use crate::{
         settings_section_header, settings_segmented_control, status_chip, status_color, tab_shell,
         visible_schema_tree_lines, RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
     },
-    vim::{
-        VimMotion, vim_append_position, vim_apply_lines, vim_apply_operator, vim_apply_range,
-        vim_clamp_position, vim_delete_characters, vim_find_char, vim_first_nonblank_column,
-        vim_inclusive_end, vim_join_lines, vim_line_len, vim_motion_for_char, vim_motion_target,
-        vim_next_offset, vim_offset_of, vim_put, vim_replace_chars, vim_shift_lines,
-        vim_shifted_char,
-    },
     window_controls::{
         WindowControl, WindowControlsLayout, WindowControlsPosition, system_window_controls_layout,
     },
@@ -320,6 +313,7 @@ struct Document {
     path: Option<PathBuf>,
     language: &'static str,
     editor: Entity<EditorState>,
+    vim_engine: VimEngine,
     saved_contents: String,
     dirty: bool,
     external_change: bool,
@@ -519,18 +513,7 @@ pub struct Workspace {
     hovered_document_tab: Option<u64>,
     hovered_operation: Option<(u64, usize)>,
     problems_drag_origin: Option<(Point<Pixels>, f32)>,
-    vim_insert_mode: bool,
-    vim_pending_command: Option<char>,
-    vim_register: String,
-    vim_register_linewise: bool,
-    vim_count: Option<usize>,
-    vim_operator_count: Option<usize>,
-    vim_pending_g: bool,
-    vim_expect_replace: bool,
-    vim_expect_find: Option<(char, Option<usize>)>,
-    vim_anchor: Option<(usize, usize)>,
-    vim_visual_linewise: bool,
-    vim_engine: Option<VimEngine>,
+    vim_globals: SharedGlobals,
 }
 
 
@@ -1044,18 +1027,7 @@ impl Workspace {
             hovered_document_tab: None,
             hovered_operation: None,
             problems_drag_origin: None,
-            vim_insert_mode: false,
-            vim_pending_command: None,
-            vim_register: String::new(),
-            vim_register_linewise: false,
-            vim_count: None,
-            vim_operator_count: None,
-            vim_pending_g: false,
-            vim_expect_replace: false,
-            vim_expect_find: None,
-            vim_anchor: None,
-            vim_visual_linewise: false,
-            vim_engine: None,
+            vim_globals: VimEngine::fresh_globals(),
         };
 
         let restore_active_file = workspace.settings.active_file.clone();
@@ -1708,7 +1680,7 @@ impl Render for Workspace {
 
 pub(crate) use self::settings::{AppSettings, load_settings};
 use self::settings::{save_settings, settings_path};
-use self::vim_engine::VimEngine;
+use self::vim_engine::{SharedGlobals, VimEngine};
 
 #[cfg(test)]
 mod tests;

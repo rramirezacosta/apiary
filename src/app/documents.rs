@@ -67,6 +67,7 @@ impl Workspace {
             path,
             language,
             editor,
+            vim_engine: VimEngine::new(&self.vim_globals),
             saved_contents,
             dirty: false,
             external_change: false,
@@ -95,6 +96,10 @@ impl Workspace {
 
     pub(super) fn active(&self) -> Option<&Document> {
         self.documents.get(self.active_document)
+    }
+
+    pub(super) fn active_mut(&mut self) -> Option<&mut Document> {
+        self.documents.get_mut(self.active_document)
     }
 
     pub(super) fn watch_path(&mut self, path: &Path) {

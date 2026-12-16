@@ -1,13 +1,10 @@
-//! vimcore-backed Vim engine (Phase 1 scaffolding).
+//! vimcore-backed Vim engine.
 //!
-//! Only routed to when `APIARY_VIMCORE` is set in the environment; the
-//! hand-written engine in `crate::vim` stays the default until parity is
-//! reached. vimcore is host-agnostic, so this module adapts the GPUI editor
-//! text to `VimBuffer`/`VimBufferMut` and collects host side effects for the
-//! caller to apply.
+//! vimcore is host-agnostic, so this module adapts the GPUI editor text to
+//! `VimBuffer`/`VimBufferMut` and collects host side effects for the caller
+//! to apply.
 
 use std::ops::Range;
-use std::sync::OnceLock;
 
 use vimcore::{
     buffer::{VimBuffer, VimBufferMut},
@@ -20,13 +17,7 @@ use vimcore::{
 use super::*;
 
 pub(super) use vimcore::host::ScrollAnchor;
-
-/// Whether the vimcore path is enabled (`APIARY_VIMCORE=1`). Cached: the
-/// environment does not change while the app runs.
-pub(super) fn enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("APIARY_VIMCORE").map(|v| v != "0").unwrap_or(false))
-}
+pub(super) use vimcore::state::SharedGlobals;
 
 /// Long-lived engine session: one `VimState` per workspace (registers, marks
 /// and pending command state survive between keys).
@@ -39,9 +30,23 @@ pub(super) struct VimEngine {
 }
 
 impl VimEngine {
-    pub(super) fn new() -> Self {
+    /// Registers and macros shared by every document's engine.
+    pub(super) fn fresh_globals() -> SharedGlobals {
+        VimState::new().shared_globals()
+    }
+
+    pub(super) fn new(globals: &SharedGlobals) -> Self {
+        let mut state = VimState::new();
+        state.share_globals(globals);
+        if let Some(text) = vimrc_text() {
+            let config = vimcore::config::parse(&text);
+            state.apply_config(&config);
+            // Mappings can create ambiguous prefixes (e.g. insert `jk`).
+            // The 'timeoutlen' flush is not wired yet: the host owns timers,
+            // and there is no timer plumbing in this integration so far.
+        }
         Self {
-            state: VimState::new(),
+            state,
             clipboard: None,
             last_text: None,
             viewport: None,
@@ -461,6 +466,12 @@ fn line_start_of(text: &str, offset: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// User Vim configuration, if present (`~/.vimcorerc`).
+fn vimrc_text() -> Option<String> {
+    let home = directories::UserDirs::new()?.home_dir().to_path_buf();
+    std::fs::read_to_string(home.join(".vimcorerc")).ok()
+}
+
 /// Host side effects collected during one keypress, applied by the caller
 /// once the engine call returns.
 #[derive(Default)]
@@ -660,7 +671,7 @@ impl VimBufferMut for VimMirror {
 #[cfg(test)]
 mod tests {
     use super::{
-        Key, KeyKind, Keystroke, Mode, Modifiers, Position, ScrollAnchor, VimEngine,
+        Key, KeyKind, Keystroke, Mode, Modifiers, Position, ScrollAnchor, SharedGlobals, VimEngine,
         VimKeyOutcome, VisualKind, byte_offset_to_position, insert_mode_chord_passthrough,
         keystroke_to_key, position_to_byte_offset, text_diff, visual_range_for,
     };
@@ -757,7 +768,7 @@ mod tests {
 
     #[test]
     fn engine_executes_an_operator_over_the_mirror() {
-        let mut engine = VimEngine::new();
+        let mut engine = VimEngine::new(&SharedGlobals::default());
         engine.sync_cursor("foo bar", 0);
         let outcome = engine.handle_key("foo bar", Key::char('d'));
         assert!(outcome.consumed);
@@ -770,7 +781,7 @@ mod tests {
 
     #[test]
     fn insert_mode_declines_printable_keys_to_the_host() {
-        let mut engine = VimEngine::new();
+        let mut engine = VimEngine::new(&SharedGlobals::default());
         engine.sync_cursor("abc", 0);
         assert!(engine.handle_key("abc", Key::char('i')).consumed);
         let outcome = engine.handle_key("abc", Key::char('x'));
@@ -781,7 +792,7 @@ mod tests {
 
     #[test]
     fn unicode_edits_stay_on_char_boundaries() {
-        let mut engine = VimEngine::new();
+        let mut engine = VimEngine::new(&SharedGlobals::default());
         engine.sync_cursor("aé🎉z", 1);
         let outcome = engine.handle_key("aé🎉z", Key::char('x'));
         assert_eq!(outcome.text, "a🎉z");
@@ -803,7 +814,7 @@ mod tests {
     impl Session {
         fn new(text: &str) -> Self {
             Self {
-                engine: VimEngine::new(),
+                engine: VimEngine::new(&SharedGlobals::default()),
                 text: text.to_string(),
                 cursor: 0,
                 last: None,
@@ -1073,7 +1084,7 @@ mod tests {
 
     #[test]
     fn undo_and_redo_are_requested_from_the_host() {
-        let mut engine = VimEngine::new();
+        let mut engine = VimEngine::new(&SharedGlobals::default());
         engine.sync_cursor("abc", 0);
         engine.handle_key("abc", Key::char('x'));
         engine.sync_cursor("bc", 0);
@@ -1206,5 +1217,58 @@ mod tests {
         s.engine.set_clipboard_read(Some("ZZ".into()));
         s.feed("\"+p");
         assert_eq!(s.text, "aZZbc");
+    }
+
+    #[test]
+    fn text_objects_search_marks_and_macros() {
+        // Text objects.
+        let mut s = Session::new("foo bar baz");
+        s.feed("diw");
+        assert_eq!(s.text, " bar baz");
+
+        let mut s = Session::new("say \"hi there\" now");
+        s.feed("f\"");
+        s.feed("ci\"");
+        s.feed("bye");
+        s.feed_key(Key::escape());
+        assert_eq!(s.text, "say \"bye\" now");
+
+        // Search and repeat.
+        let mut s = Session::new("one two one two");
+        s.feed("/two");
+        s.feed_key(Key::enter());
+        assert_eq!(s.cursor, 4);
+        s.feed("n");
+        assert_eq!(s.cursor, 12);
+        s.feed("N");
+        assert_eq!(s.cursor, 4);
+
+        // Marks.
+        let mut s = Session::new("one two");
+        s.feed("ma");
+        s.feed("$");
+        s.feed("'a");
+        assert_eq!(s.cursor, 0);
+
+        // Macros.
+        let mut s = Session::new("ab\ncd");
+        s.feed("qaxq");
+        s.feed("j");
+        s.feed("@a");
+        assert_eq!(s.text, "b\nd");
+    }
+
+    #[test]
+    fn registers_are_shared_between_engines() {
+        let globals = SharedGlobals::default();
+        let mut first = VimEngine::new(&globals);
+        first.prepare_key("one", 0);
+        first.handle_key("one", Key::char('y'));
+        first.handle_key("one", Key::char('y'));
+
+        let mut second = VimEngine::new(&globals);
+        second.prepare_key("two", 0);
+        let outcome = second.handle_key("two", Key::char('p'));
+        assert_eq!(outcome.text, "two\none\n");
     }
 }

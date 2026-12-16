@@ -4,7 +4,6 @@ mod openapi_lsp;
 mod ui;
 mod window_controls;
 mod i18n;
-mod vim;
 mod theme;
 mod app;
 mod api;

@@ -15,6 +15,14 @@ impl Workspace {
             .active()
             .map(|document| document.language)
             .unwrap_or("yaml");
+        let vim_summary = self
+            .active()
+            .map(|document| document.vim_engine.summary());
+        let vim_insert = vim_summary.as_ref().is_some_and(|summary| summary.insert);
+        let vim_visual = vim_summary.as_ref().is_some_and(|summary| summary.visual);
+        let vim_visual_linewise = vim_summary
+            .as_ref()
+            .is_some_and(|summary| summary.visual_linewise);
         let spec_short = self
             .active()
             .and_then(|document| document.spec_document.as_ref())
@@ -83,30 +91,30 @@ impl Workspace {
                                             .py_0p5()
                                             .rounded_full()
                                             .cursor_pointer()
-                                            .aria_label(if self.vim_insert_mode {
+                                            .aria_label(if vim_insert {
                                                 "Vim insert mode, activate to toggle Vim mode".to_string()
-                                            } else if self.vim_anchor.is_some() {
+                                            } else if vim_visual {
                                                 "Vim visual mode, activate to toggle Vim mode".to_string()
                                             } else {
                                                 "Vim normal mode, activate to toggle Vim mode".to_string()
                                             })
-                                            .bg(if self.vim_insert_mode || self.vim_anchor.is_some() {
+                                            .bg(if vim_insert || vim_visual {
                                                 cx.theme().blue.opacity(0.18)
                                             } else {
                                                 cx.theme().muted
                                             })
-                                            .text_color(if self.vim_insert_mode || self.vim_anchor.is_some() {
+                                            .text_color(if vim_insert || vim_visual {
                                                 cx.theme().blue
                                             } else {
                                                 cx.theme().muted_foreground
                                             })
                                             .text_xs()
                                             .font_weight(FontWeight::BOLD)
-                                            .child(if self.vim_insert_mode {
+                                            .child(if vim_insert {
                                                 "INSERT"
-                                            } else if self.vim_anchor.is_some() && self.vim_visual_linewise {
+                                            } else if vim_visual && vim_visual_linewise {
                                                 "V-LINE"
-                                            } else if self.vim_anchor.is_some() {
+                                            } else if vim_visual {
                                                 "VISUAL"
                                             } else {
                                                 "NORMAL"
