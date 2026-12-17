@@ -712,6 +712,32 @@ fn renders_workspace_snapshots_inner() {
         ))
     }
 
+    fn vim_key(
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+        key: &str,
+        control: bool,
+    ) {
+        let keystroke = gpui_kit::Keystroke {
+            key: key.to_string(),
+            modifiers: gpui_kit::Modifiers {
+                control,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        workspace.on_editor_key_down(
+            &gpui_kit::KeyDownEvent {
+                keystroke,
+                is_held: false,
+                prefer_character_input: true,
+            },
+            window,
+            cx,
+        );
+    }
+
     fn capture(
         cx: &mut HeadlessAppContext,
         name: &str,
@@ -876,6 +902,51 @@ fn renders_workspace_snapshots_inner() {
                 },
             ];
             workspace.preview_section = PreviewSection::History;
+        },
+    );
+
+    // Vim cursor and visual modes.
+    capture(
+        &mut cx,
+        "vim-normal-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            workspace.settings.vim_mode = true;
+            vim_key(workspace, window, cx, "G", false);
+            vim_key(workspace, window, cx, "l", false);
+        },
+    );
+    capture(
+        &mut cx,
+        "vim-visual-block-tokyo-night",
+        (1440., 900.),
+        ThemePreset::TokyoNight,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            workspace.settings.vim_mode = true;
+            vim_key(workspace, window, cx, "v", true);
+            vim_key(workspace, window, cx, "j", false);
+            vim_key(workspace, window, cx, "l", false);
+        },
+    );
+    capture(
+        &mut cx,
+        "vim-replace-nord-light",
+        (1440., 900.),
+        ThemePreset::NordLight,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            workspace.settings.vim_mode = true;
+            vim_key(workspace, window, cx, "R", false);
+            vim_key(workspace, window, cx, "x", false);
         },
     );
 

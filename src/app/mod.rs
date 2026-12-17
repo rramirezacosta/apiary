@@ -2,6 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     io::Write,
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -81,6 +82,8 @@ const SCHEMA_PAGE_SIZE: usize = 100;
 /// Operations rendered per tag group before "show more" when no filter is
 /// active, so very large specs stay responsive.
 const ENDPOINT_PAGE_SIZE: usize = 100;
+/// Ambiguous-mapping wait before held keys execute as typed.
+const VIM_TIMEOUT: Duration = Duration::from_millis(1000);
 const EDITOR_FONT_SIZE_MIN: u8 = 10;
 const EDITOR_FONT_SIZE_MAX: u8 = 24;
 const EDITOR_LINE_SPACING_MIN: u8 = 100;
@@ -337,8 +340,18 @@ struct Document {
     validation_generation: u64,
     /// Latest validation outcome; `Pending` while a debounced run is in flight.
     validation_state: ValidationState,
+    /// Search matches published by the Vim engine (`/`, `?`, `n`, `N`).
+    vim_search_matches: Vec<Range<usize>>,
+    vim_search_current: Option<Range<usize>>,
+    /// Vim undo units over the editor's native history.
+    vim_undo: VimUndoState,
+    /// Engine options mirrored into the editor as of the last Vim key.
+    vim_options: VimOptions,
+    /// Rows of an active block-insert session, with their painted cursors.
+    vim_block_insert: Option<VimBlockInsert>,
     _subscription: Subscription,
     _observation: Subscription,
+    _blur_subscription: Subscription,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -517,6 +530,14 @@ pub struct Workspace {
     hovered_operation: Option<(u64, usize)>,
     problems_drag_origin: Option<(Point<Pixels>, f32)>,
     vim_globals: SharedGlobals,
+    /// Deadline for the Vim error-bell flash.
+    vim_bell_until: Option<Instant>,
+    /// Generation counter that cancels a stale ambiguous-mapping timer.
+    vim_timeout_generation: u64,
+    /// A mapping timer expired; resolve it on the next frame that has a window.
+    vim_timeout_due: bool,
+    /// Last Vim status message, shown on the prompt row with a timeout.
+    vim_message: Option<VimMessage>,
 }
 
 
@@ -969,6 +990,20 @@ impl Workspace {
             notify::Config::default(),
         )
         .ok();
+        // Watch the home directory so edits to ~/.vimcorerc reach the Vim
+        // engines without a restart (the toggle also reloads it).
+        let mut watched_directories = HashSet::new();
+        if let (Some(watcher), Some(home)) = (
+            file_watcher.as_mut(),
+            directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
+        ) {
+            if watcher
+                .watch(&home, notify::RecursiveMode::NonRecursive)
+                .is_ok()
+            {
+                watched_directories.insert(home);
+            }
+        }
         let workspace_entity = cx.entity();
         cx.spawn(async move |_, cx| {
             while let Some(path) = watch_receiver.recv().await {
@@ -1018,7 +1053,7 @@ impl Workspace {
             http_client,
             settings,
             file_watcher,
-            watched_directories: HashSet::new(),
+            watched_directories,
             draft_save_generation: 0,
             status: "Ready".to_string(),
             request_result: String::new(),
@@ -1047,6 +1082,10 @@ impl Workspace {
             hovered_operation: None,
             problems_drag_origin: None,
             vim_globals: VimEngine::fresh_globals(),
+            vim_bell_until: None,
+            vim_timeout_generation: 0,
+            vim_timeout_due: false,
+            vim_message: None,
         };
 
         let restore_active_file = workspace.settings.active_file.clone();
@@ -1341,6 +1380,10 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.vim_timeout_due {
+            self.vim_timeout_due = false;
+            self.handle_vim_timeout(window, cx);
+        }
         for (title, path, contents, language) in std::mem::take(&mut self.pending_documents) {
             self.add_document(title, path, contents, language, window, cx);
         }
@@ -1646,6 +1689,9 @@ impl Render for Workspace {
                         |this| this.child(diagnostics_panel),
                     ),
             )
+            .when_some(self.render_vim_command_line(cx), |this, line| {
+                this.child(line)
+            })
             .child(self.render_status_bar(window, cx));
 
         root.when(self.shortcuts_open, |this| {
@@ -1670,7 +1716,8 @@ impl Render for Workspace {
 
 pub(crate) use self::settings::{AppSettings, load_settings};
 use self::settings::{save_settings, settings_path};
-use self::vim_engine::{SharedGlobals, VimEngine};
+use self::vim_engine::{SharedGlobals, VimEngine, VimOptions};
+use self::vim_keys::{VimBlockInsert, VimMessage, VimUndoState};
 
 #[cfg(test)]
 mod tests;

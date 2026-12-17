@@ -2,7 +2,55 @@
 
 use super::*;
 use crate::app::documents::{save_button_state, SaveButtonState};
+use gpui_kit::base::input::{DiagnosticColors, InputEditorStyle};
 use gpui_kit::component::button::DropdownButton;
+
+/// Input style for the document editor. In Vim mode the native caret is a
+/// fixed 1 px bar with no shape API, so it is made effectively invisible
+/// (alpha `0.001` survives the theme's "unset" fallback, which only treats
+/// alpha `0` as unset) and every Vim cursor shape is painted by
+/// [`Workspace::render_editor_content`] instead. Outside Vim mode the native
+/// caret color is restored. Everything else mirrors the projection
+/// `gpui-component` does for `Input`, so syntax highlighting, diagnostics and
+/// the gutter keep working.
+fn editor_input_style(cx: &App, vim: bool) -> InputEditorStyle {
+    let theme = cx.theme();
+    InputEditorStyle {
+        foreground: theme.foreground,
+        muted_foreground: theme.muted_foreground,
+        background: theme
+            .highlight_theme
+            .style
+            .editor_background
+            .unwrap_or_else(|| theme.input_background()),
+        border: theme.border,
+        selection: theme.selection,
+        caret: if vim {
+            theme.foreground.opacity(0.001)
+        } else {
+            theme.caret
+        },
+        diagnostics: DiagnosticColors {
+            error: theme.highlight_theme.style.status.error(cx),
+            warning: theme.highlight_theme.style.status.warning(cx),
+            info: theme.highlight_theme.style.status.info(cx),
+            hint: theme.highlight_theme.style.status.hint(cx),
+        },
+        highlight_styles: theme.highlight_theme.clone(),
+        editor_invisible: theme.highlight_theme.style.editor_invisible,
+        editor_active_line: theme.highlight_theme.style.editor_active_line,
+        editor_gutter_background: theme.highlight_theme.style.editor_gutter_background,
+        fold_icon_renderer: Some(Rc::new(|_ix, is_folded| {
+            Icon::new(if is_folded {
+                assets::IconName::ChevronRight
+            } else {
+                assets::IconName::ChevronDown
+            })
+            .small()
+            .into_any_element()
+        })),
+    }
+}
 
 /// Focuses the active editor and dispatches an editor action (`Undo`,
 /// `Redo`, …) to it. The editor owns those handlers internally, so the
@@ -37,62 +85,187 @@ impl Workspace {
             .active()
             .map(|document| document.editor.clone())
             .expect("workspace always has at least one document");
-        let vim_visual = self.settings.vim_mode
-            && self
-                .active()
-                .is_some_and(|document| document.vim_engine.summary().visual);
-        let vim_cursor = self
+        let vim_summary = self
             .settings
             .vim_mode
             .then(|| self.active().map(|document| document.vim_engine.summary()))
-            .flatten()
-            .and_then(|summary| {
-                if summary.cursor_style != vim_engine::VimCursorStyle::Block {
-                    return None;
-                }
-                let state = editor.read(cx);
-                let text = state.value().to_string();
-                let cursor_offset = if summary.visual {
-                    vim_engine::position_to_byte_offset(
-                        &text,
-                        vim_engine::byte_offset_to_position(&text, summary.cursor_offset),
-                    )
-                } else {
-                    vim_engine::position_to_byte_offset(&text, state.cursor_position())
-                };
-                let cursor_end = text
-                    .get(cursor_offset..)
-                    .and_then(|tail| tail.chars().next())
-                    .filter(|character| *character != '\n' && *character != '\r')
-                    .map_or(cursor_offset, |character| {
-                        cursor_offset + character.len_utf8()
-                    });
-                state
-                    .range_to_bounds(&(cursor_offset..cursor_end))
-                    .map(|bounds| (bounds, summary.visual))
-            });
-        let vim_cursor_layer = vim_cursor.map(|(cursor_bounds, _visual)| {
-            let color = cx.theme().blue;
-            let minimum_block_width = px(self.settings.editor_font_size as f32 * 0.6);
-            canvas(
-                |_, _, _| (),
-                move |_, _, window, _| {
-                    let bounds = Bounds::new(
-                        cursor_bounds.origin,
-                        size(
-                            cursor_bounds.size.width.max(minimum_block_width),
-                            cursor_bounds.size.height,
-                        ),
-                    );
-                    window.paint_quad(fill(bounds, color));
-                },
-            )
-            .absolute()
-            .top_0()
-            .right_0()
-            .bottom_0()
-            .left_0()
+            .flatten();
+        let vim_visual = vim_summary.as_ref().is_some_and(|summary| summary.visual);
+        let vim_bell = self
+            .vim_bell_until
+            .is_some_and(|deadline| Instant::now() < deadline);
+        let vim_cursor_layer = vim_summary.and_then(|summary| {
+            let state = editor.read(cx);
+            let text = state.value().to_string();
+            let span = vim_engine::cursor_span(&text, summary.cursor_offset);
+            let bounds = state.range_to_bounds(&span)?;
+            let focused = state.focus_handle(cx).is_focused(window);
+            // Block insert replicates the typed text on every row of the
+            // block; paint the replica cursors too.
+            let replicas: Vec<Bounds<Pixels>> = if summary.insert {
+                self.active()
+                    .and_then(|document| document.vim_block_insert.as_ref())
+                    .map(|block| {
+                        block
+                            .offsets
+                            .iter()
+                            .filter_map(|offset| {
+                                state.range_to_bounds(&vim_engine::cursor_span(&text, *offset))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            Some((bounds, summary.cursor_style, summary.visual, focused, replicas))
         });
+        let vim_cursor_layer =
+            vim_cursor_layer.map(|(cursor_bounds, style, visual, focused, replicas)| {
+                let minimum_block_width = px(self.settings.editor_font_size as f32 * 0.6);
+                let theme = cx.theme();
+                let (fill_color, border_color) = if vim_bell {
+                    (theme.red.opacity(0.35), theme.red)
+                } else if visual {
+                    (theme.blue.opacity(0.22), theme.blue)
+                } else {
+                    (theme.foreground.opacity(0.18), theme.foreground)
+                };
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        let bounds = Bounds::new(
+                            cursor_bounds.origin,
+                            size(
+                                cursor_bounds.size.width.max(minimum_block_width),
+                                cursor_bounds.size.height,
+                            ),
+                        );
+                        match style {
+                            vim_engine::VimCursorStyle::Block if focused => {
+                                window.paint_quad(fill(bounds, fill_color));
+                                window.paint_quad(outline(
+                                    bounds,
+                                    border_color,
+                                    BorderStyle::Solid,
+                                ));
+                            }
+                            vim_engine::VimCursorStyle::Block => {
+                                // Unfocused editors get a hollow cursor.
+                                window.paint_quad(outline(
+                                    bounds,
+                                    border_color,
+                                    BorderStyle::Solid,
+                                ));
+                            }
+                            vim_engine::VimCursorStyle::Underline if focused => {
+                                let thickness = px(2.);
+                                let underline = Bounds::new(
+                                    bounds.origin
+                                        + point(px(0.), bounds.size.height - thickness),
+                                    size(bounds.size.width, thickness),
+                                );
+                                window.paint_quad(fill(underline, border_color));
+                            }
+                            vim_engine::VimCursorStyle::Bar if focused => {
+                                let bar = Bounds::new(
+                                    bounds.origin,
+                                    size(px(2.), bounds.size.height),
+                                );
+                                window.paint_quad(fill(bar, border_color));
+                            }
+                            vim_engine::VimCursorStyle::Underline
+                            | vim_engine::VimCursorStyle::Bar => {}
+                        }
+                        // Replica cursors of a block insert: hollow blocks so
+                        // the text under them stays readable.
+                        for cursor in &replicas {
+                            let bounds = Bounds::new(
+                                cursor.origin,
+                                size(
+                                    cursor.size.width.max(minimum_block_width),
+                                    cursor.size.height,
+                                ),
+                            );
+                            window.paint_quad(fill(bounds, fill_color));
+                            window.paint_quad(outline(
+                                bounds,
+                                border_color,
+                                BorderStyle::Solid,
+                            ));
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .left_0()
+            });
+        let vim_search_layer = {
+            let hlsearch = self
+                .active()
+                .is_some_and(|document| document.vim_options.hlsearch);
+            let (matches, current) = if self.settings.vim_mode && hlsearch {
+                self.active()
+                    .map(|document| {
+                        (
+                            document.vim_search_matches.clone(),
+                            document.vim_search_current.clone(),
+                        )
+                    })
+                    .unwrap_or_default()
+            } else {
+                (Vec::new(), None)
+            };
+            if matches.is_empty() && current.is_none() {
+                None
+            } else {
+                let state = editor.read(cx);
+                let theme = cx.theme();
+                let mut highlighted: Vec<(Bounds<Pixels>, Hsla)> = Vec::new();
+                for range in matches.iter().take(200) {
+                    if let Some(bounds) = state.range_to_bounds(range) {
+                        highlighted.push((bounds, theme.blue.opacity(0.16)));
+                    }
+                }
+                if let Some(range) = current {
+                    if let Some(bounds) = state.range_to_bounds(&range) {
+                        highlighted.push((bounds, theme.yellow.opacity(0.35)));
+                    }
+                }
+                (!highlighted.is_empty()).then(|| {
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            for (bounds, color) in &highlighted {
+                                window.paint_quad(fill(*bounds, *color));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .left_0()
+                })
+            }
+        };
+        let editor_element = Editor::new(&editor)
+            .text_size(px(self.settings.editor_font_size as f32))
+            .line_height(px(
+                self.settings.editor_font_size as f32
+                    * self.settings.editor_line_spacing_percent as f32
+                    / 100.,
+            ))
+            .aria_label(ui_text(&ui_language, "Document editor"))
+            .size_full()
+            .into_any_element();
+        // `Editor` projects the theme style while it renders; override it
+        // afterwards so Vim mode hides the native caret (it paints the only
+        // cursor) and leaving Vim mode restores it.
+        let style = editor_input_style(cx, self.settings.vim_mode);
+        editor.update(cx, |state, _| state.set_editor_style(style));
         let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
         let preview_visible = is_preview_visible(
             self.pane_layout,
@@ -465,22 +638,15 @@ impl Workspace {
                         .min_h_0()
                         .overflow_y_scrollbar()
                         .capture_key_down(cx.listener(Self::on_editor_key_down))
+                        .capture_any_mouse_down(cx.listener(Self::on_editor_mouse_down))
+                        .on_mouse_move(cx.listener(Self::on_editor_mouse_move))
                         .when(vim_visual, |this| this.key_context(VIM_VISUAL_CONTEXT))
                         .child(
                             div()
                                 .relative()
                                 .size_full()
-                                .child(
-                                    Editor::new(&editor)
-                                        .text_size(px(self.settings.editor_font_size as f32))
-                                        .line_height(px(
-                                            self.settings.editor_font_size as f32
-                                                * self.settings.editor_line_spacing_percent as f32
-                                                / 100.,
-                                        ))
-                                        .aria_label(ui_text(&ui_language, "Document editor"))
-                                        .size_full(),
-                                )
+                                .child(editor_element)
+                                .when_some(vim_search_layer, |this, search| this.child(search))
                                 .when_some(vim_cursor_layer, |this, cursor| this.child(cursor)),
                         ),
                 )

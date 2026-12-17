@@ -2,12 +2,21 @@
 
 use super::*;
 
+/// Serde default for settings that opt into new behavior when absent from an
+/// older settings file.
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
-pub(crate) struct AppSettings {
-    pub dark_theme: bool,
+pub(crate) struct AppSettings {    pub dark_theme: bool,
     pub theme_preset: String,
     pub vim_mode: bool,
+    /// Insert-mode Ctrl chords go to Vim instead of the editor's GUI
+    /// shortcuts (clipboard chords are always kept by the host).
+    #[serde(default = "default_true")]
+    pub vim_owns_ctrl_keys: bool,
     pub show_line_numbers: bool,
     pub editor_font_size: u8,
     pub editor_line_spacing_percent: u8,
@@ -28,6 +37,7 @@ impl Default for AppSettings {
             dark_theme: false,
             theme_preset: String::new(),
             vim_mode: false,
+            vim_owns_ctrl_keys: true,
             show_line_numbers: true,
             editor_font_size: 14,
             editor_line_spacing_percent: 150,
@@ -280,13 +290,29 @@ impl Workspace {
 
         pub(super) fn on_toggle_vim_mode(&mut self, _: &mut Window, cx: &mut Context<Self>) {
             self.settings.vim_mode = !self.settings.vim_mode;
+            self.cancel_vim_timeout();
             for document in &mut self.documents {
-                document.vim_engine = VimEngine::new(&self.vim_globals);
+                // Keep the engine alive across the toggle: registers, marks
+                // and the pending command survive. Only the host cursor is
+                // re-seeded, and a half-typed mapping is discarded.
+                document.vim_engine.drop_pending_prefix();
+                if self.settings.vim_mode {
+                    // Toggling on is also the cheap way to pick up edits to
+                    // ~/.vimcorerc without a restart.
+                    document.vim_engine.reload_config();
+                }
                 let text = document.editor.read(cx).value().to_string();
                 let position = document.editor.read(cx).cursor_position();
                 let cursor_offset = vim_engine::position_to_byte_offset(&text, position);
                 document.vim_engine.sync_cursor(&text, cursor_offset);
+                document.vim_undo.clear();
+                document.vim_block_insert = None;
+                if !self.settings.vim_mode {
+                    document.vim_search_matches.clear();
+                    document.vim_search_current = None;
+                }
             }
+            self.vim_message = None;
             save_settings(&self.settings);
             self.status = if self.settings.vim_mode {
                 if self.settings.ui_language == "es" {
@@ -303,13 +329,30 @@ impl Workspace {
             cx.refresh_windows();
         }
 
-        pub(super) fn on_toggle_line_numbers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-            self.settings.show_line_numbers = !self.settings.show_line_numbers;
+        /// Whether Vim or the editor owns Ctrl chords in insert mode.
+        pub(super) fn on_toggle_vim_ctrl_keys(&mut self, cx: &mut Context<Self>) {
+            self.settings.vim_owns_ctrl_keys = !self.settings.vim_owns_ctrl_keys;
+            save_settings(&self.settings);
+            self.status = ui_text(
+                &self.settings.ui_language,
+                if self.settings.vim_owns_ctrl_keys {
+                    "Vim owns Ctrl keys in insert mode"
+                } else {
+                    "Editor keeps Ctrl keys in insert mode"
+                },
+            );
+            cx.notify();
+        }
+
+        pub(super) fn on_toggle_line_numbers(&mut self, window: &mut Window, cx: &mut Context<Self>) {            self.settings.show_line_numbers = !self.settings.show_line_numbers;
             let show_line_numbers = self.settings.show_line_numbers;
             self.body_input.update(cx, |state, cx| {
                 state.set_line_number(show_line_numbers, window, cx);
             });
-            for document in &self.documents {
+            for document in &mut self.documents {
+                document
+                    .vim_engine
+                    .set_number(show_line_numbers);
                 document.editor.update(cx, |state, cx| {
                     state.set_line_number(show_line_numbers, window, cx);
                 });

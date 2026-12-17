@@ -88,16 +88,33 @@ impl Workspace {
             }
         });
         let observation = cx.observe(&editor, |_, _, cx| cx.notify());
+        // Losing editor focus ends any half-typed Vim mapping: Vim discards
+        // pending input when the window/insert session goes away.
+        let blur_handle = editor.read(cx).focus_handle(cx).clone();
+        let blur_subscription = cx.on_blur(&blur_handle, window, move |this, _, cx| {
+            this.cancel_vim_timeout();
+            if let Some(document) = this.documents.iter_mut().find(|document| document.id == id) {
+                document.vim_engine.drop_pending_prefix();
+                document.vim_block_insert = None;
+            }
+            cx.notify();
+        });
         if let Some(path) = path.as_ref() {
             self.watch_path(path);
         }
+        let mut vim_engine = VimEngine::new(&self.vim_globals);
+        vim_engine.configure(
+            self.settings.show_line_numbers,
+            super::vim_engine::VIM_TAB_WIDTH,
+        );
+        let vim_options = vim_engine.summary().options;
         self.documents.push(Document {
             id,
             title,
             path,
             language,
             editor,
-            vim_engine: VimEngine::new(&self.vim_globals),
+            vim_engine,
             saved_contents,
             dirty: false,
             external_change: false,
@@ -116,8 +133,14 @@ impl Workspace {
             endpoint_display_limit: ENDPOINT_PAGE_SIZE,
             validation_generation: 0,
             validation_state: ValidationState::default(),
+            vim_search_matches: Vec::new(),
+            vim_search_current: None,
+            vim_undo: VimUndoState::default(),
+            vim_options,
+            vim_block_insert: None,
             _subscription: subscription,
             _observation: observation,
+            _blur_subscription: blur_subscription,
         });
         self.active_document = self.documents.len() - 1;
         self.persist_workspace();
@@ -192,6 +215,14 @@ impl Workspace {
     }
 
     pub(super) fn mark_external_change(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if path.file_name().is_some_and(|name| name == ".vimcorerc") {
+            for document in &mut self.documents {
+                document.vim_engine.reload_config();
+            }
+            self.status = ui_text(&self.settings.ui_language, "Reloaded Vim configuration");
+            cx.notify();
+            return;
+        }
         let Some(document) = self
             .documents
             .iter_mut()

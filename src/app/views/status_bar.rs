@@ -21,9 +21,6 @@ impl Workspace {
             .map(|document| document.vim_engine.summary());
         let vim_insert = vim_summary.as_ref().is_some_and(|summary| summary.insert);
         let vim_visual = vim_summary.as_ref().is_some_and(|summary| summary.visual);
-        let vim_visual_linewise = vim_summary
-            .as_ref()
-            .is_some_and(|summary| summary.visual_linewise);
         let spec_short = self
             .active()
             .and_then(|document| document.spec_document.as_ref())
@@ -94,14 +91,47 @@ impl Workspace {
                             .gap_2()
                             .when(!self.welcome_screen && !self.settings_tab_active, |this| {
                                 this.when(self.settings.vim_mode, |this| {
-                                    let vim_mode_label = if vim_insert {
-                                        "INSERT"
-                                    } else if vim_visual && vim_visual_linewise {
-                                        "V-LINE"
-                                    } else if vim_visual {
-                                        "VISUAL"
-                                    } else {
+                                    let indicator = vim_summary
+                                        .as_ref()
+                                        .map(|summary| summary.indicator)
+                                        .unwrap_or("");
+                                    let vim_mode_label = if indicator.is_empty() {
                                         "NORMAL"
+                                    } else {
+                                        indicator
+                                    };
+                                    let vim_replace = vim_summary
+                                        .as_ref()
+                                        .is_some_and(|summary| summary.replace);
+                                    let vim_showcmd = vim_summary
+                                        .as_ref()
+                                        .is_none_or(|summary| summary.options.showcmd);
+                                    let vim_showmode = vim_summary
+                                        .as_ref()
+                                        .is_none_or(|summary| summary.options.showmode);
+                                    let vim_pending = vim_summary
+                                        .as_ref()
+                                        .filter(|summary| !summary.visual)
+                                        .map(|summary| summary.showcmd.clone())
+                                        .unwrap_or_default();
+                                    let vim_macro = vim_summary
+                                        .as_ref()
+                                        .and_then(|summary| summary.macro_recording);
+                                    let vim_held = vim_summary
+                                        .as_ref()
+                                        .map(|summary| summary.pending_prefix.clone())
+                                        .unwrap_or_default();
+                                    let vim_cmdline = vim_summary
+                                        .as_ref()
+                                        .is_some_and(|summary| summary.command_line.is_some());
+                                    let mode_color = if vim_replace {
+                                        cx.theme().red
+                                    } else if vim_visual {
+                                        cx.theme().yellow
+                                    } else if vim_insert || vim_cmdline {
+                                        cx.theme().blue
+                                    } else {
+                                        cx.theme().muted_foreground
                                     };
                                     let vim_aria = if vim_insert {
                                         ui_text(&ui_language, "Vim insert mode, activate to toggle Vim mode")
@@ -111,36 +141,65 @@ impl Workspace {
                                         ui_text(&ui_language, "Vim normal mode, activate to toggle Vim mode")
                                     };
                                     let vim_workspace = cx.entity();
-                                    this.child(
-                                        clickable_row(
-                                            "vim-mode-pill",
-                                            vim_aria,
-                                            cx.theme(),
-                                            None,
-                                            move |window, cx| {
-                                                let _ = vim_workspace.update(cx, |this, cx| {
-                                                    this.on_toggle_vim_mode(window, cx);
-                                                });
-                                            },
+                                    // The command line owns the bottom row while it is
+                                    // open: Vim hides the mode indicator there.
+                                    this.when(vim_showmode && !vim_cmdline, |this| {
+                                        this.child(
+                                            clickable_row(
+                                                "vim-mode-pill",
+                                                vim_aria,
+                                                cx.theme(),
+                                                None,
+                                                move |window, cx| {
+                                                    let _ = vim_workspace.update(cx, |this, cx| {
+                                                        this.on_toggle_vim_mode(window, cx);
+                                                    });
+                                                },
+                                            )
+                                            .flex_none()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_full()
+                                            .bg(mode_color.opacity(0.16))
+                                            .text_color(mode_color)
+                                            .text_xs()
+                                            .font_weight(FontWeight::BOLD)
+                                            .child(vim_mode_label),
                                         )
-                                        .flex_none()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded_full()
-                                        .bg(if vim_insert || vim_visual {
-                                            cx.theme().blue.opacity(0.18)
-                                        } else {
-                                            cx.theme().muted
-                                        })
-                                        .text_color(if vim_insert || vim_visual {
-                                            cx.theme().blue
-                                        } else {
-                                            cx.theme().muted_foreground
-                                        })
-                                        .text_xs()
-                                        .font_weight(FontWeight::BOLD)
-                                        .child(vim_mode_label),
-                                    )
+                                    })
+                                    .when(vim_showcmd && !vim_pending.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .flex_none()
+                                                .text_xs()
+                                                .font_family(cx.theme().mono_font_family.clone())
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(vim_pending),
+                                        )
+                                    })
+                                    .when(!vim_held.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .flex_none()
+                                                .text_xs()
+                                                .font_family(cx.theme().mono_font_family.clone())
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!("…{vim_held}")),
+                                        )
+                                    })
+                                    .when_some(vim_macro, |this, register| {
+                                        this.child(
+                                            h_flex()
+                                                .flex_none()
+                                                .items_center()
+                                                .gap_1()
+                                                .text_xs()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(cx.theme().red)
+                                                .child(div().size(px(6.)).rounded_full().bg(cx.theme().red))
+                                                .child(format!("REC @{register}")),
+                                        )
+                                    })
                                 })
                                 .when_some(spec_short, |this, version| {
                                     this.child(

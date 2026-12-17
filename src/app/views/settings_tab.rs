@@ -10,6 +10,7 @@ impl Workspace {
             let workspace = cx.entity();
             let dark_theme = self.settings.dark_theme;
             let vim_mode = self.settings.vim_mode;
+            let vim_owns_ctrl = self.settings.vim_owns_ctrl_keys;
             let show_line_numbers = self.settings.show_line_numbers;
             let ui_language = self.settings.ui_language.clone();
             let settings_feedback = self.settings_feedback.clone();
@@ -19,6 +20,7 @@ impl Workspace {
             let english_workspace = workspace.clone();
             let spanish_workspace = workspace.clone();
             let vim_workspace = workspace.clone();
+            let vim_ctrl_workspace = workspace.clone();
             let line_numbers_workspace = workspace.clone();
             let typography_workspace = workspace.clone();
             let limits_workspace = workspace.clone();
@@ -169,6 +171,22 @@ impl Workspace {
                         .on_change(move |_, window, cx| {
                             let _ = vim_workspace.update(cx, |this, cx| {
                                 this.on_toggle_vim_mode(window, cx);
+                            });
+                        }),
+                ))
+                .child(settings_row(
+                    theme,
+                    ui_text(&ui_language, "Vim owns Ctrl keys"),
+                    Some(ui_text(
+                        &ui_language,
+                        "In insert mode, Ctrl chords like Ctrl-w and Ctrl-r reach Vim; clipboard and undo chords stay with the editor.",
+                    )),
+                    Switch::new("settings-toggle-vim-ctrl")
+                        .checked(vim_owns_ctrl)
+                        .accessibility_label(ui_text(&ui_language, "Vim owns Ctrl keys"))
+                        .on_change(move |_, _, cx| {
+                            let _ = vim_ctrl_workspace.update(cx, |this, cx| {
+                                this.on_toggle_vim_ctrl_keys(cx);
                             });
                         }),
                 ))
