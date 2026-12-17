@@ -217,7 +217,7 @@ pub fn api_info_with_base(document: &Value, base_path: Option<&Path>) -> ApiInfo
         tags,
         schemas,
         security_schemes,
-        external_docs: external_docs_url(info),
+        external_docs: external_docs_url(document).or_else(|| external_docs_url(info)),
         contact_url: info
             .pointer("/contact/url")
             .and_then(Value::as_str)

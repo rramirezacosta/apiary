@@ -42,11 +42,15 @@ pub fn request_snippets(request: &BuiltRequest) -> Vec<(&'static str, String)> {
         .as_deref()
         .map(|body| format!(", data={}", serde_json::to_string(body).unwrap_or_default()))
         .unwrap_or_default();
+    let header_object: serde_json::Map<String, serde_json::Value> = headers
+        .iter()
+        .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+        .collect();
     let python = format!(
-        "import requests\nresponse = requests.request({}, {}, headers={}{} )\nprint(response.status_code, response.text)",
+        "import requests\nresponse = requests.request({}, {}, headers={}{})\nprint(response.status_code, response.text)",
         serde_json::to_string(request.method.as_str()).unwrap_or_default(),
         serde_json::to_string(&url).unwrap_or_default(),
-        serde_json::to_string(&headers).unwrap_or_default(),
+        serde_json::to_string(&header_object).unwrap_or_default(),
         body
     );
     let mut powershell = format!(
