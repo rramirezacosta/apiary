@@ -2,65 +2,132 @@
 
 use super::*;
 use crate::app::documents::{save_button_state, SaveButtonState};
-use gpui_kit::base::input::{DiagnosticColors, InputEditorStyle};
 use gpui_kit::component::button::DropdownButton;
 
-/// Input style for the document editor. In Vim mode the native caret is a
-/// fixed 1 px bar with no shape API, so it is made effectively invisible
-/// (alpha `0.001` survives the theme's "unset" fallback, which only treats
-/// alpha `0` as unset) and every Vim cursor shape is painted by
-/// [`Workspace::render_editor_content`] instead. Outside Vim mode the native
-/// caret color is restored. Everything else mirrors the projection
-/// `gpui-component` does for `Input`, so syntax highlighting, diagnostics and
-/// the gutter keep working.
-pub(super) fn editor_input_style(
-    cx: &App,
-    vim: bool,
-    highlight: &std::sync::Arc<gpui_kit::component::highlighter::HighlightTheme>,
-) -> InputEditorStyle {
-    let theme = cx.theme();
-    InputEditorStyle {
-        foreground: highlight.style.editor_foreground.unwrap_or(theme.foreground),
-        muted_foreground: theme.muted_foreground,
-        background: highlight
-            .style
-            .editor_background
-            .unwrap_or_else(|| theme.input_background()),
-        border: theme.border,
-        selection: theme.selection,
-        caret: if vim {
-            theme.foreground.opacity(0.001)
+/// Renders a code `Editor` under an optional separate editor theme (and/or
+/// Vim's hidden native caret) without mutating the rest of the interface.
+///
+/// `gpui-component`'s `Editor` projects `cx.theme()` onto `EditorState` during
+/// its own `RenderOnce::render` pass (inside `request_layout`, after
+/// `Workspace::render` has returned). Scoping the global `Theme` around the
+/// wrapped editor's layout, prepaint and paint phases ensures the editor's
+/// background, gutter, selection, diagnostics, caret and syntax highlighting
+/// all honor the chosen editor theme.
+pub(super) struct ThemedEditor {
+    inner: AnyElement,
+    scoped_theme: Option<Theme>,
+}
+
+impl ThemedEditor {
+    pub(super) fn new(
+        inner: impl IntoElement,
+        editor_preset: Option<ThemePreset>,
+        vim_hide_caret: bool,
+        cx: &App,
+    ) -> Self {
+        let scoped_theme = if editor_preset.is_some() || vim_hide_caret {
+            let base = Theme::global(cx);
+            let mut scoped = base.clone();
+            if let Some(preset) = editor_preset {
+                let config = preset.config();
+                scoped.apply_config(&config);
+                scoped.font_family = base.font_family.clone();
+                scoped.mono_font_family = base.mono_font_family.clone();
+                scoped.window_radius = base.window_radius;
+            }
+            if vim_hide_caret {
+                // Alpha 0.001 survives the theme's "unset" fallback while
+                // hiding the native 1 px bar so Vim paints the only cursor.
+                scoped.caret = scoped.foreground.opacity(0.001);
+            }
+            Some(scoped)
         } else {
-            theme.caret
-        },
-        diagnostics: DiagnosticColors {
-            error: theme.highlight_theme.style.status.error(cx),
-            warning: theme.highlight_theme.style.status.warning(cx),
-            info: theme.highlight_theme.style.status.info(cx),
-            hint: theme.highlight_theme.style.status.hint(cx),
-        },
-        highlight_styles: highlight.clone(),
-        editor_invisible: highlight
-            .style
-            .editor_invisible
-            .or(theme.highlight_theme.style.editor_invisible),
-        editor_active_line: highlight
-            .style
-            .editor_active_line
-            .or(theme.highlight_theme.style.editor_active_line),
-        editor_gutter_background: highlight
-            .style
-            .editor_gutter_background
-            .or(theme.highlight_theme.style.editor_gutter_background),
-        fold_icon_renderer: Some(Rc::new(|_ix, is_folded| {
-            Icon::new(if is_folded {
-                assets::IconName::ChevronRight
-            } else {
-                assets::IconName::ChevronDown
-            })
-            .small()
-            .into_any_element()
-        })),
+            None
+        };
+        Self {
+            inner: inner.into_any_element(),
+            scoped_theme,
+        }
+    }
+}
+
+impl Element for ThemedEditor {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let inner = &mut self.inner;
+        let layout_id = if let Some(scoped) = self.scoped_theme.as_ref() {
+            let saved = Theme::global(cx).clone();
+            *Theme::global_mut(cx) = scoped.clone();
+            Theme::sync_base(cx);
+            let id = inner.request_layout(window, cx);
+            *Theme::global_mut(cx) = saved;
+            Theme::sync_base(cx);
+            id
+        } else {
+            inner.request_layout(window, cx)
+        };
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let inner = &mut self.inner;
+        if let Some(scoped) = self.scoped_theme.as_ref() {
+            let saved = Theme::global(cx).clone();
+            *Theme::global_mut(cx) = scoped.clone();
+            Theme::sync_base(cx);
+            inner.prepaint(window, cx);
+            *Theme::global_mut(cx) = saved;
+            Theme::sync_base(cx);
+        } else {
+            inner.prepaint(window, cx);
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let inner = &mut self.inner;
+        if let Some(scoped) = self.scoped_theme.as_ref() {
+            let saved = Theme::global(cx).clone();
+            *Theme::global_mut(cx) = scoped.clone();
+            Theme::sync_base(cx);
+            inner.paint(window, cx);
+            *Theme::global_mut(cx) = saved;
+            Theme::sync_base(cx);
+        } else {
+            inner.paint(window, cx);
+        }
     }
 }
 
@@ -270,22 +337,22 @@ impl Workspace {
                 })
             }
         };
-        let editor_element = Editor::new(&editor)
-            .text_size(px(self.settings.editor_font_size as f32))
-            .line_height(px(
-                self.settings.editor_font_size as f32
-                    * self.settings.editor_line_spacing_percent as f32
-                    / 100.,
-            ))
-            .aria_label(ui_text(&ui_language, "Document editor"))
-            .size_full()
-            .into_any_element();
-        // `Editor` projects the theme style while it renders; override it
-        // afterwards so Vim mode hides the native caret (it paints the only
-        // cursor) and leaving Vim mode restores it. The highlight theme may
-        // come from the separate editor theme setting.
-        let style = editor_input_style(cx, self.settings.vim_mode, &editor_highlight);
-        editor.update(cx, |state, _| state.set_editor_style(style));
+        let editor_preset = ThemePreset::from_id(&self.settings.editor_theme_preset);
+        let editor_element = ThemedEditor::new(
+            Editor::new(&editor)
+                .text_size(px(self.settings.editor_font_size as f32))
+                .line_height(px(
+                    self.settings.editor_font_size as f32
+                        * self.settings.editor_line_spacing_percent as f32
+                        / 100.,
+                ))
+                .aria_label(ui_text(&ui_language, "Document editor"))
+                .size_full(),
+            editor_preset,
+            self.settings.vim_mode,
+            cx,
+        )
+        .into_any_element();
         let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
         let preview_visible = is_preview_visible(
             self.pane_layout,

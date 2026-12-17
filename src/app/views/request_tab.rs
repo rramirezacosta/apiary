@@ -63,15 +63,7 @@ impl Workspace {
             let Some(tab_id) = self.active_request_tab else {
                 return div().into_any_element();
             };
-            // Code surfaces follow the separate editor theme as well.
-            let highlight = self.editor_highlight_theme(cx);
-            let code_style = super::editor_pane::editor_input_style(cx, false, &highlight);
-            if let Some(tab) = self.request_tabs.iter().find(|tab| tab.id == tab_id) {
-                tab.body_input
-                    .update(cx, |state, _| state.set_editor_style(code_style.clone()));
-                tab.response_input
-                    .update(cx, |state, _| state.set_editor_style(code_style));
-            }
+            let editor_preset = ThemePreset::from_id(&self.settings.editor_theme_preset);
             let (document_id, _method_name, _operation_path, tab_content_type, tab_auth_mode, section, response_section, response_raw_mode) = {
                 let Some(tab) = self.request_tabs.iter().find(|tab| tab.id == tab_id) else {
                     return div().into_any_element();
@@ -700,7 +692,7 @@ impl Workspace {
                                     .w_full()
                                     .flex_1()
                                     .min_h_0()
-                                    .child(
+                                    .child(super::editor_pane::ThemedEditor::new(
                                         Editor::new(&body_input)
                                             .bordered(false)
                                             .text_size(px(self.settings.editor_font_size as f32))
@@ -711,7 +703,10 @@ impl Workspace {
                                             ))
                                             .aria_label(ui_text(&ui_language, "Request body editor"))
                                             .size_full(),
-                                    ),
+                                        editor_preset,
+                                        false,
+                                        cx,
+                                    )),
                             );
                         if let Some(description) = request_body
                             .get("description")
@@ -1495,7 +1490,7 @@ impl Workspace {
                                 div()
                                     .flex_1()
                                     .min_h_0()
-                                    .child(
+                                    .child(super::editor_pane::ThemedEditor::new(
                                         Editor::new(&response_input)
                                             .bordered(false)
                                             .readonly(true)
@@ -1507,7 +1502,10 @@ impl Workspace {
                                             ))
                                             .aria_label(ui_text(&ui_language, "Response body"))
                                             .size_full(),
-                                    ),
+                                        editor_preset,
+                                        false,
+                                        cx,
+                                    )),
                             );
                         content.into_any_element()
                     }

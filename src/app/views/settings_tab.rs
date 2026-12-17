@@ -460,11 +460,17 @@ impl Workspace {
     }
 
     /// Reusable live tree-sitter editor preview shared by Appearance and Editor.
-    fn render_live_editor_preview(&self, theme: &Theme, ui_language: &str) -> AnyElement {
+    fn render_live_editor_preview(
+        &self,
+        theme: &Theme,
+        ui_language: &str,
+        cx: &App,
+    ) -> AnyElement {
         let font_size = self.settings.editor_font_size as f32;
         let line_height =
             font_size * self.settings.editor_line_spacing_percent as f32 / 100.;
         let preview_height = (line_height * 8.0 + 20.0).clamp(150., 280.);
+        let editor_preset = ThemePreset::from_id(&self.settings.editor_theme_preset);
         v_flex()
             .w_full()
             .gap_1()
@@ -484,7 +490,7 @@ impl Workspace {
                     .overflow_hidden()
                     .border_1()
                     .border_color(theme.border)
-                    .child(
+                    .child(super::editor_pane::ThemedEditor::new(
                         Editor::new(&self.settings_preview_editor)
                             .bordered(false)
                             .readonly(true)
@@ -492,7 +498,10 @@ impl Workspace {
                             .line_height(px(line_height))
                             .aria_label(ui_text(ui_language, "Editor live preview"))
                             .size_full(),
-                    ),
+                        editor_preset,
+                        false,
+                        cx,
+                    )),
             )
             .into_any_element()
     }
@@ -504,11 +513,6 @@ impl Workspace {
     ) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
         let workspace = cx.entity();
-        let highlight = self.editor_highlight_theme(cx);
-        let preview_style = super::editor_pane::editor_input_style(cx, false, &highlight);
-        self.settings_preview_editor.update(cx, |state, _| {
-            state.set_editor_style(preview_style);
-        });
         let theme = cx.theme();
         let current_preset = ThemePreset::from_id(&self.settings.theme_preset)
             .unwrap_or(ThemePreset::VscodeDark);
@@ -603,7 +607,7 @@ impl Workspace {
         let dark_themes = show_dark.then(|| theme_group(true, &workspace));
         let light_themes = show_light.then(|| theme_group(false, &workspace));
         let editor_theme_control = self.editor_theme_control(&workspace);
-        let editor_theme_preview = self.render_live_editor_preview(theme, &ui_language);
+        let editor_theme_preview = self.render_live_editor_preview(theme, &ui_language, cx);
         let interface_theme = current_preset.label().to_string();
         let editor_theme_label = ThemePreset::from_id(&self.settings.editor_theme_preset)
             .map(|preset| preset.label().to_string())
@@ -850,11 +854,6 @@ impl Workspace {
         let line_spacing = self.settings.editor_line_spacing_percent;
 
         let workspace = cx.entity();
-        let highlight = self.editor_highlight_theme(cx);
-        let preview_style = super::editor_pane::editor_input_style(cx, false, &highlight);
-        self.settings_preview_editor.update(cx, |state, _| {
-            state.set_editor_style(preview_style);
-        });
         let theme = cx.theme();
 
         let show_line_num_row = setting_matches(
@@ -1079,7 +1078,7 @@ impl Workspace {
             let font_inc_ws = workspace.clone();
             let spacing_dec_ws = workspace.clone();
             let spacing_inc_ws = workspace.clone();
-            let live_preview = self.render_live_editor_preview(theme, &ui_language);
+            let live_preview = self.render_live_editor_preview(theme, &ui_language, cx);
             card = card.child(
                 v_flex()
                     .w_full()

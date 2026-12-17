@@ -1,4 +1,4 @@
-use std::{rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     component::{
@@ -253,7 +253,7 @@ pub(crate) fn high_contrast_theme_config() -> Rc<ThemeConfig> {
     )
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum ThemePreset {
     #[default]
     VscodeDark,
@@ -466,43 +466,55 @@ impl ThemePreset {
     }
 
     pub(crate) fn config(self) -> Rc<ThemeConfig> {
-        match self {
-            Self::VscodeDark => vscode_dark_theme_config(),
-            Self::VscodeLight => vscode_light_theme_config(),
-            Self::Dracula => dracula_theme_config(),
-            Self::AtomOneDark => atom_one_dark_theme_config(),
-            Self::TokyoNight => tokyo_night_theme_config(),
-            Self::Catppuccin => catppuccin_theme_config(),
-            Self::Gruvbox => gruvbox_theme_config(),
-            Self::AyuDark => ayu_theme_config(),
-            Self::Nord => nord_theme_config(),
-            Self::Nordic => nordic_theme_config(),
-            Self::DraculaAlucard => dracula_alucard_theme_config(),
-            Self::AtomOneLight => atom_one_light_theme_config(),
-            Self::TokyoNightStorm => tokyo_night_storm_theme_config(),
-            Self::TokyoNightLight => tokyo_night_light_theme_config(),
-            Self::CatppuccinFrappe => catppuccin_frappe_theme_config(),
-            Self::CatppuccinMacchiato => catppuccin_macchiato_theme_config(),
-            Self::CatppuccinLatte => catppuccin_latte_theme_config(),
-            Self::GruvboxHard => gruvbox_hard_theme_config(),
-            Self::GruvboxLight => gruvbox_light_theme_config(),
-            Self::AyuMirage => ayu_mirage_theme_config(),
-            Self::AyuLight => ayu_light_theme_config(),
-            Self::NordLight => nord_light_theme_config(),
-            Self::AdwaitaDark => adwaita_dark_theme_config(),
-            Self::AdwaitaLight => adwaita_light_theme_config(),
-            Self::SolarizedDark => solarized_dark_theme_config(),
-            Self::SolarizedLight => solarized_light_theme_config(),
-            Self::RosePine => rose_pine_theme_config(),
-            Self::RosePineDawn => rose_pine_dawn_theme_config(),
-            Self::EverforestDark => everforest_dark_theme_config(),
-            Self::EverforestLight => everforest_light_theme_config(),
-            Self::GitHubDark => github_dark_theme_config(),
-            Self::GitHubLight => github_light_theme_config(),
-            Self::KanagawaWave => kanagawa_wave_theme_config(),
-            Self::KanagawaLotus => kanagawa_lotus_theme_config(),
-            Self::HighContrast => high_contrast_theme_config(),
+        thread_local! {
+            static CACHE: RefCell<HashMap<ThemePreset, Rc<ThemeConfig>>> =
+                RefCell::new(HashMap::new());
         }
+        CACHE.with(|cache| {
+            let mut map = cache.borrow_mut();
+            if let Some(config) = map.get(&self) {
+                return config.clone();
+            }
+            let config = match self {
+                Self::VscodeDark => vscode_dark_theme_config(),
+                Self::VscodeLight => vscode_light_theme_config(),
+                Self::Dracula => dracula_theme_config(),
+                Self::AtomOneDark => atom_one_dark_theme_config(),
+                Self::TokyoNight => tokyo_night_theme_config(),
+                Self::Catppuccin => catppuccin_theme_config(),
+                Self::Gruvbox => gruvbox_theme_config(),
+                Self::AyuDark => ayu_theme_config(),
+                Self::Nord => nord_theme_config(),
+                Self::Nordic => nordic_theme_config(),
+                Self::DraculaAlucard => dracula_alucard_theme_config(),
+                Self::AtomOneLight => atom_one_light_theme_config(),
+                Self::TokyoNightStorm => tokyo_night_storm_theme_config(),
+                Self::TokyoNightLight => tokyo_night_light_theme_config(),
+                Self::CatppuccinFrappe => catppuccin_frappe_theme_config(),
+                Self::CatppuccinMacchiato => catppuccin_macchiato_theme_config(),
+                Self::CatppuccinLatte => catppuccin_latte_theme_config(),
+                Self::GruvboxHard => gruvbox_hard_theme_config(),
+                Self::GruvboxLight => gruvbox_light_theme_config(),
+                Self::AyuMirage => ayu_mirage_theme_config(),
+                Self::AyuLight => ayu_light_theme_config(),
+                Self::NordLight => nord_light_theme_config(),
+                Self::AdwaitaDark => adwaita_dark_theme_config(),
+                Self::AdwaitaLight => adwaita_light_theme_config(),
+                Self::SolarizedDark => solarized_dark_theme_config(),
+                Self::SolarizedLight => solarized_light_theme_config(),
+                Self::RosePine => rose_pine_theme_config(),
+                Self::RosePineDawn => rose_pine_dawn_theme_config(),
+                Self::EverforestDark => everforest_dark_theme_config(),
+                Self::EverforestLight => everforest_light_theme_config(),
+                Self::GitHubDark => github_dark_theme_config(),
+                Self::GitHubLight => github_light_theme_config(),
+                Self::KanagawaWave => kanagawa_wave_theme_config(),
+                Self::KanagawaLotus => kanagawa_lotus_theme_config(),
+                Self::HighContrast => high_contrast_theme_config(),
+            };
+            map.insert(self, config.clone());
+            config
+        })
     }
 }
 // ---- next extracted chunk ----

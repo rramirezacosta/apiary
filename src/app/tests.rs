@@ -1235,3 +1235,81 @@ fn settings_normalize_indent_size_and_format_json_with_four_spaces() {
         format_document_contents_with_indent(r#"{"openapi":"3.1.0"}"#, "json", 4).unwrap();
     assert!(formatted.contains("\n    \"openapi\": \"3.1.0\"\n"));
 }
+
+#[test]
+fn separate_editor_theme_paints_distinct_editor_background() {
+    use super::{apply_theme_preset, Workspace};
+    use crate::theme::ThemePreset;
+    use gpui_kit::{assets, px, AppContext as _, HeadlessAppContext, Size};
+    use std::sync::Arc;
+
+    // Deep element trees can exceed the default test thread stack in debug builds.
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            let text_system = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
+            let mut cx = HeadlessAppContext::with_platform(
+                text_system,
+                Arc::new(assets::AllAssets),
+                gpui_platform::current_headless_renderer,
+            );
+            cx.update(|app| {
+                gpui_kit::init(app);
+                apply_theme_preset(app, ThemePreset::VscodeDark);
+            });
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
+            let client = reqwest::Client::new();
+            let handle = cx
+                .open_window(Size::new(px(1200.), px(800.)), |window, cx| {
+                    let workspace = cx.new(|cx| {
+                        Workspace::new(
+                            window,
+                            cx,
+                            runtime.handle().clone(),
+                            client.clone(),
+                            AppSettings::default(),
+                        )
+                    });
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.add_document(
+                            "Pet Store".to_string(),
+                            None,
+                            SAMPLE_DOCUMENT.to_string(),
+                            "yaml",
+                            window,
+                            cx,
+                        );
+                        workspace.on_select_editor_theme(Some(ThemePreset::GruvboxLight), cx);
+                    });
+                    workspace
+                })
+                .expect("headless window");
+            cx.run_until_parked();
+            let image = cx.capture_screenshot(handle.into()).expect("screenshot");
+            let close = |a: u8, b: u8| (a as i32 - b as i32).abs() <= 10;
+            // Gruvbox Light editor background is #fbf1c7 (251, 241, 199).
+            let gruvbox_light_pixels = image
+                .pixels()
+                .filter(|p| close(p.0[0], 251) && close(p.0[1], 241) && close(p.0[2], 199))
+                .count();
+            // VS Code Dark chrome/preview background is #1f1f1f (31, 31, 31) or #181818 (24, 24, 24).
+            let dark_chrome_pixels = image
+                .pixels()
+                .filter(|p| p.0[0] < 45 && p.0[1] < 45 && p.0[2] < 45)
+                .count();
+            assert!(
+                gruvbox_light_pixels > 50_000,
+                "expected Gruvbox Light editor background pixels, found {gruvbox_light_pixels}"
+            );
+            assert!(
+                dark_chrome_pixels > 50_000,
+                "expected VS Code Dark interface pixels outside editor, found {dark_chrome_pixels}"
+            );
+        })
+        .expect("spawn thread")
+        .join()
+        .expect("editor theme pixel test");
+}
