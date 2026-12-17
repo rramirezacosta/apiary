@@ -1,0 +1,32 @@
+{
+  "name": "Kanagawa Wave",
+  "mode": "dark",
+  "radius": 6,
+  "radius.lg": 8,
+  "window.radius": 16,
+  "shadow": true,
+  "colors": {
+    "accent.background": "#7e9cd8", "accent.foreground": "#1f1f28", "background": "#1f1f28", "border": "#54546d",
+    "button.active.background": "#2a2a37", "button.background": "#2a2a37", "button.foreground": "#dcd7ba", "button.hover.background": "#363646",
+    "button.primary.active.background": "#7e9cd8", "button.primary.background": "#7e9cd8", "button.primary.foreground": "#1f1f28", "button.primary.hover.background": "#7e9cd8",
+    "button.secondary.active.background": "#2a2a37", "button.secondary.background": "#2a2a37", "button.secondary.foreground": "#dcd7ba", "button.secondary.hover.background": "#363646",
+    "caret": "#dcd7ba", "danger.active.background": "#e82424", "danger.background": "#e82424", "danger.foreground": "#1f1f28", "danger.hover.background": "#e82424",
+    "foreground": "#dcd7ba", "info.active.background": "#7e9cd8", "info.background": "#7e9cd8", "info.foreground": "#1f1f28", "info.hover.background": "#7e9cd8",
+    "input.background": "#2a2a37", "input.border": "#54546d", "link": "#7fb4ca", "link.active": "#7e9cd8", "link.hover": "#7e9cd8",
+    "list.active.background": "#363646", "list.active.border": "#7e9cd8", "list.background": "#1f1f28", "list.highlight.foreground": "#7fb4ca", "list.hover.background": "#2a2a37",
+    "muted.background": "#2a2a37", "muted.foreground": "#a6a69c", "overlay": "#00000088", "popover.background": "#2a2a37", "popover.foreground": "#dcd7ba",
+    "primary.active.background": "#7e9cd8", "primary.background": "#7e9cd8", "primary.foreground": "#1f1f28", "primary.hover.background": "#7e9cd8", "progress.bar.background": "#7e9cd8", "ring": "#7e9cd8",
+    "scrollbar.background": "#00000000", "scrollbar.thumb.background": "#54546d", "scrollbar.thumb.hover.background": "#727169", "secondary.background": "#2a2a37", "secondary.foreground": "#dcd7ba", "selection.background": "#7e9cd855",
+    "sidebar.accent.background": "#2a2a37", "sidebar.accent.foreground": "#dcd7ba", "sidebar.background": "#1a1a22", "sidebar.border": "#54546d", "sidebar.foreground": "#dcd7ba", "sidebar.primary.background": "#7e9cd8", "sidebar.primary.foreground": "#1f1f28",
+    "slider.background": "#7e9cd8", "slider.thumb.background": "#dcd7ba", "status_bar.background": "#1a1a22", "status_bar.border": "#54546d",
+    "success.active.background": "#98bb6c", "success.background": "#98bb6c", "success.foreground": "#1f1f28", "success.hover.background": "#98bb6c", "switch.background": "#54546d",
+    "tab.active.background": "#1f1f28", "tab.active.foreground": "#dcd7ba", "tab.background": "#1a1a22", "tab.foreground": "#a6a69c", "tab_bar.background": "#1a1a22",
+    "table.active.background": "#7e9cd855", "table.active.border": "#7e9cd8", "table.background": "#1f1f28", "table.head.background": "#2a2a37", "table.head.foreground": "#a6a69c", "table.hover.background": "#2a2a37", "table.row.border": "#54546d",
+    "title_bar.background": "#1a1a22", "title_bar.border": "#54546d", "warning.active.background": "#e6c384", "warning.background": "#e6c384", "warning.foreground": "#1f1f28", "warning.hover.background": "#e6c384", "window.border": "#54546d",
+    "base.blue": "#7e9cd8", "base.blue.light": "#7fb4ca", "base.cyan": "#7fb4ca", "base.cyan.light": "#7fb4ca", "base.green": "#98bb6c", "base.green.light": "#98bb6c", "base.magenta": "#957fb8", "base.magenta.light": "#957fb8", "base.red": "#e82424", "base.red.light": "#ff5d62", "base.yellow": "#e6c384", "base.yellow.light": "#e6c384"
+  },
+  "highlight": {
+    "editor.background": "#1f1f28", "editor.foreground": "#dcd7ba", "editor.active_line.background": "#2a2a37", "editor.invisible": "#72716966", "editor.line_number": "#727169", "editor.active_line_number": "#dcd7ba",
+    "syntax": {"attribute": {"color": "#e6c384"}, "boolean": {"color": "#ff9e3b"}, "comment": {"color": "#727169", "font_style": "italic"}, "constant": {"color": "#ffa066"}, "constructor": {"color": "#7fb4ca"}, "function": {"color": "#7e9cd8"}, "keyword": {"color": "#957fb8"}, "number": {"color": "#d27e99"}, "property": {"color": "#dcd7ba"}, "string": {"color": "#98bb6c"}, "type": {"color": "#7fb4ca"}, "variable": {"color": "#dcd7ba"}}
+  }
+}

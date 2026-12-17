@@ -173,6 +173,83 @@ pub(crate) fn adwaita_light_theme_config() -> Rc<ThemeConfig> {
     )
 }
 
+pub(crate) fn solarized_dark_theme_config() -> Rc<ThemeConfig> {
+    Rc::new(
+        serde_json::from_str(include_str!("../themes/solarized-dark.json"))
+            .expect("bundled Solarized Dark theme should be valid"),
+    )
+}
+
+pub(crate) fn solarized_light_theme_config() -> Rc<ThemeConfig> {
+    Rc::new(
+        serde_json::from_str(include_str!("../themes/solarized-light.json"))
+            .expect("bundled Solarized Light theme should be valid"),
+    )
+}
+
+pub(crate) fn rose_pine_theme_config() -> Rc<ThemeConfig> {
+    Rc::new(
+        serde_json::from_str(include_str!("../themes/rose-pine.json"))
+            .expect("bundled Rosé Pine theme should be valid"),
+    )
+}
+
+pub(crate) fn rose_pine_dawn_theme_config() -> Rc<ThemeConfig> {
+    Rc::new(
+        serde_json::from_str(include_str!("../themes/rose-pine-dawn.json"))
+            .expect("bundled Rosé Pine Dawn theme should be valid"),
+    )
+}
+
+pub(crate) fn everforest_dark_theme_config() -> Rc<ThemeConfig> {
+    Rc::new(
+        serde_json::from_str(include_str!("../themes/everforest-dark.json"))
+            .expect("bundled Everforest Dark theme should be valid"),
+    )
+}
+
+pub(crate) fn everforest_light_theme_config() -> Rc<ThemeConfig> {
+    Rc::new(
+        serde_json::from_str(include_str!("../themes/everforest-light.json"))
+            .expect("bundled Everforest Light theme should be valid"),
+    )
+}
+
+pub(crate) fn github_dark_theme_config() -> Rc<ThemeConfig> {
+    Rc::new(
+        serde_json::from_str(include_str!("../themes/github-dark.json"))
+            .expect("bundled GitHub Dark theme should be valid"),
+    )
+}
+
+pub(crate) fn github_light_theme_config() -> Rc<ThemeConfig> {
+    Rc::new(
+        serde_json::from_str(include_str!("../themes/github-light.json"))
+            .expect("bundled GitHub Light theme should be valid"),
+    )
+}
+
+pub(crate) fn kanagawa_wave_theme_config() -> Rc<ThemeConfig> {
+    Rc::new(
+        serde_json::from_str(include_str!("../themes/kanagawa-wave.json"))
+            .expect("bundled Kanagawa Wave theme should be valid"),
+    )
+}
+
+pub(crate) fn kanagawa_lotus_theme_config() -> Rc<ThemeConfig> {
+    Rc::new(
+        serde_json::from_str(include_str!("../themes/kanagawa-lotus.json"))
+            .expect("bundled Kanagawa Lotus theme should be valid"),
+    )
+}
+
+pub(crate) fn high_contrast_theme_config() -> Rc<ThemeConfig> {
+    Rc::new(
+        serde_json::from_str(include_str!("../themes/high-contrast.json"))
+            .expect("bundled High Contrast theme should be valid"),
+    )
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ThemePreset {
     #[default]
@@ -200,10 +277,21 @@ pub(crate) enum ThemePreset {
     Nord,
     NordLight,
     Nordic,
+    SolarizedDark,
+    SolarizedLight,
+    RosePine,
+    RosePineDawn,
+    EverforestDark,
+    EverforestLight,
+    GitHubDark,
+    GitHubLight,
+    KanagawaWave,
+    KanagawaLotus,
+    HighContrast,
 }
 
 impl ThemePreset {
-    pub(crate) fn all() -> [Self; 24] {
+    pub(crate) fn all() -> [Self; 35] {
         [
             Self::VscodeDark,
             Self::VscodeLight,
@@ -229,6 +317,17 @@ impl ThemePreset {
             Self::Nord,
             Self::NordLight,
             Self::Nordic,
+            Self::SolarizedDark,
+            Self::SolarizedLight,
+            Self::RosePine,
+            Self::RosePineDawn,
+            Self::EverforestDark,
+            Self::EverforestLight,
+            Self::GitHubDark,
+            Self::GitHubLight,
+            Self::KanagawaWave,
+            Self::KanagawaLotus,
+            Self::HighContrast,
         ]
     }
 
@@ -258,6 +357,17 @@ impl ThemePreset {
             Self::NordLight => "nord-light",
             Self::AdwaitaDark => "adwaita-dark",
             Self::AdwaitaLight => "adwaita-light",
+            Self::SolarizedDark => "solarized-dark",
+            Self::SolarizedLight => "solarized-light",
+            Self::RosePine => "rose-pine",
+            Self::RosePineDawn => "rose-pine-dawn",
+            Self::EverforestDark => "everforest-dark",
+            Self::EverforestLight => "everforest-light",
+            Self::GitHubDark => "github-dark",
+            Self::GitHubLight => "github-light",
+            Self::KanagawaWave => "kanagawa-wave",
+            Self::KanagawaLotus => "kanagawa-lotus",
+            Self::HighContrast => "high-contrast",
         }
     }
 
@@ -291,6 +401,17 @@ impl ThemePreset {
             Self::NordLight => "Nord Light",
             Self::AdwaitaDark => "Adwaita Dark",
             Self::AdwaitaLight => "Adwaita Light",
+            Self::SolarizedDark => "Solarized Dark",
+            Self::SolarizedLight => "Solarized Light",
+            Self::RosePine => "Rosé Pine",
+            Self::RosePineDawn => "Rosé Pine Dawn",
+            Self::EverforestDark => "Everforest Dark",
+            Self::EverforestLight => "Everforest Light",
+            Self::GitHubDark => "GitHub Dark",
+            Self::GitHubLight => "GitHub Light",
+            Self::KanagawaWave => "Kanagawa Wave",
+            Self::KanagawaLotus => "Kanagawa Lotus",
+            Self::HighContrast => "High Contrast",
         }
     }
 
@@ -306,6 +427,11 @@ impl ThemePreset {
                 | Self::AyuLight
                 | Self::NordLight
                 | Self::AdwaitaLight
+                | Self::SolarizedLight
+                | Self::RosePineDawn
+                | Self::EverforestLight
+                | Self::GitHubLight
+                | Self::KanagawaLotus
         )
     }
 
@@ -344,6 +470,17 @@ impl ThemePreset {
             Self::NordLight => nord_light_theme_config(),
             Self::AdwaitaDark => adwaita_dark_theme_config(),
             Self::AdwaitaLight => adwaita_light_theme_config(),
+            Self::SolarizedDark => solarized_dark_theme_config(),
+            Self::SolarizedLight => solarized_light_theme_config(),
+            Self::RosePine => rose_pine_theme_config(),
+            Self::RosePineDawn => rose_pine_dawn_theme_config(),
+            Self::EverforestDark => everforest_dark_theme_config(),
+            Self::EverforestLight => everforest_light_theme_config(),
+            Self::GitHubDark => github_dark_theme_config(),
+            Self::GitHubLight => github_light_theme_config(),
+            Self::KanagawaWave => kanagawa_wave_theme_config(),
+            Self::KanagawaLotus => kanagawa_lotus_theme_config(),
+            Self::HighContrast => high_contrast_theme_config(),
         }
     }
 }

@@ -1,0 +1,32 @@
+{
+  "name": "Everforest Light",
+  "mode": "light",
+  "radius": 6,
+  "radius.lg": 8,
+  "window.radius": 16,
+  "shadow": true,
+  "colors": {
+    "accent.background": "#8da101", "accent.foreground": "#fdf6e3", "background": "#fdf6e3", "border": "#d3c6aa",
+    "button.active.background": "#f4f0d9", "button.background": "#f4f0d9", "button.foreground": "#5c6a72", "button.hover.background": "#e6e2cc",
+    "button.primary.active.background": "#8da101", "button.primary.background": "#8da101", "button.primary.foreground": "#ffffff", "button.primary.hover.background": "#8da101",
+    "button.secondary.active.background": "#f4f0d9", "button.secondary.background": "#f4f0d9", "button.secondary.foreground": "#5c6a72", "button.secondary.hover.background": "#e6e2cc",
+    "caret": "#5c6a72", "danger.active.background": "#f85552", "danger.background": "#f85552", "danger.foreground": "#ffffff", "danger.hover.background": "#f85552",
+    "foreground": "#5c6a72", "info.active.background": "#3a94c5", "info.background": "#3a94c5", "info.foreground": "#ffffff", "info.hover.background": "#3a94c5",
+    "input.background": "#f4f0d9", "input.border": "#d3c6aa", "link": "#3a94c5", "link.active": "#35a77c", "link.hover": "#35a77c",
+    "list.active.background": "#f4f0d9", "list.active.border": "#8da101", "list.background": "#fdf6e3", "list.highlight.foreground": "#3a94c5", "list.hover.background": "#f4f0d9",
+    "muted.background": "#f4f0d9", "muted.foreground": "#829181", "overlay": "#00000055", "popover.background": "#f4f0d9", "popover.foreground": "#5c6a72",
+    "primary.active.background": "#8da101", "primary.background": "#8da101", "primary.foreground": "#ffffff", "primary.hover.background": "#8da101", "progress.bar.background": "#8da101", "ring": "#8da101",
+    "scrollbar.background": "#00000000", "scrollbar.thumb.background": "#d3c6aa", "scrollbar.thumb.hover.background": "#9da9a0", "secondary.background": "#f4f0d9", "secondary.foreground": "#5c6a72", "selection.background": "#8da10155",
+    "sidebar.accent.background": "#f4f0d9", "sidebar.accent.foreground": "#5c6a72", "sidebar.background": "#f4f0d9", "sidebar.border": "#d3c6aa", "sidebar.foreground": "#5c6a72", "sidebar.primary.background": "#8da101", "sidebar.primary.foreground": "#ffffff",
+    "slider.background": "#8da101", "slider.thumb.background": "#5c6a72", "status_bar.background": "#f4f0d9", "status_bar.border": "#d3c6aa",
+    "success.active.background": "#35a77c", "success.background": "#35a77c", "success.foreground": "#ffffff", "success.hover.background": "#35a77c", "switch.background": "#d3c6aa",
+    "tab.active.background": "#fdf6e3", "tab.active.foreground": "#5c6a72", "tab.background": "#f4f0d9", "tab.foreground": "#829181", "tab_bar.background": "#f4f0d9",
+    "table.active.background": "#8da10155", "table.active.border": "#8da101", "table.background": "#fdf6e3", "table.head.background": "#f4f0d9", "table.head.foreground": "#829181", "table.hover.background": "#f4f0d9", "table.row.border": "#d3c6aa",
+    "title_bar.background": "#f4f0d9", "title_bar.border": "#d3c6aa", "warning.active.background": "#dfa000", "warning.background": "#dfa000", "warning.foreground": "#ffffff", "warning.hover.background": "#dfa000", "window.border": "#d3c6aa",
+    "base.blue": "#3a94c5", "base.blue.light": "#3a94c5", "base.cyan": "#35a77c", "base.cyan.light": "#35a77c", "base.green": "#8da101", "base.green.light": "#8da101", "base.magenta": "#df69ba", "base.magenta.light": "#df69ba", "base.red": "#f85552", "base.red.light": "#f85552", "base.yellow": "#dfa000", "base.yellow.light": "#dfa000"
+  },
+  "highlight": {
+    "editor.background": "#fdf6e3", "editor.foreground": "#5c6a72", "editor.active_line.background": "#f4f0d9", "editor.invisible": "#9da9a066", "editor.line_number": "#829181", "editor.active_line_number": "#5c6a72",
+    "syntax": {"attribute": {"color": "#dfa000"}, "boolean": {"color": "#f85552"}, "comment": {"color": "#829181", "font_style": "italic"}, "constant": {"color": "#f85552"}, "constructor": {"color": "#35a77c"}, "function": {"color": "#3a94c5"}, "keyword": {"color": "#8da101"}, "number": {"color": "#df69ba"}, "property": {"color": "#5c6a72"}, "string": {"color": "#35a77c"}, "type": {"color": "#3a94c5"}, "variable": {"color": "#5c6a72"}}
+  }
+}

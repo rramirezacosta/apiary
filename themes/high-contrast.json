@@ -1,0 +1,32 @@
+{
+  "name": "High Contrast",
+  "mode": "dark",
+  "radius": 6,
+  "radius.lg": 8,
+  "window.radius": 16,
+  "shadow": true,
+  "colors": {
+    "accent.background": "#00ffff", "accent.foreground": "#000000", "background": "#000000", "border": "#aaaaaa",
+    "button.active.background": "#222222", "button.background": "#111111", "button.foreground": "#ffffff", "button.hover.background": "#333333",
+    "button.primary.active.background": "#ffff00", "button.primary.background": "#ffff00", "button.primary.foreground": "#000000", "button.primary.hover.background": "#ffff00",
+    "button.secondary.active.background": "#222222", "button.secondary.background": "#111111", "button.secondary.foreground": "#ffffff", "button.secondary.hover.background": "#333333",
+    "caret": "#ffffff", "danger.active.background": "#ff8080", "danger.background": "#ff8080", "danger.foreground": "#000000", "danger.hover.background": "#ff8080",
+    "foreground": "#ffffff", "info.active.background": "#00ffff", "info.background": "#00ffff", "info.foreground": "#000000", "info.hover.background": "#00ffff",
+    "input.background": "#000000", "input.border": "#ffffff", "link": "#00ffff", "link.active": "#00ffff", "link.hover": "#00ffff",
+    "list.active.background": "#222222", "list.active.border": "#ffff00", "list.background": "#000000", "list.highlight.foreground": "#00ffff", "list.hover.background": "#222222",
+    "muted.background": "#111111", "muted.foreground": "#dddddd", "overlay": "#000000cc", "popover.background": "#000000", "popover.foreground": "#ffffff",
+    "primary.active.background": "#ffff00", "primary.background": "#ffff00", "primary.foreground": "#000000", "primary.hover.background": "#ffff00", "progress.bar.background": "#ffff00", "ring": "#00ffff",
+    "scrollbar.background": "#00000000", "scrollbar.thumb.background": "#aaaaaa", "scrollbar.thumb.hover.background": "#ffffff", "secondary.background": "#111111", "secondary.foreground": "#ffffff", "selection.background": "#00ffff66",
+    "sidebar.accent.background": "#222222", "sidebar.accent.foreground": "#ffffff", "sidebar.background": "#000000", "sidebar.border": "#aaaaaa", "sidebar.foreground": "#ffffff", "sidebar.primary.background": "#00ffff", "sidebar.primary.foreground": "#000000",
+    "slider.background": "#ffff00", "slider.thumb.background": "#ffffff", "status_bar.background": "#000000", "status_bar.border": "#aaaaaa",
+    "success.active.background": "#80ff80", "success.background": "#80ff80", "success.foreground": "#000000", "success.hover.background": "#80ff80", "switch.background": "#aaaaaa",
+    "tab.active.background": "#000000", "tab.active.foreground": "#ffffff", "tab.background": "#111111", "tab.foreground": "#dddddd", "tab_bar.background": "#000000",
+    "table.active.background": "#00ffff66", "table.active.border": "#00ffff", "table.background": "#000000", "table.head.background": "#111111", "table.head.foreground": "#ffffff", "table.hover.background": "#222222", "table.row.border": "#aaaaaa",
+    "title_bar.background": "#000000", "title_bar.border": "#aaaaaa", "warning.active.background": "#ffff00", "warning.background": "#ffff00", "warning.foreground": "#000000", "warning.hover.background": "#ffff00", "window.border": "#ffffff",
+    "base.blue": "#00ffff", "base.blue.light": "#80ffff", "base.cyan": "#00ffff", "base.cyan.light": "#80ffff", "base.green": "#80ff80", "base.green.light": "#80ff80", "base.magenta": "#ff80ff", "base.magenta.light": "#ff80ff", "base.red": "#ff8080", "base.red.light": "#ff8080", "base.yellow": "#ffff00", "base.yellow.light": "#ffff00"
+  },
+  "highlight": {
+    "editor.background": "#000000", "editor.foreground": "#ffffff", "editor.active_line.background": "#222222", "editor.invisible": "#aaaaaa88", "editor.line_number": "#dddddd", "editor.active_line_number": "#ffffff",
+    "syntax": {"attribute": {"color": "#00ffff"}, "boolean": {"color": "#ffff00"}, "comment": {"color": "#dddddd", "font_style": "italic"}, "constant": {"color": "#ff80ff"}, "constructor": {"color": "#80ffff"}, "function": {"color": "#ffff00"}, "keyword": {"color": "#ff80ff"}, "number": {"color": "#80ffff"}, "property": {"color": "#ffffff"}, "string": {"color": "#80ff80"}, "type": {"color": "#ffb000"}, "variable": {"color": "#ffffff"}}
+  }
+}

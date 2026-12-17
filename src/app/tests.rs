@@ -319,6 +319,60 @@ fn all_theme_presets_have_valid_configurations() {
 }
 
 #[test]
+fn high_contrast_theme_keeps_text_at_wcag_aaa_contrast() {
+    let theme: serde_json::Value =
+        serde_json::from_str(include_str!("../../themes/high-contrast.json")).unwrap();
+    let colors = &theme["colors"];
+
+    fn luminance(color: &str) -> f64 {
+        let hex = color.strip_prefix('#').unwrap();
+        let channel = |index| {
+            let value = u8::from_str_radix(&hex[index..index + 2], 16).unwrap() as f64 / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4)
+    }
+
+    fn contrast_ratio(foreground: &str, background: &str) -> f64 {
+        let (lighter, darker) = {
+            let foreground = luminance(foreground);
+            let background = luminance(background);
+            if foreground > background {
+                (foreground, background)
+            } else {
+                (background, foreground)
+            }
+        };
+        (lighter + 0.05) / (darker + 0.05)
+    }
+
+    let background = colors["background"].as_str().unwrap();
+    for color in [
+        colors["foreground"].as_str().unwrap(),
+        colors["muted.foreground"].as_str().unwrap(),
+        colors["link"].as_str().unwrap(),
+        colors["list.highlight.foreground"].as_str().unwrap(),
+    ] {
+        assert!(
+            contrast_ratio(color, background) >= 7.0,
+            "{color} does not meet 7:1 contrast against {background}"
+        );
+    }
+
+    for (token, style) in theme["highlight"]["syntax"].as_object().unwrap() {
+        let color = style["color"].as_str().unwrap();
+        assert!(
+            contrast_ratio(color, background) >= 7.0,
+            "syntax token {token} color {color} does not meet 7:1 contrast against {background}"
+        );
+    }
+}
+
+#[test]
 fn normalize_settings_derives_theme_preset_from_dark_flag() {
     let dark = normalize_settings(AppSettings {
         dark_theme: true,
