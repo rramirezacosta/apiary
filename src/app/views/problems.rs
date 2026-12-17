@@ -14,6 +14,18 @@ impl Workspace {
         let ui_language = self.settings.ui_language.clone();
         let problems_workspace = cx.entity();
         let diagnostics_count = spec_diagnostics.len();
+        let error_count = spec_diagnostics
+            .iter()
+            .filter(|d| d.severity == spec::Severity::Error)
+            .count();
+        let warning_count = spec_diagnostics
+            .iter()
+            .filter(|d| d.severity == spec::Severity::Warning)
+            .count();
+        let info_count = spec_diagnostics
+            .iter()
+            .filter(|d| d.severity == spec::Severity::Info)
+            .count();
         let filter_query = self
             .problems_filter
             .read(cx)
@@ -33,8 +45,12 @@ impl Workspace {
             .collect();
         let problem_color = if diagnostics_count == 0 {
             cx.theme().green
-        } else {
+        } else if error_count > 0 {
             cx.theme().red
+        } else if warning_count > 0 {
+            cx.theme().yellow
+        } else {
+            cx.theme().blue
         };
         let problems_hover_bg = cx.theme().list_hover;
         let diagnostics_panel = v_flex()
@@ -128,13 +144,26 @@ impl Workspace {
                                     .child(if diagnostics_count == 0 {
                                         ui_text(&self.settings.ui_language, "All clear")
                                     } else {
-                                        format!(
-                                            "{diagnostics_count} {}",
-                                            ui_text(
-                                                &self.settings.ui_language,
-                                                if diagnostics_count == 1 { "error" } else { "errors" }
-                                            )
-                                        )
+                                        let mut parts = Vec::new();
+                                        if error_count > 0 {
+                                            parts.push(format!(
+                                                "{error_count} {}",
+                                                ui_text(
+                                                    &self.settings.ui_language,
+                                                    if error_count == 1 { "error" } else { "errors" }
+                                                )
+                                            ));
+                                        }
+                                        if warning_count > 0 {
+                                            parts.push(format!(
+                                                "{warning_count} {}",
+                                                if warning_count == 1 { "warning" } else { "warnings" }
+                                            ));
+                                        }
+                                        if info_count > 0 {
+                                            parts.push(format!("{info_count} info"));
+                                        }
+                                        parts.join(" · ")
                                     }),
                             ),
                     )
@@ -207,22 +236,19 @@ impl Workspace {
             .children(filtered_diagnostics.into_iter().take(100).enumerate().map(|(index, diagnostic)| {
                 let line = diagnostic.range.start_line;
                 let column = diagnostic.range.start_column;
-                let (severity_icon, severity_color) = match diagnostic.severity {
-                    spec::Severity::Error => (assets::IconName::CircleAlert, cx.theme().red),
+                let (severity_icon, severity_color, severity_label) = match diagnostic.severity {
+                    spec::Severity::Error => (assets::IconName::CircleAlert, cx.theme().red, "ERROR"),
+                    spec::Severity::Warning => (assets::IconName::TriangleAlert, cx.theme().yellow, "WARNING"),
+                    spec::Severity::Info => (assets::IconName::Info, cx.theme().blue, "INFO"),
                 };
                 let problem_workspace = problems_workspace.clone();
-                let problem_language = ui_language.clone();
                 let message = diagnostic.message.clone();
                 clickable_row(
                     format!("problem-{index}-{line}-{column}"),
-                    ui_text_with(
-                        &problem_language,
-                        "ERROR · Ln {line}, Col {column}: {message}",
-                        &[
-                            ("{line}", &(line + 1).to_string()),
-                            ("{column}", &(column + 1).to_string()),
-                            ("{message}", &message),
-                        ],
+                    format!(
+                        "{severity_label} · Ln {}, Col {}: {message}",
+                        line + 1,
+                        column + 1
                     ),
                     cx.theme(),
                     Some(cx.theme().list_hover),

@@ -90,9 +90,96 @@ pub(crate) fn serialize_document_with_indent(
                 serde_json::to_string_pretty(value).ok()
             }
         }
-        "yaml" | "yml" => serde_yaml::to_string(&value).ok(),
+        "yaml" | "yml" => {
+            let yaml = serde_yaml::to_string(&value).ok()?;
+            if indent_size == 4 {
+                Some(reindent_yaml_to_four_spaces(&yaml))
+            } else {
+                Some(yaml)
+            }
+        }
         _ => None,
     }
+}
+
+fn reindent_yaml_to_four_spaces(yaml: &str) -> String {
+    let mut out = String::with_capacity(yaml.len() + yaml.len() / 4);
+    let mut block_scalar_indent: Option<usize> = None;
+    for line in yaml.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        let leading_spaces = trimmed.bytes().take_while(|&b| b == b' ').count();
+        if let Some(base_indent) = block_scalar_indent {
+            if trimmed.trim().is_empty() || leading_spaces > base_indent {
+                let extra = leading_spaces.saturating_sub(base_indent);
+                out.push_str(&" ".repeat(base_indent * 2 + extra));
+                out.push_str(&line[leading_spaces..]);
+                continue;
+            }
+            block_scalar_indent = None;
+        }
+        out.push_str(&" ".repeat(leading_spaces * 2));
+        out.push_str(&line[leading_spaces..]);
+        let content = trimmed.trim_end();
+        if content.ends_with(": |")
+            || content.ends_with(": |-")
+            || content.ends_with(": |+")
+            || content.ends_with(": >")
+            || content.ends_with(": >-")
+            || content.ends_with(": >+")
+        {
+            block_scalar_indent = Some(leading_spaces);
+        }
+    }
+    out
+}
+
+/// Returns true if a YAML source string contains comment lines or inline `#` comments.
+pub(crate) fn has_yaml_comments(source: &str) -> bool {
+    for line in source.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') {
+            return true;
+        }
+        let mut in_single = false;
+        let mut in_double = false;
+        let mut prev = ' ';
+        for ch in trimmed.chars() {
+            match ch {
+                '\'' if !in_double => in_single = !in_single,
+                '"' if !in_single && prev != '\\' => in_double = !in_double,
+                '#' if !in_single && !in_double && prev.is_whitespace() => return true,
+                _ => {}
+            }
+            prev = ch;
+        }
+    }
+    false
+}
+
+pub(crate) fn convert_swagger2_document(
+    source: &str,
+    target: &str,
+    indent_size: u8,
+) -> Result<String, String> {
+    let value = parse_document_value(source)
+        .ok_or_else(|| "Could not parse the document as YAML or JSON".to_string())?;
+    let converted = crate::spec::convert_swagger2_to_openapi3(&value)?;
+    serialize_document_with_indent(&converted, target, indent_size)
+        .ok_or_else(|| "Could not serialize the converted OpenAPI 3.0 document".to_string())
+}
+
+pub(crate) fn bundle_document_contents(
+    source: &str,
+    base_path: &Path,
+    target: &str,
+    indent_size: u8,
+) -> Result<(String, usize), String> {
+    let value = parse_document_value(source)
+        .ok_or_else(|| "Could not parse the document as YAML or JSON".to_string())?;
+    let (bundled, count) = crate::spec::bundle_external_refs(&value, base_path)?;
+    let serialized = serialize_document_with_indent(&bundled, target, indent_size)
+        .ok_or_else(|| "Could not serialize the bundled OpenAPI document".to_string())?;
+    Ok((serialized, count))
 }
 
 pub(crate) fn file_stem(title: &str) -> &str {

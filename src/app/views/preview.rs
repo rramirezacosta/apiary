@@ -502,6 +502,36 @@ impl Workspace {
                             .child(ui_text(&self.settings.ui_language, "SELECTED")),
                     )
                 })
+                .when(operation.is_webhook, |this| {
+                    this.child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(cx.theme().blue.opacity(opacity::BADGE_FILL))
+                            .text_color(cx.theme().blue)
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .child("WEBHOOK"),
+                    )
+                })
+                .when(!operation.callbacks.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(cx.theme().muted)
+                            .text_color(muted_foreground)
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!(
+                                "{} callback{}",
+                                operation.callbacks.len(),
+                                if operation.callbacks.len() == 1 { "" } else { "s" }
+                            )),
+                    )
+                })
                 .when(operation.deprecated, |this| {
                     this.child(
                         div()
@@ -2149,37 +2179,11 @@ impl Workspace {
                         let history_radius = cx.theme().radius_lg;
                         let history_focus = cx.theme().blue;
                         let activate_history = {
-                            let method = method.clone();
-                            let path = path.clone();
-                            let operation_url = operation_url.clone();
+                            let entry = entry.clone();
                             move |this: &mut Workspace,
                                   window: &mut Window,
                                   cx: &mut Context<Workspace>| {
-                                let found = this.active().and_then(|document| {
-                                    document
-                                        .operations
-                                        .iter()
-                                        .position(|operation| {
-                                            operation.method == method && operation.path == path
-                                        })
-                                        .map(|index| (document.id, index))
-                                });
-                                if let Some((document_id, index)) = found {
-                                    this.request_result.clear();
-                                    this.request_result_document = None;
-                                    this.request_result_operation = None;
-                                    this.request_validation_message.clear();
-                                    this.preview_section = PreviewSection::Endpoints;
-                                    this.open_request_tab(document_id, index, window, cx);
-                                    this.status = if this.settings.ui_language == "es" {
-                                        format!("Restaurada {method} {operation_url} · revisa los datos antes de enviar")
-                                    } else {
-                                        format!("Restored {method} {operation_url} · review inputs before sending")
-                                    };
-                                } else {
-                                    this.status = ui_text(&this.settings.ui_language, "The saved operation is no longer in this document");
-                                }
-                                cx.notify();
+                                this.replay_history_entry(&entry, window, cx);
                             }
                         };
                         panel_card(cx.theme())

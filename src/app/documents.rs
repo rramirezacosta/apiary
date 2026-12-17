@@ -76,6 +76,8 @@ impl Workspace {
                 .folding(true)
                 .default_value(contents);
             state.lsp_mut().definition_provider = Some(Rc::new(OpenApiDefinitionProvider));
+            state.lsp_mut().completion_provider = Some(Rc::new(OpenApiCompletionProvider));
+            state.lsp_mut().hover_provider = Some(Rc::new(OpenApiHoverProvider));
             state
                 .lsp_mut()
                 .code_action_providers
@@ -125,6 +127,8 @@ impl Workspace {
             external_change: false,
             diagnostics: Vec::new(),
             spec_diagnostics: Vec::new(),
+            spec_locations: HashMap::new(),
+            is_swagger2: false,
             spec_document: None,
             api_info: None,
             operations: Vec::new(),
@@ -358,6 +362,8 @@ impl Workspace {
             document.api_info = None;
             document.operations.clear();
             document.spec_diagnostics.clear();
+            document.spec_locations.clear();
+            document.is_swagger2 = false;
             self.set_document_diagnostics(document_id, Vec::new(), cx);
             self.status = format!(
                 "Document exceeds {} MiB; automatic validation skipped",
@@ -411,7 +417,13 @@ impl Workspace {
             } else {
                 ValidationState::Problems
             };
-            let next_api_info = analysis.value.as_ref().map(api::api_info);
+            document.spec_locations = analysis.locations;
+            document.is_swagger2 = analysis.is_swagger2;
+            let doc_path = document.path.clone();
+            let next_api_info = analysis
+                .value
+                .as_ref()
+                .map(|val| api::api_info_with_base(val, doc_path.as_deref()));
             if let Some(next_api_info) = &next_api_info {
                 for (schema_name, _) in &next_api_info.schemas {
                     let existed = document.api_info.as_ref().is_some_and(|api_info| {
@@ -426,7 +438,7 @@ impl Workspace {
             document.operations = analysis
                 .value
                 .as_ref()
-                .map(api::operations)
+                .map(|val| api::operations_with_base(val, doc_path.as_deref()))
                 .unwrap_or_default();
             document.selected_operation = document
                 .selected_operation
@@ -448,8 +460,13 @@ impl Workspace {
                         diagnostic.range.end_line.try_into().unwrap_or(u32::MAX),
                         diagnostic.range.end_column.try_into().unwrap_or(u32::MAX),
                     );
+                    let severity = match diagnostic.severity {
+                        spec::Severity::Error => DiagnosticSeverity::Error,
+                        spec::Severity::Warning => DiagnosticSeverity::Warning,
+                        spec::Severity::Info => DiagnosticSeverity::Info,
+                    };
                     Diagnostic::new(range, diagnostic.message.clone())
-                        .with_severity(DiagnosticSeverity::Error)
+                        .with_severity(severity)
                 })
                 .collect::<Vec<_>>();
             (diagnostics, document.spec_diagnostics.len())
@@ -684,10 +701,22 @@ impl Workspace {
             return;
         };
         let editor = self.documents[document_index].editor.clone();
+        let locations = self.documents[document_index].spec_locations.clone();
         let source = editor.read(cx).value().to_string();
         let method_lower = method.to_ascii_lowercase();
-        let location = find_line_for_pointer(&source, &["paths", path, &method_lower])
-            .or_else(|| find_line_for_pointer(&source, &["paths", path]));
+        let location = find_line_for_pointer_with_locations(
+            &source,
+            &["paths", path, &method_lower],
+            &locations,
+        )
+        .or_else(|| {
+            find_line_for_pointer_with_locations(
+                &source,
+                &["webhooks", path, &method_lower],
+                &locations,
+            )
+        })
+        .or_else(|| find_line_for_pointer_with_locations(&source, &["paths", path], &locations));
         if let Some((line, column)) = location {
             let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
             if self.pane_layout == PaneLayout::Preview {
@@ -739,10 +768,13 @@ impl Workspace {
             return;
         };
         let editor = self.documents[document_index].editor.clone();
+        let locations = self.documents[document_index].spec_locations.clone();
         let source = editor.read(cx).value().to_string();
-        if let Some((line, column)) =
-            find_line_for_pointer(&source, &["components", "schemas", schema_name])
-        {
+        if let Some((line, column)) = find_line_for_pointer_with_locations(
+            &source,
+            &["components", "schemas", schema_name],
+            &locations,
+        ) {
             let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
             if self.pane_layout == PaneLayout::Preview {
                 self.pane_layout = if narrow_window {
@@ -790,12 +822,13 @@ impl Workspace {
         else {
             return;
         };
+        let locations = self.documents[document_index].spec_locations.clone();
         let source = self.documents[document_index]
             .editor
             .read(cx)
             .value()
             .to_string();
-        match find_symbol_at_line(&source, line) {
+        match find_symbol_at_line_with_locations(&source, line, &locations) {
             Some(OpenApiSymbolAtLine::Operation { path, method }) => {
                 if let Some(op_index) = self.documents[document_index]
                     .operations
@@ -1163,6 +1196,7 @@ impl Workspace {
         let editor = document.editor.clone();
         let source = editor.read(cx).value().to_string();
         let indent_size = self.settings.indent_size;
+        let had_yaml_comments = language == "yaml" && has_yaml_comments(&source);
         match format_document_contents_with_indent(&source, language, indent_size)
             .or_else(|| convert_document(&source, language))
         {
@@ -1172,7 +1206,14 @@ impl Workspace {
                     document.dirty = true;
                 }
                 self.persist_drafts(cx);
-                self.status = ui_text(&self.settings.ui_language, "Formatted document");
+                self.status = if had_yaml_comments {
+                    ui_text(
+                        &self.settings.ui_language,
+                        "Formatted document (note: YAML comments were stripped; Undo restores them)",
+                    )
+                } else {
+                    ui_text(&self.settings.ui_language, "Formatted document")
+                };
                 cx.notify();
             }
             None => {
@@ -1180,6 +1221,97 @@ impl Workspace {
                     &self.settings.ui_language,
                     "Cannot format invalid {language}",
                     &[("{language}", language)],
+                );
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn on_convert_swagger2(
+        &mut self,
+        _: &ConvertSwagger2,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.active() else {
+            return;
+        };
+        let language = document.language;
+        let editor = document.editor.clone();
+        let source = editor.read(cx).value().to_string();
+        let indent_size = self.settings.indent_size;
+        match convert_swagger2_document(&source, language, indent_size) {
+            Ok(converted) => {
+                editor.update(cx, |state, cx| state.replace_all(converted, window, cx));
+                if let Some(document) = self.documents.get_mut(self.active_document) {
+                    document.dirty = true;
+                    document.is_swagger2 = false;
+                }
+                self.persist_drafts(cx);
+                self.status = ui_text(
+                    &self.settings.ui_language,
+                    "Converted Swagger 2.0 specification to OpenAPI 3.0.3",
+                );
+                cx.notify();
+            }
+            Err(error) => {
+                self.status = ui_text_with(
+                    &self.settings.ui_language,
+                    "Could not convert Swagger 2.0 document: {error}",
+                    &[("{error}", &error)],
+                );
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn on_bundle_external_refs(
+        &mut self,
+        _: &BundleExternalRefs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document) = self.active() else {
+            return;
+        };
+        let Some(base_path) = document.path.clone() else {
+            self.status = ui_text(
+                &self.settings.ui_language,
+                "Save the document to disk before bundling relative external $ref files",
+            );
+            cx.notify();
+            return;
+        };
+        let language = document.language;
+        let editor = document.editor.clone();
+        let source = editor.read(cx).value().to_string();
+        let indent_size = self.settings.indent_size;
+        match bundle_document_contents(&source, &base_path, language, indent_size) {
+            Ok((bundled, count)) => {
+                if count == 0 {
+                    self.status = ui_text(
+                        &self.settings.ui_language,
+                        "No external file $ref entries found to bundle",
+                    );
+                } else {
+                    editor.update(cx, |state, cx| state.replace_all(bundled, window, cx));
+                    if let Some(document) = self.documents.get_mut(self.active_document) {
+                        document.dirty = true;
+                    }
+                    self.persist_drafts(cx);
+                    self.status = ui_text_with(
+                        &self.settings.ui_language,
+                        "Bundled {count} external file reference(s) into local components",
+                        &[("{count}", &count.to_string())],
+                    );
+                }
+                cx.notify();
+            }
+            Err(error) => {
+                self.status = ui_text_with(
+                    &self.settings.ui_language,
+                    "Could not bundle external references: {error}",
+                    &[("{error}", &error)],
                 );
                 cx.notify();
             }
@@ -1507,6 +1639,13 @@ impl Workspace {
             self.new_document(window, cx);
         }
         self.documents.remove(index);
+        for tab in &mut self.request_tabs {
+            if tab.document_id == document_id
+                && let Some(task) = tab.active_request.take()
+            {
+                task.abort();
+            }
+        }
         self.request_tabs
             .retain(|tab| tab.document_id != document_id);
         if self
@@ -1554,6 +1693,13 @@ impl Workspace {
             self.cancel_request(cx);
         }
         self.documents.retain(|document| keep_ids.contains(&document.id));
+        for tab in &mut self.request_tabs {
+            if !keep_ids.contains(&tab.document_id)
+                && let Some(task) = tab.active_request.take()
+            {
+                task.abort();
+            }
+        }
         self.request_tabs
             .retain(|tab| keep_ids.contains(&tab.document_id));
         if self

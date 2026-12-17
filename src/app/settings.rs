@@ -18,6 +18,49 @@ fn default_indent_size() -> u8 {
     2
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct EnvironmentProfile {
+    pub name: String,
+    pub variables: Vec<(String, String)>,
+}
+
+fn default_environments() -> Vec<EnvironmentProfile> {
+    vec![
+        EnvironmentProfile {
+            name: "Local".to_string(),
+            variables: Vec::new(),
+        },
+        EnvironmentProfile {
+            name: "Staging".to_string(),
+            variables: Vec::new(),
+        },
+        EnvironmentProfile {
+            name: "Production".to_string(),
+            variables: Vec::new(),
+        },
+    ]
+}
+
+fn default_active_environment() -> String {
+    "Local".to_string()
+}
+
+pub(crate) fn build_http_client(
+    settings: &AppSettings,
+    insecure_tls: bool,
+) -> Result<reqwest::Client, reqwest::Error> {
+    let redirect = if settings.follow_redirects {
+        reqwest::redirect::Policy::default()
+    } else {
+        reqwest::redirect::Policy::none()
+    };
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(settings.request_timeout_seconds))
+        .redirect(redirect)
+        .danger_accept_invalid_certs(insecure_tls)
+        .build()
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct AppSettings {    pub dark_theme: bool,
@@ -47,6 +90,14 @@ pub(crate) struct AppSettings {    pub dark_theme: bool,
     pub active_file: Option<PathBuf>,
     pub validation_limit_mb: usize,
     pub request_timeout_seconds: u64,
+    #[serde(default = "default_true")]
+    pub follow_redirects: bool,
+    #[serde(default)]
+    pub allow_insecure_localhost_tls: bool,
+    #[serde(default = "default_environments")]
+    pub environments: Vec<EnvironmentProfile>,
+    #[serde(default = "default_active_environment")]
+    pub active_environment: String,
     pub preview_width: f32,
     pub problems_panel_height: f32,
 }
@@ -73,6 +124,10 @@ impl Default for AppSettings {
             active_file: None,
             validation_limit_mb: 10,
             request_timeout_seconds: 10,
+            follow_redirects: true,
+            allow_insecure_localhost_tls: false,
+            environments: default_environments(),
+            active_environment: default_active_environment(),
             preview_width: 500.,
             problems_panel_height: 190.,
         }
@@ -118,6 +173,16 @@ pub(super) fn normalize_settings(mut settings: AppSettings) -> AppSettings {
         .clamp(EDITOR_LINE_SPACING_MIN, EDITOR_LINE_SPACING_MAX);
     settings.indent_size = if settings.indent_size >= 4 { 4 } else { 2 };
     settings.problems_panel_height = settings.problems_panel_height.clamp(110., 480.);
+    if settings.environments.is_empty() {
+        settings.environments = default_environments();
+    }
+    if !settings
+        .environments
+        .iter()
+        .any(|env| env.name == settings.active_environment)
+    {
+        settings.active_environment = settings.environments[0].name.clone();
+    }
     if !crate::i18n::languages()
         .iter()
         .any(|language| language.code == settings.ui_language)
@@ -264,12 +329,12 @@ impl Workspace {
             self.settings.validation_limit_mb = validation_limit;
             self.settings.request_timeout_seconds = timeout;
             save_settings(&self.settings);
-            match reqwest::Client::builder()
-                .timeout(Duration::from_secs(timeout))
-                .build()
-            {
+            match build_http_client(&self.settings, false) {
                 Ok(client) => {
                     self.http_client = client;
+                    if let Ok(insecure) = build_http_client(&self.settings, true) {
+                        self.localhost_insecure_client = insecure;
+                    }
                     let message = ui_text_with(
                         &self.settings.ui_language,
                         "Limits saved · validation {limit} MiB · timeout {timeout}s",
@@ -651,12 +716,12 @@ impl Workspace {
                 s.set_value(String::new(), window, cx);
                 s.set_placeholder(format!("{clamped} {seconds_suffix}"), window, cx);
             });
-            match reqwest::Client::builder()
-                .timeout(Duration::from_secs(clamped))
-                .build()
-            {
+            match build_http_client(&self.settings, false) {
                 Ok(client) => {
                     self.http_client = client;
+                    if let Ok(insecure) = build_http_client(&self.settings, true) {
+                        self.localhost_insecure_client = insecure;
+                    }
                     let message = ui_text_with(
                         &self.settings.ui_language,
                         "Limits saved · validation {limit} MiB · timeout {timeout}s",
@@ -863,6 +928,9 @@ impl Workspace {
                 SettingsSection::Requests => {
                     self.settings.validation_limit_mb != defaults.validation_limit_mb
                         || self.settings.request_timeout_seconds != defaults.request_timeout_seconds
+                        || self.settings.follow_redirects != defaults.follow_redirects
+                        || self.settings.allow_insecure_localhost_tls
+                            != defaults.allow_insecure_localhost_tls
                 }
                 SettingsSection::Advanced => false,
             }
@@ -984,12 +1052,10 @@ impl Workspace {
                 SettingsSection::Requests => {
                     self.settings.validation_limit_mb = defaults.validation_limit_mb;
                     self.settings.request_timeout_seconds = defaults.request_timeout_seconds;
-                    if let Ok(client) = reqwest::Client::builder()
-                        .timeout(Duration::from_secs(defaults.request_timeout_seconds))
-                        .build()
-                    {
-                        self.http_client = client;
-                    }
+                    self.settings.follow_redirects = defaults.follow_redirects;
+                    self.settings.allow_insecure_localhost_tls =
+                        defaults.allow_insecure_localhost_tls;
+                    self.rebuild_http_clients();
                 }
                 SettingsSection::Advanced => {}
             }
@@ -1033,6 +1099,137 @@ impl Workspace {
             self.settings_feedback = None;
             self.settings_tab_open = true;
             self.settings_tab_active = true;
+            cx.notify();
+        }
+
+        pub(super) fn rebuild_http_clients(&mut self) {
+            if let Ok(client) = build_http_client(&self.settings, false) {
+                self.http_client = client;
+            }
+            if let Ok(insecure) = build_http_client(&self.settings, true) {
+                self.localhost_insecure_client = insecure;
+            }
+        }
+
+        pub(super) fn http_client_for_url(&self, url: &url::Url) -> reqwest::Client {
+            if self.settings.allow_insecure_localhost_tls
+                && url.scheme() == "https"
+                && url.host_str().is_some_and(|host| {
+                    let h = host.trim_end_matches('.').to_ascii_lowercase();
+                    h == "localhost"
+                        || h.ends_with(".localhost")
+                        || h == "127.0.0.1"
+                        || h == "::1"
+                        || h == "[::1]"
+                })
+            {
+                self.localhost_insecure_client.clone()
+            } else {
+                self.http_client.clone()
+            }
+        }
+
+        pub(super) fn set_follow_redirects(&mut self, enabled: bool, cx: &mut Context<Self>) {
+            self.settings.follow_redirects = enabled;
+            save_settings(&self.settings);
+            self.rebuild_http_clients();
+            let message = ui_text(
+                &self.settings.ui_language,
+                if enabled {
+                    "HTTP redirects enabled"
+                } else {
+                    "HTTP redirects disabled"
+                },
+            );
+            self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
+            self.status = message;
+            cx.notify();
+        }
+
+        pub(super) fn set_allow_insecure_localhost_tls(
+            &mut self,
+            enabled: bool,
+            cx: &mut Context<Self>,
+        ) {
+            self.settings.allow_insecure_localhost_tls = enabled;
+            save_settings(&self.settings);
+            self.rebuild_http_clients();
+            let message = ui_text(
+                &self.settings.ui_language,
+                if enabled {
+                    "Self-signed TLS certificates allowed on localhost"
+                } else {
+                    "Strict TLS verification enabled for localhost"
+                },
+            );
+            self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
+            self.status = message;
+            cx.notify();
+        }
+
+        pub(super) fn active_env_variables(&self) -> Vec<(String, String)> {
+            self.settings
+                .environments
+                .iter()
+                .find(|env| env.name == self.settings.active_environment)
+                .map(|env| env.variables.clone())
+                .unwrap_or_default()
+        }
+
+        pub(super) fn set_active_environment(&mut self, name: String, cx: &mut Context<Self>) {
+            if self.settings.environments.iter().any(|env| env.name == name) {
+                self.settings.active_environment = name.clone();
+                save_settings(&self.settings);
+                self.status = format!("Active environment: {name}");
+                cx.notify();
+            }
+        }
+
+        pub(super) fn add_env_variable(
+            &mut self,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let key = self.env_var_name_input.read(cx).value().trim().to_string();
+            let value = self.env_var_value_input.read(cx).value().to_string();
+            if key.is_empty() {
+                return;
+            }
+            if let Some(env) = self
+                .settings
+                .environments
+                .iter_mut()
+                .find(|env| env.name == self.settings.active_environment)
+            {
+                if let Some((_, existing)) = env.variables.iter_mut().find(|(k, _)| k == &key) {
+                    *existing = value;
+                } else {
+                    env.variables.push((key.clone(), value));
+                }
+            }
+            save_settings(&self.settings);
+            self.env_var_name_input
+                .update(cx, |state, cx| state.set_value(String::new(), window, cx));
+            self.env_var_value_input
+                .update(cx, |state, cx| state.set_value(String::new(), window, cx));
+            self.status = format!(
+                "Saved variable {{{{{key}}}}} in {}",
+                self.settings.active_environment
+            );
+            cx.notify();
+        }
+
+        pub(super) fn remove_env_variable(&mut self, key: &str, cx: &mut Context<Self>) {
+            if let Some(env) = self
+                .settings
+                .environments
+                .iter_mut()
+                .find(|env| env.name == self.settings.active_environment)
+            {
+                env.variables.retain(|(k, _)| k != key);
+            }
+            save_settings(&self.settings);
+            self.status = format!("Removed variable {{{{{key}}}}}");
             cx.notify();
         }
 }

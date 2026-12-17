@@ -118,7 +118,27 @@ impl Workspace {
             }
             let (operation_index, operation, api_info) = resolved.expect("checked above");
 
-            let (server_input, body_input, response_input, auth_name_input, bearer_input, param_views, header_rows) = {
+            let (
+                server_input,
+                server_var_inputs,
+                body_input,
+                response_input,
+                auth_name_input,
+                bearer_input,
+                oauth_token_url_input,
+                oauth_client_id_input,
+                oauth_client_secret_input,
+                oauth_scope_input,
+                oauth_fetching,
+                oauth_feedback,
+                tab_pending,
+                tab_result_text,
+                tab_validation_message,
+                tab_contract_report,
+                tab_snippets,
+                param_views,
+                header_rows,
+            ) = {
                 let tab = self
                     .request_tabs
                     .iter()
@@ -195,10 +215,22 @@ impl Workspace {
                     .collect::<Vec<_>>();
                 (
                     tab.server_input.clone(),
+                    tab.server_var_inputs.clone(),
                     tab.body_input.clone(),
                     tab.response_input.clone(),
                     tab.auth_name_input.clone(),
                     tab.bearer_input.clone(),
+                    tab.oauth_token_url_input.clone(),
+                    tab.oauth_client_id_input.clone(),
+                    tab.oauth_client_secret_input.clone(),
+                    tab.oauth_scope_input.clone(),
+                    tab.oauth_fetching,
+                    tab.oauth_feedback.clone(),
+                    tab.active_request.is_some(),
+                    tab.request_result.clone(),
+                    tab.request_validation_message.clone(),
+                    tab.contract_report.clone(),
+                    tab.request_snippets.clone(),
                     param_views,
                     header_rows,
                 )
@@ -209,15 +241,23 @@ impl Workspace {
             let muted_bg = cx.theme().muted;
             let muted_foreground = cx.theme().muted_foreground;
             let mono_font = cx.theme().mono_font_family.clone();
-            let pending = self.active_request.is_some()
-                && self.active_request_document == Some(document_id)
-                && self.active_request_operation == Some(operation_index);
+            let pending = tab_pending
+                || (self.active_request.is_some()
+                    && self.active_request_document == Some(document_id)
+                    && self.active_request_operation == Some(operation_index));
             let result_for_tab = self.request_result_document == Some(document_id)
                 && self.request_result_operation == Some(operation_index);
-            let result_text = if result_for_tab {
+            let result_text = if !tab_result_text.is_empty() {
+                tab_result_text
+            } else if result_for_tab {
                 self.request_result.clone()
             } else {
                 String::new()
+            };
+            let validation_message = if !tab_validation_message.is_empty() {
+                tab_validation_message
+            } else {
+                self.request_validation_message.clone()
             };
             let parsed = parse_response(&result_text);
             let summary = parsed.summary.clone();
@@ -257,17 +297,31 @@ impl Workspace {
                 }
             }
 
+            let env_vars = self.active_env_variables();
+            let server_var_overrides: HashMap<String, String> = server_var_inputs
+                .iter()
+                .map(|(name, input)| (name.clone(), input.read(cx).value().trim().to_string()))
+                .collect();
             let server_override = server_input.read(cx).value().trim().to_string();
             let documented_server = operation
-                .servers
+                .server_infos
                 .first()
-                .cloned()
+                .or_else(|| api_info.as_ref().and_then(|info| info.server_infos.first()))
+                .map(|info| info.resolve(&server_var_overrides))
+                .or_else(|| operation.servers.first().cloned())
                 .or_else(|| api_info.as_ref().and_then(|info| info.servers.first()).cloned());
-            let effective_server = if server_override.is_empty() {
+            let base_server = if server_override.is_empty() {
                 documented_server.clone().unwrap_or_default()
             } else {
-                server_override.clone()
+                let mut resolved = server_override.clone();
+                for (name, value) in &server_var_overrides {
+                    if !value.is_empty() {
+                        resolved = resolved.replace(&format!("{{{name}}}"), value);
+                    }
+                }
+                resolved
             };
+            let effective_server = api::substitute_env_vars(&base_server, &env_vars);
             let url_entries = param_views
                 .iter()
                 .map(|row| {
@@ -279,13 +333,14 @@ impl Workspace {
                     } else {
                         row.name.clone()
                     };
+                    let resolved_value = api::substitute_env_vars(&row.value, &env_vars);
                     let enabled = row.enabled
                         && if row.custom {
                             !name.trim().is_empty()
                         } else {
-                            !row.value.trim().is_empty()
+                            !resolved_value.trim().is_empty()
                         };
-                    (row.location.clone(), name, row.value.clone(), enabled)
+                    (row.location.clone(), name, resolved_value, enabled)
                 })
                 .collect::<Vec<_>>();
             let url_preview = request_url_preview(&effective_server, &operation.path, &url_entries);
@@ -432,8 +487,37 @@ impl Workspace {
                 .child(
                     Clipboard::new(format!("copy-request-curl-{tab_id}"))
                         .label(ui_text(&ui_language, "Copy cURL"))
-                        .value(curl_command),
+                        .value(curl_command.clone()),
                 )
+                .when(!tab_snippets.is_empty(), |this| {
+                    let snippets_for_menu = tab_snippets.clone();
+                    let snippet_ws = workspace.clone();
+                    this.child(
+                        Button::new(format!("copy-request-snippets-{tab_id}"))
+                            .label(ui_text(&ui_language, "Copy as"))
+                            .outline()
+                            .dropdown_caret(true)
+                            .tooltip(ui_text(&ui_language, "Copy request snippet in another language"))
+                            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                                snippets_for_menu.iter().fold(menu, |menu, (lang, code)| {
+                                    let code_copy = code.clone();
+                                    let lang_label = *lang;
+                                    let ws = snippet_ws.clone();
+                                    menu.item(PopupMenuItem::new(lang_label).on_click(
+                                        move |_, _, app| {
+                                            app.write_to_clipboard(ClipboardItem::new_string(
+                                                code_copy.clone(),
+                                            ));
+                                            let _ = ws.update(app, |this, cx| {
+                                                this.status = format!("Copied {lang_label} snippet");
+                                                cx.notify();
+                                            });
+                                        },
+                                    ))
+                                })
+                            }),
+                    )
+                })
                 .child(
                     Button::new(format!("request-tab-send-{tab_id}"))
                         .label(ui_text(
@@ -456,7 +540,10 @@ impl Workspace {
                     this.child(
                         Button::new(format!("request-tab-cancel-{tab_id}"))
                             .label(ui_text(&ui_language, "Cancel Request"))
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_request(cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.cancel_request_tab(tab_id, cx);
+                                this.cancel_request(cx);
+                            })),
                     )
                 });
 
@@ -979,7 +1066,104 @@ impl Workspace {
                                     .w_full(),
                             );
                     }
-                    content.into_any_element()
+                    // OAuth2 Client Credentials token helper.
+                    let mut oauth_card = panel_card(cx.theme())
+                        .w_full()
+                        .mt_2()
+                        .gap_2()
+                        .p_3()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(assets::IconName::Key)
+                                        .xsmall()
+                                        .text_color(muted_foreground),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(ui_text(&ui_language, "OAuth2 Client Credentials")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_foreground)
+                                .child(ui_text(
+                                    &ui_language,
+                                    "Fetch a Bearer access token from an OAuth2 token endpoint and apply it automatically.",
+                                )),
+                        )
+                        .child(
+                            Input::new(&oauth_token_url_input)
+                                .small()
+                                .aria_label("OAuth2 token URL")
+                                .w_full(),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&oauth_client_id_input)
+                                            .small()
+                                            .aria_label("Client ID")
+                                            .w_full(),
+                                    ),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&oauth_client_secret_input)
+                                            .small()
+                                            .mask_toggle()
+                                            .aria_label("Client secret")
+                                            .w_full(),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            Input::new(&oauth_scope_input)
+                                .small()
+                                .aria_label("OAuth2 scopes")
+                                .w_full(),
+                        )
+                        .child(
+                            Button::new(format!("oauth2-fetch-token-{tab_id}"))
+                                .label(ui_text(
+                                    &ui_language,
+                                    if oauth_fetching {
+                                        "Fetching token…"
+                                    } else {
+                                        "Fetch Bearer token"
+                                    },
+                                ))
+                                .icon(assets::IconName::Key)
+                                .outline()
+                                .small()
+                                .disabled(oauth_fetching)
+                                .loading(oauth_fetching)
+                                .w_full()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.fetch_oauth2_token(tab_id, window, cx);
+                                })),
+                        );
+                    if let Some((is_err, msg)) = &oauth_feedback {
+                        oauth_card = oauth_card.child(
+                            div()
+                                .text_xs()
+                                .text_color(if *is_err {
+                                    cx.theme().red
+                                } else {
+                                    cx.theme().green
+                                })
+                                .child(msg.clone()),
+                        );
+                    }
+                    content.child(oauth_card).into_any_element()
                 }
                 RequestSection::Vars => {
                     let mut servers = operation.servers.clone();
@@ -990,6 +1174,29 @@ impl Workspace {
                             }
                         }
                     }
+                    let mut server_var_defs: Vec<api::ServerVariable> = Vec::new();
+                    for info in operation
+                        .server_infos
+                        .iter()
+                        .chain(api_info.iter().flat_map(|i| i.server_infos.iter()))
+                    {
+                        for var in &info.variables {
+                            if !server_var_defs.iter().any(|v| v.name == var.name) {
+                                server_var_defs.push(var.clone());
+                            }
+                        }
+                    }
+                    let active_env_name = self.settings.active_environment.clone();
+                    let env_names: Vec<String> = self
+                        .settings
+                        .environments
+                        .iter()
+                        .map(|env| env.name.clone())
+                        .collect();
+                    let active_vars = self.active_env_variables();
+                    let env_name_input = self.env_var_name_input.clone();
+                    let env_val_input = self.env_var_value_input.clone();
+
                     let mut content = v_flex()
                         .w_full()
                         .gap_2()
@@ -1013,7 +1220,7 @@ impl Workspace {
                             div()
                                 .text_xs()
                                 .text_color(muted_foreground)
-                                .child(ui_text(&ui_language, "The URL bar combines this base URL, the operation path, and the enabled parameters.")),
+                                .child(ui_text(&ui_language, "The URL bar combines this base URL, server variables, {{env}} variables, and enabled parameters.")),
                         )
                         .child(
                             h_flex()
@@ -1050,6 +1257,206 @@ impl Workspace {
                                         }),
                                 ),
                         );
+
+                    // OpenAPI Server Variables (`servers[].variables`)
+                    if !server_var_inputs.is_empty() {
+                        content = content.child(
+                            div()
+                                .pt_1()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted_foreground)
+                                .child(ui_text(&ui_language, "Server variables")),
+                        );
+                        for (var_idx, (var_name, var_input)) in server_var_inputs.iter().enumerate() {
+                            let var_def = server_var_defs.iter().find(|v| &v.name == var_name);
+                            let mut var_box = v_flex()
+                                .w_full()
+                                .gap_1()
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .font_family(mono_font.clone())
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(format!("{{{var_name}}}")),
+                                        )
+                                        .when_some(
+                                            var_def.filter(|d| !d.description.is_empty()),
+                                            |this, d| {
+                                                this.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(muted_foreground)
+                                                        .truncate()
+                                                        .child(d.description.clone()),
+                                                )
+                                            },
+                                        ),
+                                )
+                                .child(
+                                    Input::new(var_input)
+                                        .small()
+                                        .aria_label(format!("Server variable {var_name}"))
+                                        .w_full(),
+                                );
+                            if let Some(def) = var_def
+                                && !def.enum_values.is_empty()
+                            {
+                                let mut chips = h_flex().flex_wrap().gap_1();
+                                let current_val = var_input.read(cx).value().to_string();
+                                for (opt_idx, opt) in def.enum_values.iter().enumerate() {
+                                    let target_input = var_input.clone();
+                                    let opt_val = opt.clone();
+                                    let selected = current_val == *opt;
+                                    chips = chips.child(
+                                        Button::new(format!(
+                                            "server-var-opt-{tab_id}-{var_idx}-{opt_idx}"
+                                        ))
+                                        .label(opt.clone())
+                                        .ghost()
+                                        .small()
+                                        .selected(selected)
+                                        .on_click(move |_, window, cx| {
+                                            target_input.update(cx, |state, cx| {
+                                                state.set_value(opt_val.clone(), window, cx);
+                                            });
+                                        }),
+                                    );
+                                }
+                                var_box = var_box.child(chips);
+                            }
+                            content = content.child(var_box);
+                        }
+                    }
+
+                    // Named Environments (`{{var}}`)
+                    let mut env_selector_row = h_flex().w_full().flex_wrap().items_center().gap_1();
+                    for env_name in env_names {
+                        let is_active = env_name == active_env_name;
+                        let name_for_click = env_name.clone();
+                        env_selector_row = env_selector_row.child(
+                            Button::new(format!("env-select-{tab_id}-{env_name}"))
+                                .label(env_name)
+                                .ghost()
+                                .small()
+                                .selected(is_active)
+                                .aria_selected(is_active)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_active_environment(name_for_click.clone(), cx);
+                                })),
+                        );
+                    }
+                    let mut env_card = panel_card(cx.theme())
+                        .w_full()
+                        .mt_1()
+                        .gap_2()
+                        .p_3()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(ui_text(&ui_language, "Environment variables")),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(mono_font.clone())
+                                        .text_xs()
+                                        .text_color(muted_foreground)
+                                        .child("{{var}}"),
+                                ),
+                        )
+                        .child(env_selector_row);
+                    if active_vars.is_empty() {
+                        env_card = env_card.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_foreground)
+                                .child(format!(
+                                    "No variables in {active_env_name}. Reference them as {{{{name}}}} in URLs, params, headers, or body."
+                                )),
+                        );
+                    } else {
+                        for (v_idx, (k, v)) in active_vars.iter().enumerate() {
+                            let remove_key = k.clone();
+                            env_card = env_card.child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap_2()
+                                    .py_0p5()
+                                    .border_b_1()
+                                    .border_color(border)
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .font_family(mono_font.clone())
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(format!("{{{{{k}}}}}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(mono_font.clone())
+                                            .text_xs()
+                                            .text_color(muted_foreground)
+                                            .child(v.clone()),
+                                    )
+                                    .child(
+                                        Button::new(format!("env-var-del-{tab_id}-{v_idx}"))
+                                            .icon(assets::IconName::Trash)
+                                            .ghost()
+                                            .small()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.remove_env_variable(&remove_key, cx);
+                                            })),
+                                    ),
+                            );
+                        }
+                    }
+                    env_card = env_card.child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&env_name_input)
+                                        .small()
+                                        .aria_label("Variable name")
+                                        .w_full(),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&env_val_input)
+                                        .small()
+                                        .aria_label("Variable value")
+                                        .w_full(),
+                                ),
+                            )
+                            .child(
+                                Button::new(format!("env-var-add-{tab_id}"))
+                                    .icon(assets::IconName::Plus)
+                                    .outline()
+                                    .small()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.add_env_variable(window, cx);
+                                    })),
+                            ),
+                    );
+                    content = content.child(env_card);
                     if !servers.is_empty() {
                         content = content.child(
                             div()
@@ -1185,6 +1592,10 @@ impl Workspace {
                 .child(left_tabs)
                 .child(left_body);
 
+            let contract_issue_count = tab_contract_report
+                .as_ref()
+                .map(|r| r.issues.len())
+                .unwrap_or(0);
             let mut response_tabs = h_flex().items_center().gap_1();
             for (tab_section, label) in [
                 (
@@ -1198,6 +1609,18 @@ impl Workspace {
                         ui_text(&ui_language, "Headers"),
                         header_pairs.len()
                     ),
+                ),
+                (
+                    RequestResponseSection::Contract,
+                    if tab_contract_report.is_some() {
+                        if contract_issue_count == 0 {
+                            "Contract ✓".to_string()
+                        } else {
+                            format!("Contract ({contract_issue_count})")
+                        }
+                    } else {
+                        "Contract".to_string()
+                    },
                 ),
                 (
                     RequestResponseSection::Timeline,
@@ -1222,8 +1645,38 @@ impl Workspace {
                         })),
                 );
             }
-            let response_header_right =
-                response_status_chips(&parsed, cx.theme(), muted_bg, true);
+            let response_header_right = h_flex()
+                .items_center()
+                .gap_2()
+                .when_some(tab_contract_report.as_ref(), |this, report| {
+                    let ok = report.issues.is_empty();
+                    let pill_color = if ok { cx.theme().green } else { cx.theme().yellow };
+                    let pill_label = if ok {
+                        "Schema OK".to_string()
+                    } else {
+                        format!(
+                            "{} schema mismatch{}",
+                            report.issues.len(),
+                            if report.issues.len() == 1 { "" } else { "es" }
+                        )
+                    };
+                    this.child(
+                        Button::new(format!("response-contract-pill-{tab_id}"))
+                            .label(pill_label)
+                            .ghost()
+                            .small()
+                            .text_color(pill_color)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(tab) =
+                                    this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+                                {
+                                    tab.response_section = RequestResponseSection::Contract;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(response_status_chips(&parsed, cx.theme(), muted_bg, true));
             let response_header = h_flex()
                 .w_full()
                 .items_center()
@@ -1271,7 +1724,10 @@ impl Workspace {
                     .child(
                         Button::new(format!("request-tab-cancel-body-{tab_id}"))
                             .label(ui_text(&ui_language, "Cancel Request"))
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_request(cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.cancel_request_tab(tab_id, cx);
+                                this.cancel_request(cx);
+                            })),
                     )
                     .into_any_element()
             } else if result_text.is_empty() {
@@ -1554,6 +2010,95 @@ impl Workspace {
                                 .into_any_element()
                         }
                     }
+                    RequestResponseSection::Contract => {
+                        match &tab_contract_report {
+                            None => div()
+                                .text_sm()
+                                .text_color(muted_foreground)
+                                .child("Contract validation was skipped (response truncated or unavailable).")
+                                .into_any_element(),
+                            Some(report) if report.issues.is_empty() => panel_card(cx.theme())
+                                .w_full()
+                                .gap_2()
+                                .p_3()
+                                .border_color(cx.theme().green.opacity(0.4))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Icon::new(assets::IconName::CircleCheck)
+                                                .small()
+                                                .text_color(cx.theme().green),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child("Response matches OpenAPI contract"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted_foreground)
+                                        .child(format!(
+                                            "Matched status {} · media type {}",
+                                            report
+                                                .matched_status
+                                                .as_deref()
+                                                .unwrap_or("documented"),
+                                            report
+                                                .matched_content_type
+                                                .as_deref()
+                                                .unwrap_or("any")
+                                        )),
+                                )
+                                .into_any_element(),
+                            Some(report) => v_flex()
+                                .w_full()
+                                .gap_2()
+                                .child(
+                                    Alert::warning(
+                                        format!("contract-issues-summary-{tab_id}"),
+                                        format!(
+                                            "Found {} OpenAPI contract mismatch{} against this operation's response schema.",
+                                            report.issues.len(),
+                                            if report.issues.len() == 1 { "" } else { "es" }
+                                        ),
+                                    )
+                                    .w_full(),
+                                )
+                                .children(report.issues.iter().map(|issue| {
+                                    h_flex()
+                                        .w_full()
+                                        .items_start()
+                                        .gap_3()
+                                        .px_2()
+                                        .py_1p5()
+                                        .rounded(cx.theme().radius)
+                                        .border_b_1()
+                                        .border_color(border)
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .min_w(px(140.))
+                                                .font_family(mono_font.clone())
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(cx.theme().yellow)
+                                                .child(issue.path.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_sm()
+                                                .child(issue.message.clone()),
+                                        )
+                                }))
+                                .into_any_element(),
+                        }
+                    }
                     RequestResponseSection::Timeline => {
                         let duration = status_metrics
                             .iter()
@@ -1663,12 +2208,12 @@ impl Workspace {
                 .min_h_0()
                 .bg(background)
                 .child(top_bar)
-                .when(!self.request_validation_message.is_empty(), |this| {
+                .when(!validation_message.is_empty(), |this| {
                     this.child(
                         div().px_3().pt_2().child(
                             Alert::error(
                                 format!("request-tab-validation-{tab_id}"),
-                                self.request_validation_message.clone(),
+                                validation_message.clone(),
                             )
                             .title(ui_text(&ui_language, "Request needs attention"))
                             .w_full(),

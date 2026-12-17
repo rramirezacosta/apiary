@@ -54,13 +54,15 @@ use crate::{
     api::{self, ApiInfo, AuthInput, Operation},
     design::{breakpoint, chrome, motion, opacity, overlay, space},
     formats::{
-        convert_document, file_stem, format_document_contents_with_indent, language_for_path,
+        bundle_document_contents, convert_document, convert_swagger2_document, file_stem,
+        format_document_contents_with_indent, has_yaml_comments, language_for_path,
         language_from_string, language_from_string_checked,
     },
     i18n::{ui_text, ui_text_with},
     openapi_lsp::{
-        find_line_for_pointer, find_symbol_at_line, OpenApiDefinitionProvider,
-        OpenApiFormatCodeActionProvider, OpenApiSymbolAtLine,
+        find_line_for_pointer_with_locations, find_symbol_at_line_with_locations,
+        OpenApiCompletionProvider, OpenApiDefinitionProvider, OpenApiFormatCodeActionProvider,
+        OpenApiHoverProvider, OpenApiSymbolAtLine,
     },
     response::parse_response,
     spec::{self, Format, SpecDocument},
@@ -161,6 +163,8 @@ actions!(apiary, [
     ExportYaml,
     ConvertToJson,
     ConvertToYaml,
+    ConvertSwagger2,
+    BundleExternalRefs,
     CloseDocument,
     FormatDocument,
     ValidateDocument,
@@ -352,6 +356,8 @@ struct Document {
     external_change: bool,
     diagnostics: Vec<Diagnostic>,
     spec_diagnostics: Vec<spec::Diagnostic>,
+    spec_locations: HashMap<String, spec::SourceRange>,
+    is_swagger2: bool,
     spec_document: Option<SpecDocument>,
     api_info: Option<ApiInfo>,
     operations: Vec<Operation>,
@@ -397,6 +403,11 @@ struct RequestHistoryEntry {
     status: String,
     timestamp: u64,
     operation_path: String,
+    server_url: String,
+    content_type: String,
+    query_params: Vec<(String, String)>,
+    headers: Vec<(String, String)>,
+    body_preview: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -436,6 +447,7 @@ enum RequestResponseSection {
     #[default]
     Response,
     Headers,
+    Contract,
     Timeline,
 }
 
@@ -464,6 +476,7 @@ struct RequestTab {
     section: RequestSection,
     response_section: RequestResponseSection,
     server_input: Entity<InputState>,
+    server_var_inputs: Vec<(String, Entity<InputState>)>,
     params: Vec<RequestParamRow>,
     headers: Vec<RequestHeaderRow>,
     body_input: Entity<EditorState>,
@@ -472,7 +485,19 @@ struct RequestTab {
     auth_mode: String,
     auth_name_input: Entity<InputState>,
     bearer_input: Entity<InputState>,
+    oauth_token_url_input: Entity<InputState>,
+    oauth_client_id_input: Entity<InputState>,
+    oauth_client_secret_input: Entity<InputState>,
+    oauth_scope_input: Entity<InputState>,
+    oauth_fetching: bool,
+    oauth_feedback: Option<(bool, String)>,
     response_raw_mode: bool,
+    request_result: String,
+    request_validation_message: String,
+    request_snippets: Vec<(&'static str, String)>,
+    active_request: Option<tokio::task::JoinHandle<()>>,
+    request_generation: u64,
+    contract_report: Option<api::ResponseContractReport>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -499,8 +524,6 @@ pub struct Workspace {
     next_document_id: u64,
     pending_documents: Vec<(String, Option<PathBuf>, String, &'static str)>,
     url_input: Entity<InputState>,
-    server_input: Entity<InputState>,
-    parameter_input: Entity<InputState>,
     body_input: Entity<EditorState>,
     selected_content_type: String,
     bearer_input: Entity<InputState>,
@@ -549,6 +572,9 @@ pub struct Workspace {
     settings_section: SettingsSection,
     runtime: tokio::runtime::Handle,
     http_client: reqwest::Client,
+    localhost_insecure_client: reqwest::Client,
+    env_var_name_input: Entity<InputState>,
+    env_var_value_input: Entity<InputState>,
     settings: AppSettings,
     file_watcher: Option<notify::RecommendedWatcher>,
     watched_directories: HashSet<PathBuf>,
@@ -564,8 +590,6 @@ pub struct Workspace {
     active_request_operation: Option<usize>,
     request_result_document: Option<u64>,
     request_result_operation: Option<usize>,
-    pending_extra_query: Vec<(String, String)>,
-    pending_extra_headers: Vec<(String, String)>,
     request_tabs: Vec<RequestTab>,
     active_request_tab: Option<u64>,
     next_request_tab_id: u64,
@@ -978,12 +1002,6 @@ impl Workspace {
         let window_controls_layout = system_window_controls_layout();
         let ui_language = settings.ui_language.clone();
         let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://…"));
-        let server_placeholder = ui_text(&ui_language, "Server URL override");
-        let server_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(server_placeholder));
-        let parameter_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(r#"{"path.id":"123","query.limit":10}"#)
-        });
         let body_input = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("json")
@@ -1146,6 +1164,13 @@ impl Workspace {
         })
         .detach();
 
+        let env_var_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Variable name"));
+        let env_var_value_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Variable value"));
+        let localhost_insecure_client =
+            build_http_client(&settings, true).unwrap_or_else(|_| http_client.clone());
+        let http_client = build_http_client(&settings, false).unwrap_or(http_client);
         let initial_follow_cursor = settings.follow_cursor;
         let mut workspace = Self {
             documents: Vec::new(),
@@ -1156,8 +1181,6 @@ impl Workspace {
             next_document_id: 0,
             pending_documents: Vec::new(),
             url_input,
-            server_input,
-            parameter_input,
             body_input,
             selected_content_type: String::new(),
             bearer_input,
@@ -1203,6 +1226,9 @@ impl Workspace {
             settings_section: SettingsSection::Appearance,
             runtime,
             http_client,
+            localhost_insecure_client,
+            env_var_name_input,
+            env_var_value_input,
             settings,
             file_watcher,
             watched_directories,
@@ -1218,8 +1244,6 @@ impl Workspace {
             active_request_operation: None,
             request_result_document: None,
             request_result_operation: None,
-            pending_extra_query: Vec::new(),
-            pending_extra_headers: Vec::new(),
             request_tabs: Vec::new(),
             active_request_tab: None,
             next_request_tab_id: 1,
@@ -1585,6 +1609,7 @@ impl Render for Workspace {
         ));
         let document_id = document.id;
         let external_change = document.external_change;
+        let is_swagger2 = document.is_swagger2;
         let spec_diagnostics = document.spec_diagnostics.clone();
         let tab_border = cx.theme().border;
         let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
@@ -1694,6 +1719,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_export_yaml))
             .on_action(cx.listener(Self::on_convert_json))
             .on_action(cx.listener(Self::on_convert_yaml))
+            .on_action(cx.listener(Self::on_convert_swagger2))
+            .on_action(cx.listener(Self::on_bundle_external_refs))
             .on_action(cx.listener(Self::on_close))
             .on_action(cx.listener(Self::on_format))
             .on_action(cx.listener(Self::on_validate_document))
@@ -1790,6 +1817,61 @@ impl Render for Workspace {
                                                         cx.notify();
                                                     })),
                                             ),
+                                    ),
+                            )
+                        },
+                    )
+                    .when(
+                        is_swagger2
+                            && !self.welcome_screen
+                            && self.active_request_tab.is_none()
+                            && !self.settings_tab_active,
+                        |this| {
+                            this.child(
+                                h_flex()
+                                    .w_full()
+                                    .min_h(px(42.))
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .px_3()
+                                    .py_1()
+                                    .border_b_1()
+                                    .border_color(cx.theme().blue.opacity(0.4))
+                                    .bg(cx.theme().blue.opacity(0.10))
+                                    .child(
+                                        h_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                Icon::new(assets::IconName::Info)
+                                                    .flex_none()
+                                                    .small()
+                                                    .text_color(cx.theme().blue),
+                                            )
+                                            .child(
+                                                div().text_sm().child(ui_text(
+                                                    &ui_language,
+                                                    "Swagger 2.0 specification detected. Convert it to OpenAPI 3.0 to explore and test endpoints.",
+                                                )),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new("banner-convert-swagger2")
+                                            .label(ui_text(
+                                                &ui_language,
+                                                "Convert to OpenAPI 3.0",
+                                            ))
+                                            .primary()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.on_convert_swagger2(
+                                                    &ConvertSwagger2,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
                                     ),
                             )
                         },
@@ -1933,7 +2015,7 @@ impl Render for Workspace {
 
 
 pub(crate) use self::settings::{AppSettings, load_settings};
-use self::settings::{save_settings, settings_path};
+use self::settings::{build_http_client, save_settings, settings_path};
 use self::vim_engine::{SharedGlobals, VimEngine, VimOptions};
 use self::vim_keys::{VimBlockInsert, VimMessage, VimUndoState};
 

@@ -122,6 +122,70 @@ impl Workspace {
         });
         observe_request_input(&auth_name_input, cx, &mut subscriptions);
 
+        let server_infos = if !operation.server_infos.is_empty() {
+            operation.server_infos.clone()
+        } else {
+            self.documents[document_position]
+                .api_info
+                .as_ref()
+                .map(|info| info.server_infos.clone())
+                .unwrap_or_default()
+        };
+        let mut server_var_inputs = Vec::new();
+        let mut seen_vars = HashSet::new();
+        for server_info in &server_infos {
+            for var in &server_info.variables {
+                if seen_vars.insert(var.name.clone()) {
+                    let placeholder = if var.default.is_empty() {
+                        var.name.clone()
+                    } else {
+                        var.default.clone()
+                    };
+                    let default_val = var.default.clone();
+                    let input = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder(placeholder)
+                            .default_value(default_val)
+                    });
+                    observe_request_input(&input, cx, &mut subscriptions);
+                    server_var_inputs.push((var.name.clone(), input));
+                }
+            }
+        }
+
+        let (default_token_url, default_scopes) = self.documents[document_position]
+            .api_info
+            .as_ref()
+            .and_then(|info| {
+                info.security_schemes
+                    .iter()
+                    .flat_map(|scheme| scheme.oauth_flows.iter())
+                    .find_map(|flow| {
+                        flow.token_url.as_ref().map(|url| {
+                            (url.clone(), flow.scopes.join(" "))
+                        })
+                    })
+            })
+            .unwrap_or_default();
+        let oauth_token_url_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("https://auth.example.com/oauth/token")
+                .default_value(default_token_url)
+        });
+        let oauth_client_id_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Client ID")
+        });
+        let oauth_client_secret_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("Client secret");
+            state.set_masked(true, window, cx);
+            state
+        });
+        let oauth_scope_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Optional scopes (space-separated)")
+                .default_value(default_scopes)
+        });
+
         RequestTab {
             id: tab_id,
             document_id,
@@ -132,6 +196,7 @@ impl Workspace {
             section: RequestSection::default(),
             response_section: RequestResponseSection::default(),
             server_input,
+            server_var_inputs,
             params,
             headers,
             body_input,
@@ -140,7 +205,19 @@ impl Workspace {
             auth_mode,
             auth_name_input,
             bearer_input,
+            oauth_token_url_input,
+            oauth_client_id_input,
+            oauth_client_secret_input,
+            oauth_scope_input,
+            oauth_fetching: false,
+            oauth_feedback: None,
             response_raw_mode: false,
+            request_result: String::new(),
+            request_validation_message: String::new(),
+            request_snippets: Vec::new(),
+            active_request: None,
+            request_generation: 0,
+            contract_report: None,
             _subscriptions: subscriptions,
         }
     }
@@ -253,6 +330,9 @@ impl Workspace {
         else {
             return;
         };
+        if let Some(task) = self.request_tabs[position].active_request.take() {
+            task.abort();
+        }
         if self.active_request_document == Some(current_document_id)
             && self.active_request_operation == Some(current_index)
         {
@@ -320,6 +400,9 @@ impl Workspace {
         let Some(position) = self.request_tabs.iter().position(|tab| tab.id == tab_id) else {
             return;
         };
+        if let Some(task) = self.request_tabs[position].active_request.take() {
+            task.abort();
+        }
         let tab = &self.request_tabs[position];
         if self.active_request_document == Some(tab.document_id)
             && self.active_request_operation == Some(tab.operation_index)
@@ -634,41 +717,68 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn send_request_tab(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab_snapshot) = self
-            .request_tabs
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .map(|tab| (tab.document_id, tab.method.clone(), tab.operation_path.clone()))
-        else {
+    pub(super) fn send_request_tab(&mut self, tab_id: u64, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab_position) = self.request_tabs.iter().position(|tab| tab.id == tab_id) else {
             return;
         };
-        let tab_ref = self
-            .request_tabs
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .expect("request tab checked above");
-        let Some((operation_index, operation, _api_info)) =
-            self.request_tab_operation(tab_ref)
-        else {
-            self.request_validation_message = ui_text(
+        let resolved = self.request_tab_operation(&self.request_tabs[tab_position]);
+        let Some((operation_index, operation, api_info)) = resolved else {
+            let msg = ui_text(
                 &self.settings.ui_language,
                 "This operation is no longer in the document. Close this tab and reopen Try it out.",
             );
+            self.request_tabs[tab_position].request_validation_message = msg.clone();
+            self.request_validation_message = msg;
             cx.notify();
             return;
         };
-        let document_id = tab_snapshot.0;
+        let document_id = self.request_tabs[tab_position].document_id;
+        let env_vars = self.active_env_variables();
+        let schemas = api_info
+            .as_ref()
+            .map(|info| info.schemas.clone())
+            .unwrap_or_default();
 
-        let (server_override, parameter_values, extra_query, body, content_type, auth_mode, auth_name, bearer_value, extra_headers) = {
-            let tab = self
-                .request_tabs
-                .iter_mut()
-                .find(|tab| tab.id == tab_id)
-                .expect("request tab checked above");
+        let (
+            server,
+            parameter_values,
+            extra_query,
+            body,
+            content_type,
+            auth_mode,
+            auth_name,
+            bearer_value,
+            extra_headers,
+        ) = {
+            let tab = &mut self.request_tabs[tab_position];
             tab.operation_index = operation_index;
-            tab.response_section = RequestResponseSection::Response;
-            let server_override = tab.server_input.read(cx).value().trim().to_string();
+            tab.request_validation_message.clear();
+            let raw_server_override = tab.server_input.read(cx).value().trim().to_string();
+            let server_var_overrides: HashMap<String, String> = tab
+                .server_var_inputs
+                .iter()
+                .map(|(name, input)| (name.clone(), input.read(cx).value().trim().to_string()))
+                .collect();
+            let base_server = if raw_server_override.is_empty() {
+                operation
+                    .server_infos
+                    .first()
+                    .or_else(|| api_info.as_ref().and_then(|info| info.server_infos.first()))
+                    .map(|info| info.resolve(&server_var_overrides))
+                    .or_else(|| operation.servers.first().cloned())
+                    .or_else(|| api_info.as_ref().and_then(|info| info.servers.first()).cloned())
+                    .unwrap_or_default()
+            } else {
+                let mut resolved_override = raw_server_override;
+                for (name, value) in &server_var_overrides {
+                    if !value.is_empty() {
+                        resolved_override = resolved_override.replace(&format!("{{{name}}}"), value);
+                    }
+                }
+                resolved_override
+            };
+            let server = api::substitute_env_vars(&base_server, &env_vars);
+
             let mut values = serde_json::Map::new();
             let mut extra_query = Vec::new();
             for row in &tab.params {
@@ -682,14 +792,12 @@ impl Workspace {
                         .map(|input| input.read(cx).value().trim().to_string())
                         .unwrap_or_default();
                     if !name.is_empty() {
-                        extra_query.push((
-                            name,
-                            row.value_input.read(cx).value().to_string(),
-                        ));
+                        let raw_val = row.value_input.read(cx).value().to_string();
+                        extra_query.push((name, api::substitute_env_vars(&raw_val, &env_vars)));
                     }
                     continue;
                 }
-                let raw = row.value_input.read(cx).value().to_string();
+                let raw = api::substitute_env_vars(&row.value_input.read(cx).value(), &env_vars);
                 if raw.trim().is_empty() {
                     continue;
                 }
@@ -706,8 +814,7 @@ impl Workspace {
                     request_parameter_value(&schema, &raw),
                 );
             }
-            let parameter_values =
-                serde_json::Value::Object(values).to_string();
+            let parameter_values = serde_json::Value::Object(values).to_string();
             let extra_headers = tab
                 .headers
                 .iter()
@@ -717,18 +824,18 @@ impl Workspace {
                     if name.is_empty() {
                         None
                     } else {
-                        Some((name, row.value_input.read(cx).value().to_string()))
+                        let val = api::substitute_env_vars(&row.value_input.read(cx).value(), &env_vars);
+                        Some((name, val))
                     }
                 })
                 .collect::<Vec<_>>();
-            let body = tab.body_input.read(cx).value().to_string();
-            let content_type =
-                selected_request_content_type(&operation, &tab.content_type);
+            let body = api::substitute_env_vars(&tab.body_input.read(cx).value(), &env_vars);
+            let content_type = selected_request_content_type(&operation, &tab.content_type);
             let auth_mode = tab.auth_mode.clone();
-            let auth_name = tab.auth_name_input.read(cx).value().to_string();
-            let bearer_value = tab.bearer_input.read(cx).value().to_string();
+            let auth_name = api::substitute_env_vars(&tab.auth_name_input.read(cx).value(), &env_vars);
+            let bearer_value = api::substitute_env_vars(&tab.bearer_input.read(cx).value(), &env_vars);
             (
-                server_override,
+                server,
                 parameter_values,
                 extra_query,
                 body,
@@ -739,6 +846,186 @@ impl Workspace {
                 extra_headers,
             )
         };
+
+        let auth = match auth_mode.as_str() {
+            "none" | "" => AuthInput::None,
+            "bearer" => AuthInput::Bearer(&bearer_value),
+            "basic" => AuthInput::Basic(&bearer_value),
+            location @ ("header" | "query" | "cookie") => AuthInput::ApiKey {
+                location,
+                name: &auth_name,
+                value: &bearer_value,
+            },
+            _ => {
+                let message = ui_text(
+                    &self.settings.ui_language,
+                    "Choose none, bearer, basic, header, query, or cookie authentication.",
+                );
+                self.request_tabs[tab_position].request_validation_message = message;
+                self.status = ui_text(
+                    &self.settings.ui_language,
+                    "Check the authentication fields",
+                );
+                cx.notify();
+                return;
+            }
+        };
+
+        let request = match api::build_request_with_extras(
+            &operation,
+            &server,
+            &parameter_values,
+            &body,
+            &content_type,
+            auth,
+            &extra_query,
+            &extra_headers,
+        ) {
+            Ok(request) => request,
+            Err(error) => {
+                self.request_tabs[tab_position].request_validation_message = error;
+                self.status = ui_text(
+                    &self.settings.ui_language,
+                    "Check the highlighted request fields",
+                );
+                cx.notify();
+                return;
+            }
+        };
+
+        let snippets = api::request_snippets(&request);
+        let client = self.http_client_for_url(&request.url);
+        let request_url = request.safe_url.clone();
+        let method = request.method.to_string();
+        let operation_path = operation.path.clone();
+        let safe_server_url = api::safe_url_for_display(&server);
+        let safe_headers: Vec<(String, String)> = extra_headers
+            .iter()
+            .filter(|(k, _)| {
+                let lower = k.to_ascii_lowercase();
+                !lower.contains("auth")
+                    && !lower.contains("token")
+                    && !lower.contains("key")
+                    && !lower.contains("secret")
+                    && !lower.contains("cookie")
+            })
+            .cloned()
+            .collect();
+        let safe_query: Vec<(String, String)> = extra_query
+            .iter()
+            .filter(|(k, _)| {
+                let lower = k.to_ascii_lowercase();
+                !lower.contains("token") && !lower.contains("key") && !lower.contains("secret")
+            })
+            .cloned()
+            .collect();
+        let history_content_type = content_type.clone();
+        let safe_body_preview = if body.trim().is_empty() {
+            String::new()
+        } else if body.len() <= 8192 {
+            api::curl_snippet(&request)
+                .split_once("--data '")
+                .map(|_| body.clone())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        let generation = {
+            let tab = &mut self.request_tabs[tab_position];
+            tab.request_snippets = snippets;
+            tab.request_result = ui_text(&self.settings.ui_language, "Waiting for server response…");
+            tab.contract_report = None;
+            tab.response_section = RequestResponseSection::Response;
+            tab.request_generation += 1;
+            if let Some(old_task) = tab.active_request.take() {
+                old_task.abort();
+            }
+            tab.request_generation
+        };
+        self.status = ui_text_with(
+            &self.settings.ui_language,
+            "Sending {method} {url}…",
+            &[("{method}", &method), ("{url}", &request_url)],
+        );
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let op_for_contract = operation.clone();
+        let schemas_for_contract = schemas;
+        let request_task = self.runtime.spawn(async move {
+            let started = Instant::now();
+            let mut builder = client.request(request.method, request.url);
+            for (name, value) in request.headers {
+                builder = builder.header(name, value);
+            }
+            if let Some(body) = request.body {
+                builder = builder.body(body);
+            }
+            let result = async {
+                let response = builder
+                    .send()
+                    .await
+                    .map_err(|error| error.without_url().to_string())?;
+                let status = response.status();
+                let header_pairs: Vec<(String, String)> = response
+                    .headers()
+                    .iter()
+                    .filter(|(name, _)| !matches!(name.as_str(), "set-cookie" | "authorization" | "cookie"))
+                    .map(|(name, value)| {
+                        (
+                            name.to_string(),
+                            value.to_str().unwrap_or("<non-text value>").to_string(),
+                        )
+                    })
+                    .collect();
+                let headers = header_pairs
+                    .iter()
+                    .map(|(name, value)| format!("{name}: {value}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let (body_bytes, truncated) = read_bounded_response(response, TRY_IT_RESPONSE_LIMIT).await?;
+                let duration = started.elapsed().as_millis();
+                let body_size = body_bytes.len();
+                let raw_body = String::from_utf8_lossy(&body_bytes).into_owned();
+                let contract = if truncated {
+                    None
+                } else {
+                    Some(api::validate_response_against_operation(
+                        &op_for_contract,
+                        &schemas_for_contract,
+                        &status.as_u16().to_string(),
+                        &header_pairs,
+                        &raw_body,
+                    ))
+                };
+                let mut body = raw_body;
+                if truncated {
+                    body.push_str("\n… response truncated at 1 MiB …");
+                }
+                let body = serde_json::from_str::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|json| serde_json::to_string_pretty(&json).ok())
+                    .unwrap_or(body);
+                let body_size_summary = if truncated {
+                    format!("at least {body_size} bytes")
+                } else {
+                    format!("{body_size} bytes")
+                };
+                let display = format!(
+                    "HTTP {} {} · {} ms · {}\n{}\n\n{}",
+                    status.as_u16(),
+                    status.canonical_reason().unwrap_or("Response"),
+                    duration,
+                    body_size_summary,
+                    headers,
+                    body
+                );
+                Ok::<_, String>((display, status.as_u16().to_string(), contract))
+            }
+            .await;
+            let _ = sender.send(result);
+        });
+        self.request_tabs[tab_position].active_request = Some(request_task);
         if let Some(document_position) = self
             .documents
             .iter()
@@ -750,36 +1037,348 @@ impl Workspace {
             document.expanded_operations.insert(operation_index);
             document.try_it_open = false;
         }
-        self.selected_content_type = content_type.clone();
-        self.auth_mode = auth_mode.clone();
-        let (credential_placeholder, name_placeholder) =
-            auth_field_placeholders(&auth_mode);
-        self.bearer_input.update(cx, |state, cx| {
-            state.set_value(bearer_value.clone(), window, cx);
-            state.set_placeholder(credential_placeholder, window, cx);
-        });
-        self.auth_name_input.update(cx, |state, cx| {
-            state.set_value(auth_name.clone(), window, cx);
-            state.set_placeholder(name_placeholder, window, cx);
-        });
-        self.server_input.update(cx, |state, cx| {
-            state.set_value(server_override.clone(), window, cx);
-        });
-        self.parameter_input.update(cx, |state, cx| {
-            state.set_value(parameter_values.clone(), window, cx);
-        });
-        let body_language = if content_type.contains("yaml") {
-            "yaml"
-        } else {
-            "json"
+        let workspace = cx.entity();
+        cx.spawn(async move |_, cx| {
+            if let Ok(result) = receiver.await {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    let Some(tab) = workspace
+                        .request_tabs
+                        .iter_mut()
+                        .find(|tab| tab.id == tab_id && tab.request_generation == generation)
+                    else {
+                        return;
+                    };
+                    tab.active_request = None;
+                    match result {
+                        Ok((display, status, contract)) => {
+                            tab.request_result = display;
+                            tab.contract_report = contract;
+                            workspace.status = ui_text_with(
+                                &workspace.settings.ui_language,
+                                "Request completed with HTTP {status}",
+                                &[("{status}", &status)],
+                            );
+                            let timestamp = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs();
+                            workspace.request_history.insert(
+                                0,
+                                RequestHistoryEntry {
+                                    method,
+                                    url: request_url,
+                                    status,
+                                    timestamp,
+                                    operation_path,
+                                    server_url: safe_server_url,
+                                    content_type: history_content_type,
+                                    query_params: safe_query,
+                                    headers: safe_headers,
+                                    body_preview: safe_body_preview,
+                                },
+                            );
+                            workspace.request_history.truncate(100);
+                            save_request_history(&workspace.request_history);
+                        }
+                        Err(error) => {
+                            tab.request_result = ui_text_with(
+                                &workspace.settings.ui_language,
+                                "Request failed: {error}",
+                                &[("{error}", &error)],
+                            );
+                            tab.contract_report = None;
+                            workspace.status =
+                                ui_text(&workspace.settings.ui_language, "Request failed");
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn cancel_request_tab(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+            && let Some(task) = tab.active_request.take()
+        {
+            task.abort();
+            tab.request_generation += 1;
+            tab.request_result = "Request canceled".to_string();
+            tab.contract_report = None;
+            self.status = "Request canceled".to_string();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn fetch_oauth2_token(
+        &mut self,
+        tab_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let env_vars = self.active_env_variables();
+        let Some((token_url_raw, client_id, client_secret, scope)) = self
+            .request_tabs
+            .iter_mut()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| {
+                let token_url = api::substitute_env_vars(
+                    tab.oauth_token_url_input.read(cx).value().trim(),
+                    &env_vars,
+                );
+                let client_id = api::substitute_env_vars(
+                    tab.oauth_client_id_input.read(cx).value().trim(),
+                    &env_vars,
+                );
+                let client_secret = api::substitute_env_vars(
+                    &tab.oauth_client_secret_input.read(cx).value(),
+                    &env_vars,
+                );
+                let scope = api::substitute_env_vars(
+                    tab.oauth_scope_input.read(cx).value().trim(),
+                    &env_vars,
+                );
+                (token_url, client_id, client_secret, scope)
+            })
+        else {
+            return;
         };
-        self.body_input.update(cx, |state, cx| {
-            state.set_value(body.clone(), window, cx);
-            state.set_highlighter(body_language, cx);
+
+        let Ok(parsed_url) = url::Url::parse(&token_url_raw) else {
+            if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                tab.oauth_feedback = Some((true, "Enter a valid HTTP(S) token URL".to_string()));
+            }
+            cx.notify();
+            return;
+        };
+        if !matches!(parsed_url.scheme(), "http" | "https") {
+            if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                tab.oauth_feedback = Some((true, "Token URL must use http:// or https://".to_string()));
+            }
+            cx.notify();
+            return;
+        }
+        if client_id.is_empty() {
+            if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                tab.oauth_feedback = Some((true, "Client ID is required".to_string()));
+            }
+            cx.notify();
+            return;
+        }
+
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+            tab.oauth_fetching = true;
+            tab.oauth_feedback = None;
+        }
+        self.status = "Fetching OAuth2 access token…".to_string();
+        cx.notify();
+
+        let client = self.http_client_for_url(&parsed_url);
+        let form_body = {
+            let mut form_serializer = url::form_urlencoded::Serializer::new(String::new());
+            form_serializer.append_pair("grant_type", "client_credentials");
+            form_serializer.append_pair("client_id", &client_id);
+            if !client_secret.is_empty() {
+                form_serializer.append_pair("client_secret", &client_secret);
+            }
+            if !scope.is_empty() {
+                form_serializer.append_pair("scope", &scope);
+            }
+            form_serializer.finish()
+        };
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let result = async {
+                let resp = client
+                    .post(parsed_url)
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .header("accept", "application/json")
+                    .body(form_body)
+                    .send()
+                    .await
+                    .map_err(|e| e.without_url().to_string())?;
+                let status = resp.status();
+                let (bytes, _) = read_bounded_response(resp, 256 * 1024).await?;
+                let json: serde_json::Value = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("Token endpoint did not return JSON (HTTP {}): {e}", status.as_u16()))?;
+                if !status.is_success() {
+                    let err_msg = json
+                        .get("error_description")
+                        .or_else(|| json.get("error"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("Token request rejected");
+                    return Err(format!("HTTP {}: {err_msg}", status.as_u16()));
+                }
+                let access_token = json
+                    .get("access_token")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| "Response JSON did not contain `access_token`".to_string())?
+                    .to_string();
+                let expires = json.get("expires_in").and_then(serde_json::Value::as_u64);
+                Ok::<_, String>((access_token, expires))
+            }
+            .await;
+            let _ = sender.send(result);
         });
-        self.pending_extra_query = extra_query;
-        self.pending_extra_headers = extra_headers;
-        self.send_try_it(cx);
+
+        let workspace = cx.entity();
+        cx.spawn_in(window, async move |_, cx| {
+            if let Ok(result) = receiver.await {
+                let _ = workspace.update_in(cx, |workspace, window, cx| {
+                    match result {
+                        Ok((token, expires)) => {
+                            let (bearer_input, auth_name_input) = {
+                                let Some(tab) = workspace
+                                    .request_tabs
+                                    .iter_mut()
+                                    .find(|tab| tab.id == tab_id)
+                                else {
+                                    return;
+                                };
+                                tab.oauth_fetching = false;
+                                tab.auth_mode = "bearer".to_string();
+                                tab.oauth_feedback = Some((
+                                    false,
+                                    match expires {
+                                        Some(secs) => format!("Access token applied (expires in {secs}s)"),
+                                        None => "Access token applied to Bearer auth".to_string(),
+                                    },
+                                ));
+                                (tab.bearer_input.clone(), tab.auth_name_input.clone())
+                            };
+                            let (cred_ph, name_ph) = auth_field_placeholders("bearer");
+                            bearer_input.update(cx, |state, cx| {
+                                state.set_value(token, window, cx);
+                                state.set_placeholder(cred_ph, window, cx);
+                            });
+                            auth_name_input.update(cx, |state, cx| {
+                                state.set_placeholder(name_ph, window, cx);
+                            });
+                            workspace.status = "OAuth2 access token fetched and applied".to_string();
+                        }
+                        Err(error) => {
+                            if let Some(tab) = workspace
+                                .request_tabs
+                                .iter_mut()
+                                .find(|tab| tab.id == tab_id)
+                            {
+                                tab.oauth_fetching = false;
+                                tab.oauth_feedback = Some((true, error));
+                            }
+                            workspace.status = "OAuth2 token request failed".to_string();
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn replay_history_entry(
+        &mut self,
+        entry: &RequestHistoryEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self.active().and_then(|document| {
+            document
+                .operations
+                .iter()
+                .position(|operation| {
+                    operation.method == entry.method && operation.path == entry.operation_path
+                })
+                .map(|index| (document.id, index))
+        });
+        let Some((document_id, index)) = found else {
+            self.status = ui_text(
+                &self.settings.ui_language,
+                "The saved operation is no longer in this document",
+            );
+            cx.notify();
+            return;
+        };
+        self.preview_section = PreviewSection::Endpoints;
+        self.open_request_tab(document_id, index, window, cx);
+        let Some(tab_id) = self.active_request_tab else {
+            return;
+        };
+        if !entry.server_url.is_empty() && !entry.server_url.contains("<invalid URL>") {
+            if let Some(input) = self
+                .request_tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .map(|tab| tab.server_input.clone())
+            {
+                let url_val = entry.server_url.clone();
+                input.update(cx, |state, cx| state.set_value(url_val, window, cx));
+            }
+        }
+        if !entry.content_type.is_empty() {
+            self.set_request_tab_content_type(tab_id, &entry.content_type, window, cx);
+        }
+        if !entry.body_preview.is_empty()
+            && let Some(body_input) = self
+                .request_tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .map(|tab| tab.body_input.clone())
+        {
+            let body_val = entry.body_preview.clone();
+            body_input.update(cx, |state, cx| state.set_value(body_val, window, cx));
+        }
+        for (q_name, q_val) in &entry.query_params {
+            let name_input = cx.new(|cx| InputState::new(window, cx).default_value(q_name.clone()));
+            let value_input = cx.new(|cx| InputState::new(window, cx).default_value(q_val.clone()));
+            if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                let already = tab.params.iter().any(|row| {
+                    row.custom
+                        && row
+                            .name_input
+                            .as_ref()
+                            .is_some_and(|i| i.read(cx).value().trim() == q_name)
+                });
+                if !already {
+                    observe_request_input(&name_input, cx, &mut tab._subscriptions);
+                    observe_request_input(&value_input, cx, &mut tab._subscriptions);
+                    tab.params.push(RequestParamRow {
+                        location: "query".to_string(),
+                        name: String::new(),
+                        name_input: Some(name_input),
+                        value_input,
+                        enabled: true,
+                        custom: true,
+                    });
+                }
+            }
+        }
+        for (h_name, h_val) in &entry.headers {
+            let name_input = cx.new(|cx| InputState::new(window, cx).default_value(h_name.clone()));
+            let value_input = cx.new(|cx| InputState::new(window, cx).default_value(h_val.clone()));
+            if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                let already = tab
+                    .headers
+                    .iter()
+                    .any(|row| row.name_input.read(cx).value().trim().eq_ignore_ascii_case(h_name));
+                if !already {
+                    observe_request_input(&name_input, cx, &mut tab._subscriptions);
+                    observe_request_input(&value_input, cx, &mut tab._subscriptions);
+                    tab.headers.push(RequestHeaderRow {
+                        name_input,
+                        value_input,
+                        enabled: true,
+                    });
+                }
+            }
+        }
+        self.status = format!(
+            "Restored {} {} · review inputs before sending",
+            entry.method, entry.url
+        );
+        cx.notify();
     }
 
     pub(super) fn select_request_content_type(
@@ -842,230 +1441,6 @@ impl Workspace {
         });
     }
 
-    pub(super) fn send_try_it(&mut self, cx: &mut Context<Self>) {
-        self.request_validation_message.clear();
-        let extra_query = std::mem::take(&mut self.pending_extra_query);
-        let extra_headers = std::mem::take(&mut self.pending_extra_headers);
-        let Some(document) = self.active() else {
-            return;
-        };
-        let Some(operation) = document.operations.get(document.selected_operation).cloned() else {
-            self.status = ui_text(
-                &self.settings.ui_language,
-                "Select a valid OpenAPI operation first",
-            );
-            cx.notify();
-            return;
-        };
-        let document_id = document.id;
-        let operation_index = document.selected_operation;
-        let document_server = document
-            .api_info
-            .as_ref()
-            .and_then(|info| info.servers.first())
-            .cloned();
-        self.request_result.clear();
-        self.response_body_expanded = false;
-        self.request_result_document = None;
-        self.request_result_operation = None;
-        let configured_server = self.server_input.read(cx).value().trim().to_string();
-        let server = if configured_server.is_empty() {
-            operation
-                .servers
-                .first()
-                .cloned()
-                .or_else(|| document_server.clone())
-                .unwrap_or_default()
-        } else {
-            configured_server
-        };
-        let parameter_values = self.parameter_input.read(cx).value().to_string();
-        let body = self.body_input.read(cx).value().to_string();
-        let content_type = selected_request_content_type(&operation, &self.selected_content_type);
-        let auth_value = self.bearer_input.read(cx).value().to_string();
-        let auth_name = self.auth_name_input.read(cx).value().to_string();
-        let auth = match self.auth_mode.as_str() {
-            "none" | "" => AuthInput::None,
-            "bearer" => AuthInput::Bearer(&auth_value),
-            "basic" => AuthInput::Basic(&auth_value),
-            location @ ("header" | "query" | "cookie") => AuthInput::ApiKey {
-                location,
-                name: &auth_name,
-                value: &auth_value,
-            },
-            _ => {
-                self.request_validation_message = ui_text(
-                    &self.settings.ui_language,
-                    "Choose none, bearer, basic, header, query, or cookie authentication.",
-                );
-                self.status = ui_text(
-                    &self.settings.ui_language,
-                    "Check the authentication fields",
-                );
-                cx.notify();
-                return;
-            }
-        };
-        let request = match api::build_request_with_extras(
-            &operation,
-            &server,
-            &parameter_values,
-            &body,
-            &content_type,
-            auth,
-            &extra_query,
-            &extra_headers,
-        ) {
-            Ok(request) => request,
-            Err(error) => {
-                self.request_validation_message = error.clone();
-                self.status = ui_text(
-                    &self.settings.ui_language,
-                    "Check the highlighted request fields",
-                );
-                cx.notify();
-                return;
-            }
-        };
-        self.request_snippet = api::request_snippets(&request)
-            .into_iter()
-            .map(|(language, snippet)| format!("{language}\n{snippet}"))
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let operation_path = operation.path.clone();
-        self.request_result =
-            ui_text(&self.settings.ui_language, "Waiting for server response…");
-        self.request_result_document = Some(document_id);
-        self.request_result_operation = Some(operation_index);
-        self.status = ui_text_with(
-            &self.settings.ui_language,
-            "Sending {method} {url}…",
-            &[("{method}", &request.method.to_string()), ("{url}", &request.safe_url)],
-        );
-        self.request_generation += 1;
-        let generation = self.request_generation;
-        if let Some(task) = self.active_request.take() {
-            task.abort();
-        }
-        let request_url = request.safe_url.clone();
-        let method = request.method.to_string();
-        let client = self.http_client.clone();
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        let request_task = self.runtime.spawn(async move {
-            let started = Instant::now();
-            let mut builder = client.request(request.method, request.url);
-            for (name, value) in request.headers {
-                builder = builder.header(name, value);
-            }
-            if let Some(body) = request.body {
-                builder = builder.body(body);
-            }
-            let result = async {
-                let response = builder
-                    .send()
-                    .await
-                    .map_err(|error| error.without_url().to_string())?;
-                let status = response.status();
-                let headers = response
-                    .headers()
-                    .iter()
-                    .filter(|(name, _)| !matches!(name.as_str(), "set-cookie" | "authorization" | "cookie"))
-                    .map(|(name, value)| {
-                        format!(
-                            "{}: {}",
-                            name,
-                            value.to_str().unwrap_or("<non-text value>")
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let (body, truncated) = read_bounded_response(response, TRY_IT_RESPONSE_LIMIT).await?;
-                let duration = started.elapsed().as_millis();
-                let body_size = body.len();
-                let mut body = String::from_utf8_lossy(&body).into_owned();
-                if truncated {
-                    body.push_str("\n… response truncated at 1 MiB …");
-                }
-                let body = serde_json::from_str::<serde_json::Value>(&body)
-                    .ok()
-                    .and_then(|json| serde_json::to_string_pretty(&json).ok())
-                    .unwrap_or(body);
-                let body_size_summary = if truncated {
-                    format!("at least {body_size} bytes")
-                } else {
-                    format!("{body_size} bytes")
-                };
-                let display = format!(
-                    "HTTP {} {} · {} ms · {}\n{}\n\n{}",
-                    status.as_u16(),
-                    status.canonical_reason().unwrap_or("Response"),
-                    duration,
-                    body_size_summary,
-                    headers,
-                    body
-                );
-                Ok::<_, String>((display, status.as_u16().to_string()))
-            }
-            .await;
-            let _ = sender.send(result);
-        });
-        self.active_request = Some(request_task);
-        self.active_request_document = Some(document_id);
-        self.active_request_operation = Some(operation_index);
-        let workspace = cx.entity();
-        cx.spawn(async move |_, cx| {
-            if let Ok(result) = receiver.await {
-                let _ = workspace.update(cx, |workspace, cx| {
-                    if workspace.request_generation != generation {
-                        return;
-                    }
-                    workspace.active_request = None;
-                    workspace.active_request_document = None;
-                    workspace.active_request_operation = None;
-                    match result {
-                        Ok((display, status)) => {
-                            workspace.request_result = display;
-                            workspace.status = ui_text_with(
-                                &workspace.settings.ui_language,
-                                "Request completed with HTTP {status}",
-                                &[("{status}", &status)],
-                            );
-                            let timestamp = SystemTime::now()
-                                .duration_since(UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_secs();
-                            workspace.request_history.insert(
-                                0,
-                                RequestHistoryEntry {
-                                    method,
-                                    url: request_url,
-                                    status,
-                                    timestamp,
-                                    operation_path,
-                                },
-                            );
-                            workspace.request_history.truncate(100);
-                            save_request_history(&workspace.request_history);
-                        }
-                        Err(error) => {
-                            workspace.request_result = ui_text_with(
-                                &workspace.settings.ui_language,
-                                "Request failed: {error}",
-                                &[("{error}", &error)],
-                            );
-                            workspace.status =
-                                ui_text(&workspace.settings.ui_language, "Request failed");
-                        }
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-        cx.notify();
-    }
-
-// ---- next extracted chunk ----
     pub(super) fn cancel_request(&mut self, cx: &mut Context<Self>) {
         if let Some(task) = self.active_request.take() {
             task.abort();

@@ -1243,7 +1243,23 @@ impl Workspace {
             "Maximum time to wait for an API response. Choose 1–300 seconds.",
             "http request timeout seconds network",
         );
-        let show_all_rows = !show_limit && !show_timeout;
+        let follow_redirects = self.settings.follow_redirects;
+        let allow_insecure_localhost_tls = self.settings.allow_insecure_localhost_tls;
+        let show_redirects = setting_matches(
+            search,
+            &ui_language,
+            "Follow HTTP redirects",
+            "Automatically follow 3xx redirect responses when sending API requests.",
+            "redirect http 301 302 follow",
+        );
+        let show_localhost_tls = setting_matches(
+            search,
+            &ui_language,
+            "Allow self-signed TLS on localhost",
+            "Skip TLS certificate verification only for https://localhost and 127.0.0.1.",
+            "tls ssl certificate self-signed localhost https insecure",
+        );
+        let show_all_rows = !show_limit && !show_timeout && !show_redirects && !show_localhost_tls;
 
         let mut card = panel_card(theme).w_full().gap_3().p_4().child(
             self.settings_card_header(
@@ -1338,6 +1354,44 @@ impl Workspace {
                     },
                     theme,
                 ),
+            ));
+        }
+
+        if show_redirects || show_all_rows {
+            let toggle_ws = workspace.clone();
+            card = card.child(settings_row(
+                theme,
+                ui_text(&ui_language, "Follow HTTP redirects"),
+                Some(ui_text(
+                    &ui_language,
+                    "Automatically follow 3xx redirect responses when sending API requests.",
+                )),
+                Switch::new("settings-follow-redirects")
+                    .checked(follow_redirects)
+                    .on_click(move |checked, _, cx| {
+                        let _ = toggle_ws.update(cx, |this, cx| {
+                            this.set_follow_redirects(*checked, cx);
+                        });
+                    }),
+            ));
+        }
+
+        if show_localhost_tls || show_all_rows {
+            let toggle_ws = workspace.clone();
+            card = card.child(settings_row(
+                theme,
+                ui_text(&ui_language, "Allow self-signed TLS on localhost"),
+                Some(ui_text(
+                    &ui_language,
+                    "Skip TLS certificate verification only for https://localhost and 127.0.0.1.",
+                )),
+                Switch::new("settings-insecure-localhost-tls")
+                    .checked(allow_insecure_localhost_tls)
+                    .on_click(move |checked, _, cx| {
+                        let _ = toggle_ws.update(cx, |this, cx| {
+                            this.set_allow_insecure_localhost_tls(*checked, cx);
+                        });
+                    }),
             ));
         }
 

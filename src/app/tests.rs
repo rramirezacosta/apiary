@@ -560,7 +560,10 @@ fn request_content_type_defaults_to_json_and_accepts_declared_types() {
         operation_id: String::new(),
         deprecated: false,
         secured: false,
+        is_webhook: false,
+        callbacks: Vec::new(),
         servers: Vec::new(),
+        server_infos: Vec::new(),
         parameters: Vec::new(),
         request_body: Some(serde_json::json!({
             "content": {
@@ -1225,6 +1228,7 @@ fn renders_workspace_snapshots_inner() {
                     status: "200".into(),
                     timestamp: 1_700_000_000,
                     operation_path: "/pets".into(),
+                    ..Default::default()
                 },
                 RequestHistoryEntry {
                     method: "POST".into(),
@@ -1232,6 +1236,7 @@ fn renders_workspace_snapshots_inner() {
                     status: "422".into(),
                     timestamp: 1_700_000_600,
                     operation_path: "/pets".into(),
+                    ..Default::default()
                 },
             ];
             workspace.preview_section = PreviewSection::History;
@@ -1541,6 +1546,66 @@ fn settings_normalize_indent_size_and_format_json_with_four_spaces() {
     let formatted =
         format_document_contents_with_indent(r#"{"openapi":"3.1.0"}"#, "json", 4).unwrap();
     assert!(formatted.contains("\n    \"openapi\": \"3.1.0\"\n"));
+
+    let yaml_four =
+        format_document_contents_with_indent("openapi: 3.1.0\ninfo:\n  title: Demo\n", "yaml", 4)
+            .unwrap();
+    assert!(yaml_four.contains("    title: Demo"));
+    assert!(crate::formats::has_yaml_comments("# header comment\nopenapi: 3.1.0\n"));
+    assert!(!crate::formats::has_yaml_comments("openapi: 3.1.0\n$ref: '#/components/schemas/Pet'\n"));
+}
+
+#[test]
+fn settings_normalize_environments_and_http_client_options() {
+    let mut settings = AppSettings::default();
+    assert!(settings.follow_redirects);
+    assert!(!settings.allow_insecure_localhost_tls);
+    settings.environments.clear();
+    settings.active_environment = "Missing".to_string();
+    let normalized = normalize_settings(settings);
+    assert!(!normalized.environments.is_empty());
+    assert_eq!(normalized.active_environment, normalized.environments[0].name);
+}
+
+#[test]
+fn multi_language_snippets_include_fetch_go_rust_and_redact_secrets() {
+    let doc = serde_json::json!({
+        "openapi": "3.1.0",
+        "info": {"title": "Demo", "version": "1.0.0"},
+        "servers": [{"url": "https://api.example.com"}],
+        "paths": {
+            "/items": {
+                "post": {
+                    "summary": "Create item",
+                    "responses": {"201": {"description": "Created"}}
+                }
+            }
+        }
+    });
+    let op = &crate::api::operations(&doc)[0];
+    let built = crate::api::build_request_with_extras(
+        op,
+        "https://api.example.com",
+        "{}",
+        r#"{"name":"widget"}"#,
+        "application/json",
+        crate::api::AuthInput::Bearer("top-secret-token"),
+        &[],
+        &[],
+    )
+    .unwrap();
+    let snippets = crate::api::request_snippets(&built);
+    let langs: Vec<&str> = snippets.iter().map(|(lang, _)| *lang).collect();
+    assert!(langs.contains(&"curl"));
+    assert!(langs.contains(&"Fetch (JS)"));
+    assert!(langs.contains(&"Python"));
+    assert!(langs.contains(&"Go"));
+    assert!(langs.contains(&"Rust"));
+    assert!(langs.contains(&"PowerShell"));
+    for (_, code) in &snippets {
+        assert!(!code.contains("top-secret-token"));
+        assert!(code.contains("<REDACTED>"));
+    }
 }
 
 #[test]

@@ -1,9 +1,53 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use reqwest::{Method, header::{HeaderName, HeaderValue}};
 use serde_json::Value;
 use url::Url;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerVariable {
+    pub name: String,
+    pub default: String,
+    pub enum_values: Vec<String>,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerInfo {
+    pub url: String,
+    pub description: String,
+    pub variables: Vec<ServerVariable>,
+}
+
+impl ServerInfo {
+    pub fn resolve(&self, overrides: &HashMap<String, String>) -> String {
+        let mut resolved = self.url.clone();
+        for var in &self.variables {
+            let value = overrides
+                .get(&var.name)
+                .filter(|v| !v.is_empty())
+                .map(String::as_str)
+                .unwrap_or(var.default.as_str());
+            resolved = resolved.replace(&format!("{{{}}}", var.name), value);
+        }
+        resolved
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContractIssue {
+    pub path: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResponseContractReport {
+    pub matched_status: Option<String>,
+    pub matched_content_type: Option<String>,
+    pub issues: Vec<ContractIssue>,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct ApiInfo {
@@ -11,6 +55,7 @@ pub struct ApiInfo {
     pub version: String,
     pub description: String,
     pub servers: Vec<String>,
+    pub server_infos: Vec<ServerInfo>,
     pub tags: Vec<TagInfo>,
     pub schemas: Vec<(String, Value)>,
     pub security_schemes: Vec<SecurityScheme>,
@@ -78,7 +123,10 @@ pub struct Operation {
     pub operation_id: String,
     pub deprecated: bool,
     pub secured: bool,
+    pub is_webhook: bool,
+    pub callbacks: Vec<String>,
     pub servers: Vec<String>,
+    pub server_infos: Vec<ServerInfo>,
     pub parameters: Vec<Parameter>,
     pub request_body: Option<Value>,
     pub responses: Vec<Response>,
@@ -109,6 +157,10 @@ pub enum AuthInput<'a> {
 }
 
 pub fn api_info(document: &Value) -> ApiInfo {
+    api_info_with_base(document, None)
+}
+
+pub fn api_info_with_base(document: &Value, base_path: Option<&Path>) -> ApiInfo {
     let info = document.get("info").unwrap_or(&Value::Null);
     let schemas = document
         .pointer("/components/schemas")
@@ -116,7 +168,16 @@ pub fn api_info(document: &Value) -> ApiInfo {
         .map(|schemas| {
             schemas
                 .iter()
-                .map(|(name, schema)| (name.clone(), schema.clone()))
+                .map(|(name, schema)| {
+                    let resolved = resolve_reference_with_base(
+                        document,
+                        schema,
+                        base_path,
+                        &mut HashSet::new(),
+                    )
+                    .unwrap_or_else(|| schema.clone());
+                    (name.clone(), resolved)
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -180,11 +241,13 @@ pub fn api_info(document: &Value) -> ApiInfo {
                 .collect()
         })
         .unwrap_or_default();
+    let server_infos = parse_server_infos(document.get("servers"));
     ApiInfo {
         title: string_value(info.get("title"), "Untitled API"),
         version: string_value(info.get("version"), ""),
         description: string_value(info.get("description"), ""),
         servers: server_urls(document.get("servers")),
+        server_infos,
         tags,
         schemas,
         security_schemes,
@@ -217,15 +280,27 @@ fn external_docs_url(container: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-fn resolve_local_reference(document: &Value, value: &Value, visited: &mut HashSet<String>) -> Option<Value> {
+fn resolve_reference_with_base(
+    document: &Value,
+    value: &Value,
+    base_path: Option<&Path>,
+    visited: &mut HashSet<String>,
+) -> Option<Value> {
     let Some(reference) = value.get("$ref").and_then(Value::as_str) else {
         return Some(value.clone());
     };
-    if !reference.starts_with('#') || !visited.insert(reference.to_string()) {
+    if !visited.insert(reference.to_string()) {
         return None;
     }
-    let target = document.pointer(&reference[1..])?;
-    let mut resolved = resolve_local_reference(document, target, visited)?;
+    let mut resolved = if let Some(pointer) = reference.strip_prefix('#') {
+        let target = document.pointer(pointer)?;
+        resolve_reference_with_base(document, target, base_path, visited)?
+    } else if let Some(base) = base_path {
+        crate::spec::resolve_external_file_ref(reference, base)?
+    } else {
+        visited.remove(reference);
+        return None;
+    };
     visited.remove(reference);
     if let (Some(resolved), Some(siblings)) = (resolved.as_object_mut(), value.as_object()) {
         for (key, value) in siblings {
@@ -237,147 +312,206 @@ fn resolve_local_reference(document: &Value, value: &Value, visited: &mut HashSe
     Some(resolved)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn operations(document: &Value) -> Vec<Operation> {
-    let Some(paths) = document.get("paths").and_then(Value::as_object) else {
-        return Vec::new();
-    };
+    operations_with_base(document, None)
+}
+
+pub fn operations_with_base(document: &Value, base_path: Option<&Path>) -> Vec<Operation> {
     let global_servers = server_urls(document.get("servers"));
+    let global_server_infos = parse_server_infos(document.get("servers"));
     let global_security = document.get("security").and_then(Value::as_array);
     let mut operations = Vec::new();
-    for (path, path_item) in paths {
-        let Some(path_item) = resolve_local_reference(document, path_item, &mut HashSet::new())
-        else {
+    for (section, is_webhook) in [("paths", false), ("webhooks", true)] {
+        let Some(entries) = document.get(section).and_then(Value::as_object) else {
             continue;
         };
-        let Some(path_item) = path_item.as_object() else {
-            continue;
-        };
-        let common_parameters = path_item
-            .get("parameters")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        for method in ["get", "put", "post", "delete", "options", "head", "patch", "trace"] {
-            let Some(details) = path_item.get(method) else {
+        for (path, path_item) in entries {
+            let Some(path_item) = resolve_reference_with_base(
+                document,
+                path_item,
+                base_path,
+                &mut HashSet::new(),
+            ) else {
                 continue;
             };
-            if !details.is_object() {
+            let Some(path_item) = path_item.as_object() else {
                 continue;
-            }
-            let mut parameter_map = BTreeMap::new();
-            for parameter in common_parameters
-                .iter()
-                .chain(details.get("parameters").and_then(Value::as_array).into_iter().flatten())
-            {
-                let Some(parameter) = resolve_local_reference(document, parameter, &mut HashSet::new())
-                else {
+            };
+            let common_parameters = path_item
+                .get("parameters")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for method in ["get", "put", "post", "delete", "options", "head", "patch", "trace"] {
+                let Some(details) = path_item.get(method) else {
                     continue;
                 };
-                if let (Some(name), Some(location)) = (
-                    parameter.get("name").and_then(Value::as_str),
-                    parameter.get("in").and_then(Value::as_str),
-                ) {
-                    let style = parameter
-                        .get("style")
-                        .and_then(Value::as_str)
-                        .unwrap_or(if matches!(location, "query" | "cookie") { "form" } else { "simple" })
-                        .to_string();
-                    let explode = parameter
-                        .get("explode")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(style == "form");
-                    parameter_map.insert(
-                        (location.to_string(), name.to_string()),
-                        Parameter {
-                            name: name.to_string(),
-                            location: location.to_string(),
-                            required: parameter.get("required").and_then(Value::as_bool).unwrap_or(false),
-                            style,
-                            explode,
-                            schema: parameter.get("schema").cloned().unwrap_or(Value::Null),
-                            description: string_value(parameter.get("description"), ""),
-                            example: parameter
-                                .get("example")
-                                .or_else(|| parameter.pointer("/schema/example"))
-                                .cloned(),
-                        },
-                    );
+                if !details.is_object() {
+                    continue;
                 }
-            }
-            let servers = details
-                .get("servers")
-                .map(|servers| server_urls(Some(servers)))
-                .filter(|servers| !servers.is_empty())
-                .unwrap_or_else(|| global_servers.clone());
-            let tag = details
-                .get("tags")
-                .and_then(Value::as_array)
-                .and_then(|tags| tags.first())
-                .and_then(Value::as_str)
-                .unwrap_or("default")
-                .to_string();
-            let responses = details
-                .get("responses")
-                .and_then(Value::as_object)
-                .map(|responses| {
-                    responses
-                        .iter()
-                        .filter_map(|(status, response)| {
-                            let response = resolve_local_reference(document, response, &mut HashSet::new())?;
-                            let headers = response
-                                .get("headers")
-                                .and_then(Value::as_object)
-                                .map(|headers| {
-                                    headers
-                                        .iter()
-                                        .map(|(name, header)| {
-                                            (name.clone(), string_value(header.get("description"), ""))
-                                        })
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            let content = response
-                                .get("content")
-                                .and_then(Value::as_object)
-                                .map(|content| {
-                                    content
-                                        .iter()
-                                        .map(|(media_type, media)| (media_type.clone(), media.clone()))
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            Some(Response {
-                                status: status.clone(),
-                                description: string_value(response.get("description"), ""),
-                                headers,
-                                content,
+                let mut parameter_map = BTreeMap::new();
+                for parameter in common_parameters.iter().chain(
+                    details
+                        .get("parameters")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                ) {
+                    let Some(parameter) = resolve_reference_with_base(
+                        document,
+                        parameter,
+                        base_path,
+                        &mut HashSet::new(),
+                    ) else {
+                        continue;
+                    };
+                    if let (Some(name), Some(location)) = (
+                        parameter.get("name").and_then(Value::as_str),
+                        parameter.get("in").and_then(Value::as_str),
+                    ) {
+                        let style = parameter
+                            .get("style")
+                            .and_then(Value::as_str)
+                            .unwrap_or(if matches!(location, "query" | "cookie") {
+                                "form"
+                            } else {
+                                "simple"
                             })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let secured = details
-                .get("security")
-                .and_then(Value::as_array)
-                .map(|security| !security.is_empty())
-                .unwrap_or_else(|| global_security.is_some_and(|security| !security.is_empty()));
-            operations.push(Operation {
-                method: method.to_uppercase(),
-                path: path.clone(),
-                tag,
-                summary: string_value(details.get("summary"), ""),
-                description: string_value(details.get("description"), ""),
-                operation_id: string_value(details.get("operationId"), ""),
-                deprecated: details.get("deprecated").and_then(Value::as_bool).unwrap_or(false),
-                secured,
-                servers,
-                parameters: parameter_map.into_values().collect(),
-                request_body: details
-                    .get("requestBody")
-                    .and_then(|body| resolve_local_reference(document, body, &mut HashSet::new())),
-                responses,
-                external_docs: external_docs_url(details),
-            });
+                            .to_string();
+                        let explode = parameter
+                            .get("explode")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(style == "form");
+                        parameter_map.insert(
+                            (location.to_string(), name.to_string()),
+                            Parameter {
+                                name: name.to_string(),
+                                location: location.to_string(),
+                                required: parameter
+                                    .get("required")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false),
+                                style,
+                                explode,
+                                schema: parameter.get("schema").cloned().unwrap_or(Value::Null),
+                                description: string_value(parameter.get("description"), ""),
+                                example: parameter
+                                    .get("example")
+                                    .or_else(|| parameter.pointer("/schema/example"))
+                                    .cloned(),
+                            },
+                        );
+                    }
+                }
+                let servers = details
+                    .get("servers")
+                    .map(|servers| server_urls(Some(servers)))
+                    .filter(|servers| !servers.is_empty())
+                    .unwrap_or_else(|| global_servers.clone());
+                let server_infos = details
+                    .get("servers")
+                    .map(|servers| parse_server_infos(Some(servers)))
+                    .filter(|servers| !servers.is_empty())
+                    .unwrap_or_else(|| global_server_infos.clone());
+                let tag = details
+                    .get("tags")
+                    .and_then(Value::as_array)
+                    .and_then(|tags| tags.first())
+                    .and_then(Value::as_str)
+                    .unwrap_or(if is_webhook { "Webhooks" } else { "default" })
+                    .to_string();
+                let callbacks = details
+                    .get("callbacks")
+                    .and_then(Value::as_object)
+                    .map(|cbs| cbs.keys().cloned().collect())
+                    .unwrap_or_default();
+                let responses = details
+                    .get("responses")
+                    .and_then(Value::as_object)
+                    .map(|responses| {
+                        responses
+                            .iter()
+                            .filter_map(|(status, response)| {
+                                let response = resolve_reference_with_base(
+                                    document,
+                                    response,
+                                    base_path,
+                                    &mut HashSet::new(),
+                                )?;
+                                let headers = response
+                                    .get("headers")
+                                    .and_then(Value::as_object)
+                                    .map(|headers| {
+                                        headers
+                                            .iter()
+                                            .map(|(name, header)| {
+                                                (
+                                                    name.clone(),
+                                                    string_value(header.get("description"), ""),
+                                                )
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                let content = response
+                                    .get("content")
+                                    .and_then(Value::as_object)
+                                    .map(|content| {
+                                        content
+                                            .iter()
+                                            .map(|(media_type, media)| {
+                                                (media_type.clone(), media.clone())
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                Some(Response {
+                                    status: status.clone(),
+                                    description: string_value(response.get("description"), ""),
+                                    headers,
+                                    content,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let secured = details
+                    .get("security")
+                    .and_then(Value::as_array)
+                    .map(|security| !security.is_empty())
+                    .unwrap_or_else(|| {
+                        global_security.is_some_and(|security| !security.is_empty())
+                    });
+                operations.push(Operation {
+                    method: method.to_uppercase(),
+                    path: path.clone(),
+                    tag,
+                    summary: string_value(details.get("summary"), ""),
+                    description: string_value(details.get("description"), ""),
+                    operation_id: string_value(details.get("operationId"), ""),
+                    deprecated: details
+                        .get("deprecated")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    secured,
+                    is_webhook,
+                    callbacks,
+                    servers,
+                    server_infos,
+                    parameters: parameter_map.into_values().collect(),
+                    request_body: details.get("requestBody").and_then(|body| {
+                        resolve_reference_with_base(
+                            document,
+                            body,
+                            base_path,
+                            &mut HashSet::new(),
+                        )
+                    }),
+                    responses,
+                    external_docs: external_docs_url(details),
+                });
+            }
         }
     }
     operations
@@ -640,11 +774,569 @@ pub fn request_snippets(request: &BuiltRequest) -> Vec<(&'static str, String)> {
     if let Some(body) = safe_body.as_deref() {
         powershell.push_str(&format!(" -Body {}", powershell_quote(body)));
     }
+    let fetch = build_fetch_snippet(request.method.as_str(), &url, &headers, safe_body.as_deref());
+    let go = build_go_snippet(request.method.as_str(), &url, &headers, safe_body.as_deref());
+    let rust = build_rust_snippet(request.method.as_str(), &url, &headers, safe_body.as_deref());
     vec![
         ("curl", curl_snippet(request)),
-        ("PowerShell", powershell),
+        ("Fetch (JS)", fetch),
         ("Python", python),
+        ("Go", go),
+        ("Rust", rust),
+        ("PowerShell", powershell),
     ]
+}
+
+fn build_fetch_snippet(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> String {
+    let mut lines = vec![format!(
+        "const response = await fetch({}, {{",
+        serde_json::to_string(url).unwrap_or_default()
+    )];
+    lines.push(format!(
+        "  method: {},",
+        serde_json::to_string(method).unwrap_or_default()
+    ));
+    if !headers.is_empty() {
+        lines.push("  headers: {".to_string());
+        for (name, value) in headers {
+            lines.push(format!(
+                "    {}: {},",
+                serde_json::to_string(name).unwrap_or_default(),
+                serde_json::to_string(value).unwrap_or_default()
+            ));
+        }
+        lines.push("  },".to_string());
+    }
+    if let Some(body) = body {
+        lines.push(format!(
+            "  body: {},",
+            serde_json::to_string(body).unwrap_or_default()
+        ));
+    }
+    lines.push("});".to_string());
+    lines.push("console.log(response.status, await response.text());".to_string());
+    lines.join("\n")
+}
+
+fn build_go_snippet(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> String {
+    let mut out = String::new();
+    let body_expr = if let Some(body) = body {
+        format!(
+            "strings.NewReader({})",
+            serde_json::to_string(body).unwrap_or_default()
+        )
+    } else {
+        "nil".to_string()
+    };
+    out.push_str(&format!(
+        "req, err := http.NewRequest({}, {}, {body_expr})\nif err != nil {{ panic(err) }}\n",
+        serde_json::to_string(method).unwrap_or_default(),
+        serde_json::to_string(url).unwrap_or_default()
+    ));
+    for (name, value) in headers {
+        out.push_str(&format!(
+            "req.Header.Set({}, {})\n",
+            serde_json::to_string(name).unwrap_or_default(),
+            serde_json::to_string(value).unwrap_or_default()
+        ));
+    }
+    out.push_str("resp, err := http.DefaultClient.Do(req)\nif err != nil { panic(err) }\ndefer resp.Body.Close()");
+    out
+}
+
+fn build_rust_snippet(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> String {
+    let mut lines = vec![format!(
+        "let response = reqwest::Client::new()\n    .request(reqwest::Method::from_bytes(b{}).unwrap(), {})",
+        serde_json::to_string(method).unwrap_or_default(),
+        serde_json::to_string(url).unwrap_or_default()
+    )];
+    for (name, value) in headers {
+        lines.push(format!(
+            "    .header({}, {})",
+            serde_json::to_string(name).unwrap_or_default(),
+            serde_json::to_string(value).unwrap_or_default()
+        ));
+    }
+    if let Some(body) = body {
+        lines.push(format!(
+            "    .body({})",
+            serde_json::to_string(body).unwrap_or_default()
+        ));
+    }
+    lines.push("    .send()\n    .await?;".to_string());
+    lines.join("\n")
+}
+
+/// Replace `{{var}}` placeholders using the supplied environment variables.
+pub fn substitute_env_vars(input: &str, variables: &[(String, String)]) -> String {
+    if variables.is_empty() || !input.contains("{{") {
+        return input.to_string();
+    }
+    let mut output = input.to_string();
+    for (key, value) in variables {
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let token = format!("{{{{{key}}}}}");
+        if output.contains(&token) {
+            output = output.replace(&token, value);
+        }
+    }
+    output
+}
+
+/// Validate an actual HTTP response against an OpenAPI operation's documented
+/// status codes, content types, and response JSON schema.
+pub fn validate_response_against_operation(
+    operation: &Operation,
+    schemas: &[(String, Value)],
+    status_code: &str,
+    response_headers: &[(String, String)],
+    response_body: &str,
+) -> ResponseContractReport {
+    let mut report = ResponseContractReport::default();
+    if operation.responses.is_empty() {
+        return report;
+    }
+
+    let wildcard_class = status_code
+        .chars()
+        .next()
+        .map(|digit| format!("{digit}XX"));
+
+    let matched = operation
+        .responses
+        .iter()
+        .find(|r| r.status == status_code)
+        .or_else(|| {
+            wildcard_class.as_deref().and_then(|class| {
+                operation
+                    .responses
+                    .iter()
+                    .find(|r| r.status.eq_ignore_ascii_case(class))
+            })
+        })
+        .or_else(|| {
+            operation
+                .responses
+                .iter()
+                .find(|r| r.status.eq_ignore_ascii_case("default"))
+        });
+
+    let Some(spec_response) = matched else {
+        let documented = operation
+            .responses
+            .iter()
+            .map(|r| r.status.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        report.issues.push(ContractIssue {
+            path: "status".to_string(),
+            message: format!(
+                "Status {status_code} is not documented (expected one of: {documented})"
+            ),
+        });
+        return report;
+    };
+    report.matched_status = Some(spec_response.status.clone());
+
+    if spec_response.content.is_empty() {
+        return report;
+    }
+
+    let actual_ct = response_headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or(value)
+                .trim()
+                .to_ascii_lowercase()
+        });
+
+    let matched_media = actual_ct
+        .as_deref()
+        .and_then(|ct| {
+            spec_response
+                .content
+                .iter()
+                .find(|(media, _)| media_type_matches(media, ct))
+        })
+        .or_else(|| {
+            if actual_ct.is_none() {
+                spec_response.content.first()
+            } else {
+                None
+            }
+        });
+
+    let Some((media_name, media_obj)) = matched_media else {
+        let expected = spec_response
+            .content
+            .iter()
+            .map(|(m, _)| m.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        report.issues.push(ContractIssue {
+            path: "header.content-type".to_string(),
+            message: format!(
+                "Content-Type `{}` does not match documented media types ({expected})",
+                actual_ct.unwrap_or_else(|| "<missing>".to_string())
+            ),
+        });
+        return report;
+    };
+    report.matched_content_type = Some(media_name.clone());
+
+    let is_json_media = media_name.to_ascii_lowercase().contains("json")
+        || actual_ct
+            .as_deref()
+            .is_some_and(|ct| ct.contains("json"));
+    if is_json_media && let Some(schema) = media_obj.get("schema") {
+        let trimmed = response_body.trim();
+        if trimmed.is_empty() {
+            report.issues.push(ContractIssue {
+                path: "$".to_string(),
+                message: "Expected a JSON response body matching schema, but body was empty"
+                    .to_string(),
+            });
+        } else {
+            match serde_json::from_str::<Value>(trimmed) {
+                Ok(json_body) => {
+                    validate_value_against_schema(
+                        &json_body,
+                        schema,
+                        schemas,
+                        "$",
+                        &mut Vec::new(),
+                        &mut report.issues,
+                        0,
+                    );
+                }
+                Err(error) => {
+                    report.issues.push(ContractIssue {
+                        path: "$".to_string(),
+                        message: format!("Response body is not valid JSON: {error}"),
+                    });
+                }
+            }
+        }
+    }
+
+    report
+}
+
+fn media_type_matches(documented: &str, actual: &str) -> bool {
+    let doc = documented
+        .split(';')
+        .next()
+        .unwrap_or(documented)
+        .trim()
+        .to_ascii_lowercase();
+    if doc == "*/*" || doc == actual {
+        return true;
+    }
+    if let Some((doc_type, "*")) = doc.split_once('/')
+        && let Some((act_type, _)) = actual.split_once('/')
+    {
+        return doc_type == act_type;
+    }
+    false
+}
+
+fn validate_value_against_schema(
+    value: &Value,
+    schema: &Value,
+    schemas: &[(String, Value)],
+    path: &str,
+    visited_refs: &mut Vec<String>,
+    issues: &mut Vec<ContractIssue>,
+    depth: usize,
+) {
+    if depth >= 12 || issues.len() >= 50 {
+        return;
+    }
+    if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+        if let Some(target_name) = reference
+            .strip_prefix("#/components/schemas/")
+            .map(|name| name.replace("~1", "/").replace("~0", "~"))
+        {
+            if visited_refs.contains(&target_name) {
+                return;
+            }
+            if let Some((_, target_schema)) = schemas.iter().find(|(n, _)| n == &target_name) {
+                visited_refs.push(target_name);
+                validate_value_against_schema(
+                    value,
+                    target_schema,
+                    schemas,
+                    path,
+                    visited_refs,
+                    issues,
+                    depth + 1,
+                );
+                visited_refs.pop();
+            }
+        }
+        return;
+    }
+
+    if let Some(all_of) = schema.get("allOf").and_then(Value::as_array) {
+        for sub in all_of {
+            validate_value_against_schema(
+                value,
+                sub,
+                schemas,
+                path,
+                visited_refs,
+                issues,
+                depth + 1,
+            );
+        }
+    }
+    for comb in ["oneOf", "anyOf"] {
+        if let Some(branches) = schema.get(comb).and_then(Value::as_array)
+            && !branches.is_empty()
+        {
+            let mut matched_count = 0usize;
+            for branch in branches {
+                let mut probe = Vec::new();
+                validate_value_against_schema(
+                    value,
+                    branch,
+                    schemas,
+                    path,
+                    visited_refs,
+                    &mut probe,
+                    depth + 1,
+                );
+                if probe.is_empty() {
+                    matched_count += 1;
+                }
+            }
+            if comb == "anyOf" && matched_count == 0 {
+                issues.push(ContractIssue {
+                    path: path.to_string(),
+                    message: "Value did not match any `anyOf` schema branch".to_string(),
+                });
+            } else if comb == "oneOf" && matched_count != 1 {
+                issues.push(ContractIssue {
+                    path: path.to_string(),
+                    message: format!(
+                        "Value matched {matched_count} `oneOf` branches (expected exactly 1)"
+                    ),
+                });
+            }
+        }
+    }
+
+    let nullable = schema
+        .get("nullable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if value.is_null() && nullable {
+        return;
+    }
+
+    if let Some(expected_const) = schema.get("const")
+        && value != expected_const
+    {
+        issues.push(ContractIssue {
+            path: path.to_string(),
+            message: format!("Expected constant value {expected_const}, got {value}"),
+        });
+    }
+
+    if let Some(enum_vals) = schema.get("enum").and_then(Value::as_array)
+        && !enum_vals.iter().any(|allowed| allowed == value)
+    {
+        issues.push(ContractIssue {
+            path: path.to_string(),
+            message: format!("Value {value} is not in allowed enum {enum_vals:?}"),
+        });
+    }
+
+    if let Some(schema_type) = schema.get("type") {
+        let allowed_types: Vec<&str> = match schema_type {
+            Value::String(s) => vec![s.as_str()],
+            Value::Array(arr) => arr.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        if !allowed_types.is_empty() && !allowed_types.iter().any(|t| value_matches_type(value, t))
+        {
+            issues.push(ContractIssue {
+                path: path.to_string(),
+                message: format!(
+                    "Expected type `{}`, got `{}`",
+                    allowed_types.join(" | "),
+                    json_value_type_name(value)
+                ),
+            });
+            return;
+        }
+    }
+
+    match value {
+        Value::Object(obj) => {
+            if let Some(required) = schema.get("required").and_then(Value::as_array) {
+                for req in required.iter().filter_map(Value::as_str) {
+                    if !obj.contains_key(req) {
+                        issues.push(ContractIssue {
+                            path: format!("{path}.{req}"),
+                            message: format!("Missing required property `{req}`"),
+                        });
+                    }
+                }
+            }
+            let props = schema.get("properties").and_then(Value::as_object);
+            let additional = schema.get("additionalProperties");
+            for (key, prop_val) in obj {
+                let child_path = format!("{path}.{key}");
+                if let Some(prop_schema) = props.and_then(|p| p.get(key)) {
+                    validate_value_against_schema(
+                        prop_val,
+                        prop_schema,
+                        schemas,
+                        &child_path,
+                        visited_refs,
+                        issues,
+                        depth + 1,
+                    );
+                } else if let Some(add) = additional {
+                    if add.as_bool() == Some(false) {
+                        issues.push(ContractIssue {
+                            path: child_path,
+                            message: format!("Unexpected additional property `{key}`"),
+                        });
+                    } else if add.is_object() {
+                        validate_value_against_schema(
+                            prop_val,
+                            add,
+                            schemas,
+                            &child_path,
+                            visited_refs,
+                            issues,
+                            depth + 1,
+                        );
+                    }
+                }
+            }
+        }
+        Value::Array(items) => {
+            if let Some(min_items) = schema.get("minItems").and_then(Value::as_u64)
+                && (items.len() as u64) < min_items
+            {
+                issues.push(ContractIssue {
+                    path: path.to_string(),
+                    message: format!("Array has {} items (minItems: {min_items})", items.len()),
+                });
+            }
+            if let Some(max_items) = schema.get("maxItems").and_then(Value::as_u64)
+                && (items.len() as u64) > max_items
+            {
+                issues.push(ContractIssue {
+                    path: path.to_string(),
+                    message: format!("Array has {} items (maxItems: {max_items})", items.len()),
+                });
+            }
+            if let Some(item_schema) = schema.get("items") {
+                for (idx, item) in items.iter().take(25).enumerate() {
+                    validate_value_against_schema(
+                        item,
+                        item_schema,
+                        schemas,
+                        &format!("{path}[{idx}]"),
+                        visited_refs,
+                        issues,
+                        depth + 1,
+                    );
+                }
+            }
+        }
+        Value::String(s) => {
+            let char_len = s.chars().count() as u64;
+            if let Some(min_len) = schema.get("minLength").and_then(Value::as_u64)
+                && char_len < min_len
+            {
+                issues.push(ContractIssue {
+                    path: path.to_string(),
+                    message: format!("String length {char_len} is less than minLength {min_len}"),
+                });
+            }
+            if let Some(max_len) = schema.get("maxLength").and_then(Value::as_u64)
+                && char_len > max_len
+            {
+                issues.push(ContractIssue {
+                    path: path.to_string(),
+                    message: format!("String length {char_len} exceeds maxLength {max_len}"),
+                });
+            }
+        }
+        Value::Number(n) => {
+            if let Some(num) = n.as_f64() {
+                if let Some(min) = schema.get("minimum").and_then(Value::as_f64)
+                    && num < min
+                {
+                    issues.push(ContractIssue {
+                        path: path.to_string(),
+                        message: format!("Value {num} is less than minimum {min}"),
+                    });
+                }
+                if let Some(max) = schema.get("maximum").and_then(Value::as_f64)
+                    && num > max
+                {
+                    issues.push(ContractIssue {
+                        path: path.to_string(),
+                        message: format!("Value {num} exceeds maximum {max}"),
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn value_matches_type(value: &Value, expected: &str) -> bool {
+    match expected {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "null" => value.is_null(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "number" => value.is_number(),
+        _ => true,
+    }
+}
+
+fn json_value_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
 }
 
 pub fn redact_sensitive_url(url: &Url) -> String {
@@ -1036,22 +1728,50 @@ fn example_scalar_text(value: &Value) -> String {
         .unwrap_or_else(|| value.to_string())
 }
 
-fn server_urls(servers: Option<&Value>) -> Vec<String> {
+fn parse_server_infos(servers: Option<&Value>) -> Vec<ServerInfo> {
     servers
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|server| server.get("url").and_then(Value::as_str).map(|url| {
-            let mut url = url.to_string();
-            if let Some(variables) = server.get("variables").and_then(Value::as_object) {
-                for (name, variable) in variables {
-                    if let Some(value) = variable.get("default").and_then(Value::as_str) {
-                        url = url.replace(&format!("{{{name}}}"), value);
-                    }
-                }
-            }
-            url
-        }))
+        .filter_map(|server| {
+            let url = server.get("url").and_then(Value::as_str)?.to_string();
+            let description = string_value(server.get("description"), "");
+            let variables = server
+                .get("variables")
+                .and_then(Value::as_object)
+                .map(|vars| {
+                    vars.iter()
+                        .map(|(name, def)| ServerVariable {
+                            name: name.clone(),
+                            default: string_value(def.get("default"), ""),
+                            enum_values: def
+                                .get("enum")
+                                .and_then(Value::as_array)
+                                .map(|vals| {
+                                    vals.iter()
+                                        .filter_map(Value::as_str)
+                                        .map(str::to_string)
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                            description: string_value(def.get("description"), ""),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(ServerInfo {
+                url,
+                description,
+                variables,
+            })
+        })
+        .collect()
+}
+
+fn server_urls(servers: Option<&Value>) -> Vec<String> {
+    parse_server_infos(servers)
+        .into_iter()
+        .map(|info| info.resolve(&HashMap::new()))
         .collect()
 }
 
@@ -1776,5 +2496,119 @@ mod tests {
         );
         assert!(form_text.contains("name=doggie"));
         assert!(form_text.contains("status=available"));
+    }
+
+    #[test]
+    fn resolves_server_variables_env_vars_and_webhooks() {
+        use std::collections::HashMap;
+        use super::substitute_env_vars;
+        let doc = json!({
+            "openapi": "3.1.0",
+            "info": {"title": "Hooks API", "version": "1.0.0"},
+            "servers": [{
+                "url": "https://{env}.api.example.com/{version}",
+                "description": "Parameterized server",
+                "variables": {
+                    "env": {"default": "staging", "enum": ["staging", "prod"]},
+                    "version": {"default": "v1"}
+                }
+            }],
+            "webhooks": {
+                "orderCreated": {
+                    "post": {
+                        "summary": "Order created webhook",
+                        "callbacks": {"onAck": {}},
+                        "responses": {"200": {"description": "OK"}}
+                    }
+                }
+            }
+        });
+        let info = api_info(&doc);
+        assert_eq!(info.server_infos.len(), 1);
+        assert_eq!(info.server_infos[0].variables.len(), 2);
+        let mut overrides = HashMap::new();
+        overrides.insert("env".to_string(), "prod".to_string());
+        assert_eq!(
+            info.server_infos[0].resolve(&overrides),
+            "https://prod.api.example.com/v1"
+        );
+
+        let ops = operations(&doc);
+        assert_eq!(ops.len(), 1);
+        assert!(ops[0].is_webhook);
+        assert_eq!(ops[0].callbacks, vec!["onAck".to_string()]);
+
+        let substituted = substitute_env_vars(
+            "https://{{host}}/items?key={{api_key}}",
+            &[
+                ("host".to_string(), "example.test".to_string()),
+                ("api_key".to_string(), "123".to_string()),
+            ],
+        );
+        assert_eq!(substituted, "https://example.test/items?key=123");
+    }
+
+    #[test]
+    fn validates_response_contract_against_openapi_schema() {
+        use super::validate_response_against_operation;
+        let doc = json!({
+            "openapi": "3.1.0",
+            "info": {"title": "Pets", "version": "1.0.0"},
+            "paths": {
+                "/pets/{id}": {
+                    "get": {
+                        "summary": "Get pet",
+                        "responses": {
+                            "200": {
+                                "description": "OK",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {"$ref": "#/components/schemas/Pet"}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "components": {
+                "schemas": {
+                    "Pet": {
+                        "type": "object",
+                        "required": ["id", "name"],
+                        "properties": {
+                            "id": {"type": "integer"},
+                            "name": {"type": "string"}
+                        }
+                    }
+                }
+            }
+        });
+        let info = api_info(&doc);
+        let op = &operations(&doc)[0];
+        let headers = vec![("content-type".to_string(), "application/json; charset=utf-8".to_string())];
+
+        let ok = validate_response_against_operation(
+            op,
+            &info.schemas,
+            "200",
+            &headers,
+            r#"{"id": 1, "name": "Rex"}"#,
+        );
+        assert!(ok.issues.is_empty(), "{:?}", ok.issues);
+        assert_eq!(ok.matched_status.as_deref(), Some("200"));
+
+        let bad = validate_response_against_operation(
+            op,
+            &info.schemas,
+            "200",
+            &headers,
+            r#"{"id": "not-an-int"}"#,
+        );
+        assert!(bad.issues.iter().any(|i| i.path == "$.name"));
+        assert!(bad.issues.iter().any(|i| i.path == "$.id"));
+
+        let wrong_status = validate_response_against_operation(op, &info.schemas, "500", &headers, "{}");
+        assert!(wrong_status.issues.iter().any(|i| i.path == "status"));
     }
 }
