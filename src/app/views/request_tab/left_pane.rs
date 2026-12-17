@@ -1,0 +1,1092 @@
+//! Request tab left pane: Params, Body, Headers, Auth (+ OAuth2), and Vars (+ Environments).
+
+use super::super::*;
+use super::RequestLeftPaneProps;
+
+impl Workspace {
+    pub(super) fn render_request_left_pane(
+        &mut self,
+        props: RequestLeftPaneProps,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let RequestLeftPaneProps {
+            tab_id,
+            ui_language,
+            section,
+            operation,
+            api_info,
+            workspace,
+            server_input,
+            server_var_inputs,
+            body_input,
+            auth_name_input,
+            bearer_input,
+            oauth_token_url_input,
+            oauth_client_id_input,
+            oauth_client_secret_input,
+            oauth_scope_input,
+            oauth_fetching,
+            oauth_feedback,
+            tab_content_type,
+            tab_auth_mode,
+            effective_server,
+            missing_params,
+            param_views,
+            header_rows,
+            editor_preset,
+        } = props;
+        let background = cx.theme().background;
+        let border = cx.theme().border;
+        let muted_bg = cx.theme().muted;
+        let muted_foreground = cx.theme().muted_foreground;
+        let mono_font = cx.theme().mono_font_family.clone();
+
+            let table_header = |label: &'static str| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(muted_foreground)
+                    .child(label)
+            };
+            let make_group_table_header = || {
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(div().flex_none().w(px(28.)))
+                    .child(table_header("Name"))
+                    .child(table_header("Value"))
+                    .child(table_header("Description"))
+                    .child(div().flex_none().w(px(28.)))
+            };
+
+            let left_content: AnyElement = match section {
+                RequestSection::Params => {
+                    let mut content = v_flex().w_full().gap_3();
+                    let mut any_rows = false;
+                    for group in ["query", "path", "header", "cookie"] {
+                        let group_title = match group {
+                            "path" => "Path",
+                            "header" => "Headers",
+                            "cookie" => "Cookie",
+                            _ => "Query",
+                        };
+                        let rows = param_views
+                            .iter()
+                            .filter(|row| row.location == group)
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        if rows.is_empty() {
+                            continue;
+                        }
+                        any_rows = true;
+                        content = content.child(
+                            v_flex()
+                                .w_full()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(muted_foreground)
+                                        .child(format!("{group_title} · {}", rows.len())),
+                                )
+                                .child(make_group_table_header())
+                                .children(
+                                    rows.iter().map(|row| {
+                                        self.request_param_row_element(
+                                            tab_id,
+                                            row,
+                                            workspace.clone(),
+                                            cx.theme(),
+                                        )
+                                    }),
+                                ),
+                        );
+                    }
+                    if !any_rows {
+                        content = content.child(
+                            div()
+                                .text_sm()
+                                .text_color(muted_foreground)
+                                .child(ui_text(&ui_language, "No parameters")),
+                        );
+                    }
+                    if !missing_params.is_empty() {
+                        content = content.child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .px_2()
+                                .py_1p5()
+                                .rounded(cx.theme().radius)
+                                .border_1()
+                                .border_color(cx.theme().yellow.opacity(0.4))
+                                .bg(cx.theme().yellow.opacity(0.12))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(cx.theme().yellow)
+                                        .child(format!(
+                                            "{} {}",
+                                            ui_text(&ui_language, "New parameters in specification:"),
+                                            missing_params.join(", ")
+                                        )),
+                                )
+                                .child(
+                                    Button::new(format!("sync-request-params-{tab_id}"))
+                                        .label(ui_text(&ui_language, "Sync from spec"))
+                                        .small()
+                                        .outline()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.sync_request_tab_params(tab_id, window, cx);
+                                        })),
+                                ),
+                        );
+                    }
+                    content
+                        .child(
+                            Button::new(format!("request-tab-add-param-{tab_id}"))
+                                .icon(assets::IconName::Plus)
+                                .label(ui_text(&ui_language, "Add parameter"))
+                                .outline()
+                                .w_full()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.add_request_param(tab_id, window, cx);
+                                })),
+                        )
+                        .into_any_element()
+                }
+                RequestSection::Body => {
+                    if operation.request_body.is_none() {
+                        panel_card(cx.theme())
+                            .w_full()
+                            .items_center()
+                            .gap_2()
+                            .p_4()
+                            .child(
+                                Icon::new(assets::IconName::FileX)
+                                    .small()
+                                    .text_color(muted_foreground),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(muted_foreground)
+                                    .text_center()
+                                    .child(ui_text(
+                                        &ui_language,
+                                        "No request body defined for this operation.",
+                                    )),
+                            )
+                            .into_any_element()
+                    } else {
+                        let request_body = operation.request_body.clone().unwrap_or_default();
+                        let body_required =
+                            request_body.get("required").and_then(serde_json::Value::as_bool) == Some(true);
+                        let media_types = request_body_media_types(&operation);
+                        let current_content_type =
+                            selected_request_content_type(&operation, &tab_content_type);
+                        let menu_current = current_content_type.clone();
+                        let menu_language = ui_language.clone();
+                        let menu_workspace = workspace.clone();
+                        let content_selector = Button::new(format!(
+                            "request-tab-content-type-{tab_id}"
+                        ))
+                        .label(current_content_type.clone())
+                        .outline()
+                        .dropdown_caret(true)
+                        .w_full()
+                        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                            if media_types.is_empty() {
+                                menu.item(
+                                    PopupMenuItem::new(ui_text(&menu_language, "No media types declared"))
+                                        .disabled(true),
+                                )
+                            } else {
+                                media_types.iter().fold(menu, |menu, media_type| {
+                                    let item_workspace = menu_workspace.clone();
+                                    let selected_type = media_type.clone();
+                                    let checked = media_type == &menu_current;
+                                    menu.item(
+                                        PopupMenuItem::new(media_type.clone())
+                                            .checked(checked)
+                                            .on_click(move |_, window, app| {
+                                                let _ = item_workspace.update(app, |this, cx| {
+                                                    this.set_request_tab_content_type(
+                                                        tab_id,
+                                                        &selected_type,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                })
+                            }
+                        });
+                        let mut content = v_flex()
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .px_3()
+                                    .pt_3()
+                                    .child(section_label_owned(
+                                        ui_text(&ui_language, "Request body"),
+                                        muted_foreground,
+                                    ))
+                                    .when(body_required, |this| {
+                                        this.child(required_badge(cx.theme(), &ui_language))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .px_3()
+                                    .text_xs()
+                                    .text_color(muted_foreground)
+                                    .child(ui_text(
+                                        &ui_language,
+                                        if body_required {
+                                            "This operation requires a request body. Choose its content type and provide a value."
+                                        } else {
+                                            "The request body is optional; leave it empty when it is not needed."
+                                        },
+                                    )),
+                            )
+                            .child(div().w_full().px_3().child(content_selector))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(super::super::editor_pane::ThemedEditor::new(
+                                        Editor::new(&body_input)
+                                            .bordered(false)
+                                            .text_size(px(self.settings.editor_font_size as f32))
+                                            .line_height(px(
+                                                self.settings.editor_font_size as f32
+                                                    * self.settings.editor_line_spacing_percent as f32
+                                                    / 100.,
+                                            ))
+                                            .aria_label(ui_text(&ui_language, "Request body editor"))
+                                            .size_full(),
+                                        editor_preset,
+                                        false,
+                                        cx,
+                                    )),
+                            );
+                        if let Some(description) = request_body
+                            .get("description")
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|description| !description.is_empty())
+                        {
+                            content = content.child(
+                                div()
+                                    .px_3()
+                                    .pb_2()
+                                    .text_sm()
+                                    .text_color(muted_foreground)
+                                    .child(description.to_string()),
+                            );
+                        }
+                        content.into_any_element()
+                    }
+                }
+                RequestSection::Headers => {
+                    let mut content = v_flex().w_full().gap_3();
+                    let documented: Vec<_> = param_views
+                        .iter()
+                        .filter(|row| row.location == "header")
+                        .cloned()
+                        .collect();
+                    content = content.child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted_foreground)
+                            .child(ui_text(&ui_language, "Documented headers")),
+                    );
+                    if documented.is_empty() {
+                        content = content.child(
+                            div()
+                                .text_sm()
+                                .text_color(muted_foreground)
+                                .child(ui_text(&ui_language, "No documented headers.")),
+                        );
+                    } else {
+                        content = content
+                            .child(make_group_table_header())
+                            .children(documented.iter().map(|row| {
+                                self.request_param_row_element(
+                                    tab_id,
+                                    row,
+                                    workspace.clone(),
+                                    cx.theme(),
+                                )
+                            }));
+                    }
+                    content = content.child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(muted_foreground)
+                            .child(ui_text(&ui_language, "Custom headers")),
+                    );
+                    if header_rows.is_empty() {
+                        content = content.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_foreground)
+                                .child(ui_text(&ui_language, "No custom headers yet.")),
+                        );
+                    }
+                    for (row_index, enabled, name_input, value_input, _, _) in &header_rows {
+                        let row_index = *row_index;
+                        let enabled = *enabled;
+                        let checkbox_workspace = workspace.clone();
+                        let remove_workspace = workspace.clone();
+                        content = content.child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .py_1()
+                                .border_b_1()
+                                .border_color(border)
+                                .child(
+                                    div().flex_none().w(px(28.)).child(
+                                        Checkbox::new(format!(
+                                            "request-header-enabled-{tab_id}-{row_index}"
+                                        ))
+                                        .small()
+                                        .checked(enabled)
+                                        .accessibility_label(ui_text(
+                                            &ui_language,
+                                            "Include header",
+                                        ))
+                                        .on_click(move |checked, _, cx| {
+                                            let _ = checkbox_workspace.update(cx, |this, cx| {
+                                                this.set_request_header_enabled(
+                                                    tab_id,
+                                                    row_index,
+                                                    *checked,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(name_input)
+                                            .disabled(!enabled)
+                                            .aria_label(ui_text(&ui_language, "Header name"))
+                                            .w_full(),
+                                    ),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(value_input)
+                                            .disabled(!enabled)
+                                            .aria_label(ui_text(&ui_language, "Header value"))
+                                            .w_full(),
+                                    ),
+                                )
+                                .child(
+                                    div().flex_none().child(
+                                        Button::new(format!(
+                                            "request-header-remove-{tab_id}-{row_index}"
+                                        ))
+                                        .icon(assets::IconName::Trash)
+                                        .ghost()
+                                        .small()
+                                        .accessibility_label(ui_text(
+                                            &ui_language,
+                                            "Remove header",
+                                        ))
+                                        .tooltip(ui_text(&ui_language, "Remove header"))
+                                        .on_click(move |_, _, cx| {
+                                            let _ = remove_workspace.update(cx, |this, cx| {
+                                                this.remove_request_header(tab_id, row_index, cx);
+                                            });
+                                        }),
+                                    ),
+                                ),
+                        );
+                    }
+                    content
+                        .child(
+                            Button::new(format!("request-tab-add-header-{tab_id}"))
+                                .icon(assets::IconName::Plus)
+                                .label(ui_text(&ui_language, "Add header"))
+                                .outline()
+                                .w_full()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.add_request_header(tab_id, window, cx);
+                                })),
+                        )
+                        .into_any_element()
+                }
+                RequestSection::Auth => {
+                    let current_auth_mode = auth_mode_value(&tab_auth_mode).to_string();
+                    let auth_options = AUTH_MODES
+                        .iter()
+                        .map(|mode| {
+                            (*mode, ui_text(&ui_language, auth_mode_label(mode)))
+                        })
+                        .collect::<Vec<_>>();
+                    let selected_label = auth_options
+                        .iter()
+                        .find(|(mode, _)| *mode == current_auth_mode.as_str())
+                        .map(|(_, label)| label.clone())
+                        .unwrap_or_else(|| ui_text(&ui_language, auth_mode_label(&current_auth_mode)));
+                    let menu_current = current_auth_mode.clone();
+                    let menu_workspace = workspace.clone();
+                    let auth_selector = Button::new(format!("request-tab-auth-mode-{tab_id}"))
+                        .label(selected_label)
+                        .outline()
+                        .dropdown_caret(true)
+                        .w_full()
+                        .accessibility_label(ui_text(&ui_language, "Authentication type"))
+                        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                            auth_options.clone().into_iter().fold(menu, |menu, (mode, label)| {
+                                let item_workspace = menu_workspace.clone();
+                                let selected_mode = mode.to_string();
+                                let checked = mode == menu_current.as_str();
+                                menu.item(
+                                    PopupMenuItem::new(label)
+                                        .checked(checked)
+                                        .on_click(move |_, window, app| {
+                                            let _ = item_workspace.update(app, |this, cx| {
+                                                this.set_request_tab_auth_mode(
+                                                    tab_id,
+                                                    &selected_mode,
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                )
+                            })
+                        });
+                    let auth_is_api_key =
+                        matches!(current_auth_mode.as_str(), "header" | "query" | "cookie");
+                    let auth_name_label = match current_auth_mode.as_str() {
+                        "header" => "Header name",
+                        "query" => "Query parameter name",
+                        "cookie" => "Cookie name",
+                        _ => "API-key name",
+                    };
+                    let mut content = v_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(assets::IconName::Shield)
+                                        .xsmall()
+                                        .text_color(muted_foreground),
+                                )
+                                .child(section_label_owned(
+                                    ui_text(&ui_language, "Authentication"),
+                                    muted_foreground,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_foreground)
+                                .child(ui_text(
+                                    &ui_language,
+                                    if current_auth_mode == "none" {
+                                        "No credentials will be sent with this request."
+                                    } else {
+                                        "Credentials stay only in memory and are excluded from request history."
+                                    },
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted_foreground)
+                                .child(ui_text(&ui_language, "Authentication type")),
+                        )
+                        .child(auth_selector);
+                    if auth_is_api_key {
+                        content = content
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(muted_foreground)
+                                    .child(ui_text(&ui_language, auth_name_label)),
+                            )
+                            .child(
+                                Input::new(&auth_name_input)
+                                    .aria_label(ui_text(&ui_language, auth_name_label))
+                                    .w_full(),
+                            );
+                    }
+                    if current_auth_mode != "none" {
+                        content = content
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(muted_foreground)
+                                    .child(ui_text(&ui_language, "Credential")),
+                            )
+                            .child(
+                                Input::new(&bearer_input)
+                                    .mask_toggle()
+                                    .aria_label(ui_text(&ui_language, "Credential"))
+                                    .w_full(),
+                            );
+                    }
+                    // OAuth2 Client Credentials token helper.
+                    let mut oauth_card = panel_card(cx.theme())
+                        .w_full()
+                        .mt_2()
+                        .gap_2()
+                        .p_3()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(assets::IconName::Key)
+                                        .xsmall()
+                                        .text_color(muted_foreground),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(ui_text(&ui_language, "OAuth2 Client Credentials")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_foreground)
+                                .child(ui_text(
+                                    &ui_language,
+                                    "Fetch a Bearer access token from an OAuth2 token endpoint and apply it automatically.",
+                                )),
+                        )
+                        .child(
+                            Input::new(&oauth_token_url_input)
+                                .small()
+                                .aria_label("OAuth2 token URL")
+                                .w_full(),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&oauth_client_id_input)
+                                            .small()
+                                            .aria_label("Client ID")
+                                            .w_full(),
+                                    ),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&oauth_client_secret_input)
+                                            .small()
+                                            .mask_toggle()
+                                            .aria_label("Client secret")
+                                            .w_full(),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            Input::new(&oauth_scope_input)
+                                .small()
+                                .aria_label("OAuth2 scopes")
+                                .w_full(),
+                        )
+                        .child(
+                            Button::new(format!("oauth2-fetch-token-{tab_id}"))
+                                .label(ui_text(
+                                    &ui_language,
+                                    if oauth_fetching {
+                                        "Fetching token…"
+                                    } else {
+                                        "Fetch Bearer token"
+                                    },
+                                ))
+                                .icon(assets::IconName::Key)
+                                .outline()
+                                .small()
+                                .disabled(oauth_fetching)
+                                .loading(oauth_fetching)
+                                .w_full()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.fetch_oauth2_token(tab_id, window, cx);
+                                })),
+                        );
+                    if let Some((is_err, msg)) = &oauth_feedback {
+                        oauth_card = oauth_card.child(
+                            div()
+                                .text_xs()
+                                .text_color(if *is_err {
+                                    cx.theme().red
+                                } else {
+                                    cx.theme().green
+                                })
+                                .child(msg.clone()),
+                        );
+                    }
+                    content.child(oauth_card).into_any_element()
+                }
+                RequestSection::Vars => {
+                    let mut servers = operation.servers.clone();
+                    if let Some(info) = &api_info {
+                        for server in &info.servers {
+                            if !servers.contains(server) {
+                                servers.push(server.clone());
+                            }
+                        }
+                    }
+                    let mut server_var_defs: Vec<api::ServerVariable> = Vec::new();
+                    for info in operation
+                        .server_infos
+                        .iter()
+                        .chain(api_info.iter().flat_map(|i| i.server_infos.iter()))
+                    {
+                        for var in &info.variables {
+                            if !server_var_defs.iter().any(|v| v.name == var.name) {
+                                server_var_defs.push(var.clone());
+                            }
+                        }
+                    }
+                    let active_env_name = self.settings.active_environment.clone();
+                    let env_names: Vec<String> = self
+                        .settings
+                        .environments
+                        .iter()
+                        .map(|env| env.name.clone())
+                        .collect();
+                    let active_vars = self.active_env_variables();
+                    let env_name_input = self.env_var_name_input.clone();
+                    let env_val_input = self.env_var_value_input.clone();
+
+                    let mut content = v_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(section_label_owned(
+                            ui_text(&ui_language, "Variables"),
+                            muted_foreground,
+                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted_foreground)
+                                .child(ui_text(&ui_language, "Base URL")),
+                        )
+                        .child(
+                            Input::new(&server_input)
+                                .aria_label(ui_text(&ui_language, "Base URL"))
+                                .w_full(),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_foreground)
+                                .child(ui_text(&ui_language, "The URL bar combines this base URL, server variables, {{env}} variables, and enabled parameters.")),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_1p5()
+                                .rounded(cx.theme().radius)
+                                .border_1()
+                                .border_color(border)
+                                .bg(muted_bg)
+                                .child(
+                                    Icon::new(assets::IconName::Globe)
+                                        .flex_none()
+                                        .xsmall()
+                                        .text_color(muted_foreground),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(mono_font.clone())
+                                        .text_sm()
+                                        .text_color(cx.theme().link)
+                                        .child(if effective_server.is_empty() {
+                                            ui_text(
+                                                &ui_language,
+                                                "No server URL defined in this document",
+                                            )
+                                        } else {
+                                            effective_server.clone()
+                                        }),
+                                ),
+                        );
+
+                    // OpenAPI Server Variables (`servers[].variables`)
+                    if !server_var_inputs.is_empty() {
+                        content = content.child(
+                            div()
+                                .pt_1()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted_foreground)
+                                .child(ui_text(&ui_language, "Server variables")),
+                        );
+                        for (var_idx, (var_name, var_input)) in server_var_inputs.iter().enumerate() {
+                            let var_def = server_var_defs.iter().find(|v| &v.name == var_name);
+                            let mut var_box = v_flex()
+                                .w_full()
+                                .gap_1()
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .font_family(mono_font.clone())
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(format!("{{{var_name}}}")),
+                                        )
+                                        .when_some(
+                                            var_def.filter(|d| !d.description.is_empty()),
+                                            |this, d| {
+                                                this.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(muted_foreground)
+                                                        .truncate()
+                                                        .child(d.description.clone()),
+                                                )
+                                            },
+                                        ),
+                                )
+                                .child(
+                                    Input::new(var_input)
+                                        .small()
+                                        .aria_label(format!("Server variable {var_name}"))
+                                        .w_full(),
+                                );
+                            if let Some(def) = var_def
+                                && !def.enum_values.is_empty()
+                            {
+                                let mut chips = h_flex().flex_wrap().gap_1();
+                                let current_val = var_input.read(cx).value().to_string();
+                                for (opt_idx, opt) in def.enum_values.iter().enumerate() {
+                                    let target_input = var_input.clone();
+                                    let opt_val = opt.clone();
+                                    let selected = current_val == *opt;
+                                    chips = chips.child(
+                                        Button::new(format!(
+                                            "server-var-opt-{tab_id}-{var_idx}-{opt_idx}"
+                                        ))
+                                        .label(opt.clone())
+                                        .ghost()
+                                        .small()
+                                        .selected(selected)
+                                        .on_click(move |_, window, cx| {
+                                            target_input.update(cx, |state, cx| {
+                                                state.set_value(opt_val.clone(), window, cx);
+                                            });
+                                        }),
+                                    );
+                                }
+                                var_box = var_box.child(chips);
+                            }
+                            content = content.child(var_box);
+                        }
+                    }
+
+                    // Named Environments (`{{var}}`)
+                    let mut env_selector_row = h_flex().w_full().flex_wrap().items_center().gap_1();
+                    for env_name in env_names {
+                        let is_active = env_name == active_env_name;
+                        let name_for_click = env_name.clone();
+                        env_selector_row = env_selector_row.child(
+                            Button::new(format!("env-select-{tab_id}-{env_name}"))
+                                .label(env_name)
+                                .ghost()
+                                .small()
+                                .selected(is_active)
+                                .aria_selected(is_active)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_active_environment(name_for_click.clone(), cx);
+                                })),
+                        );
+                    }
+                    let mut env_card = panel_card(cx.theme())
+                        .w_full()
+                        .mt_1()
+                        .gap_2()
+                        .p_3()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(ui_text(&ui_language, "Environment variables")),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(mono_font.clone())
+                                        .text_xs()
+                                        .text_color(muted_foreground)
+                                        .child("{{var}}"),
+                                ),
+                        )
+                        .child(env_selector_row);
+                    if active_vars.is_empty() {
+                        env_card = env_card.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_foreground)
+                                .child(format!(
+                                    "No variables in {active_env_name}. Reference them as {{{{name}}}} in URLs, params, headers, or body."
+                                )),
+                        );
+                    } else {
+                        for (v_idx, (k, v)) in active_vars.iter().enumerate() {
+                            let remove_key = k.clone();
+                            env_card = env_card.child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap_2()
+                                    .py_0p5()
+                                    .border_b_1()
+                                    .border_color(border)
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .font_family(mono_font.clone())
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(format!("{{{{{k}}}}}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(mono_font.clone())
+                                            .text_xs()
+                                            .text_color(muted_foreground)
+                                            .child(v.clone()),
+                                    )
+                                    .child(
+                                        Button::new(format!("env-var-del-{tab_id}-{v_idx}"))
+                                            .icon(assets::IconName::Trash)
+                                            .ghost()
+                                            .small()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.remove_env_variable(&remove_key, cx);
+                                            })),
+                                    ),
+                            );
+                        }
+                    }
+                    env_card = env_card.child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&env_name_input)
+                                        .small()
+                                        .aria_label("Variable name")
+                                        .w_full(),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&env_val_input)
+                                        .small()
+                                        .aria_label("Variable value")
+                                        .w_full(),
+                                ),
+                            )
+                            .child(
+                                Button::new(format!("env-var-add-{tab_id}"))
+                                    .icon(assets::IconName::Plus)
+                                    .outline()
+                                    .small()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.add_env_variable(window, cx);
+                                    })),
+                            ),
+                    );
+                    content = content.child(env_card);
+                    if !servers.is_empty() {
+                        content = content.child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted_foreground)
+                                .child(ui_text(&ui_language, "Documented servers")),
+                        );
+                        for (server_index, server) in servers.into_iter().enumerate() {
+                            let server_value = server.clone();
+                            content = content.child(
+                                h_flex()
+                                    .id(format!("request-tab-server-{tab_id}-{server_index}"))
+                                    .w_full()
+                                    .items_center()
+                                    .gap_2()
+                                    .px_2()
+                                    .py_1p5()
+                                    .rounded(cx.theme().radius)
+                                    .cursor_pointer()
+                                    .hover(|this| this.bg(muted_bg))
+                                    .aria_label(server.clone())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(tab) = this
+                                            .request_tabs
+                                            .iter_mut()
+                                            .find(|tab| tab.id == tab_id)
+                                        {
+                                            let input = tab.server_input.clone();
+                                            input.update(cx, |state, cx| {
+                                                state.set_value(
+                                                    server_value.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                        this.request_validation_message.clear();
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        Icon::new(assets::IconName::Server)
+                                            .flex_none()
+                                            .xsmall()
+                                            .text_color(muted_foreground),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(mono_font.clone())
+                                            .text_sm()
+                                            .child(server),
+                                    )
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                    content.into_any_element()
+                }
+            };
+
+            let param_count = param_views.len();
+            let documented_header_count = param_views
+                .iter()
+                .filter(|row| row.location == "header")
+                .count();
+            let mut left_tabs = h_flex()
+                .w_full()
+                .items_center()
+                .gap_1()
+                .px_3()
+                .pt_2()
+                .border_b_1()
+                .border_color(border)
+                .bg(muted_bg);
+            for (tab_section, label) in [
+                (RequestSection::Params, format!("{} {param_count}", ui_text(&ui_language, "Params"))),
+                (RequestSection::Body, ui_text(&ui_language, "Body")),
+                (
+                    RequestSection::Headers,
+                    format!(
+                        "{} {}",
+                        ui_text(&ui_language, "Headers"),
+                        documented_header_count + header_rows.len()
+                    ),
+                ),
+                (RequestSection::Auth, ui_text(&ui_language, "Auth")),
+                (RequestSection::Vars, ui_text(&ui_language, "Vars")),
+            ] {
+                let selected_section = section == tab_section;
+                left_tabs = left_tabs.child(
+                    Button::new(format!("request-section-{tab_id}-{tab_section:?}"))
+                        .label(label.clone())
+                        .ghost()
+                        .selected(selected_section)
+                        .aria_selected(selected_section)
+                        .accessibility_label(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(tab) =
+                                this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+                            {
+                                tab.section = tab_section;
+                            }
+                            this.request_validation_message.clear();
+                            cx.notify();
+                        })),
+                );
+            }
+            let show_body_editor =
+                section == RequestSection::Body && operation.request_body.is_some();
+            let left_body: AnyElement = if show_body_editor {
+                // Let the body editor own the remaining pane height and scroll
+                // internally; an outer scroll container would leave its height
+                // indefinite (same fix as the response editor).
+                left_content
+            } else {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(div().w_full().p_3().child(left_content))
+                    .into_any_element()
+            };
+            let left_panel = v_flex()
+                .w_full()
+                .h_full()
+                .min_h_0()
+                .border_r_1()
+                .border_color(border)
+                .bg(background)
+                .child(left_tabs)
+                .child(left_body);
+
+
+        left_panel.into_any_element()
+    }
+}

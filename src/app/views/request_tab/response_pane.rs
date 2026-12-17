@@ -1,0 +1,650 @@
+//! Request tab right pane: Response body (Pretty/Raw), Headers, OpenAPI Contract check, and Timeline.
+
+use super::super::*;
+use super::RequestResponsePaneProps;
+
+impl Workspace {
+    pub(super) fn render_request_response_pane(
+        &mut self,
+        props: RequestResponsePaneProps,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let RequestResponsePaneProps {
+            tab_id,
+            ui_language,
+            response_section,
+            response_raw_mode,
+            response_input,
+            pending,
+            failed,
+            canceled,
+            result_text,
+            parsed,
+            headers_text,
+            body_text,
+            header_pairs,
+            status_label,
+            status_metrics,
+            tab_contract_report,
+            editor_preset,
+        } = props;
+        let background = cx.theme().background;
+        let border = cx.theme().border;
+        let muted_bg = cx.theme().muted;
+        let muted_foreground = cx.theme().muted_foreground;
+        let mono_font = cx.theme().mono_font_family.clone();
+
+            let contract_issue_count = tab_contract_report
+                .as_ref()
+                .map(|r| r.issues.len())
+                .unwrap_or(0);
+            let mut response_tabs = h_flex().items_center().gap_1();
+            for (tab_section, label) in [
+                (
+                    RequestResponseSection::Response,
+                    ui_text(&ui_language, "Response"),
+                ),
+                (
+                    RequestResponseSection::Headers,
+                    format!(
+                        "{} {}",
+                        ui_text(&ui_language, "Headers"),
+                        header_pairs.len()
+                    ),
+                ),
+                (
+                    RequestResponseSection::Contract,
+                    if tab_contract_report.is_some() {
+                        if contract_issue_count == 0 {
+                            "Contract ✓".to_string()
+                        } else {
+                            format!("Contract ({contract_issue_count})")
+                        }
+                    } else {
+                        "Contract".to_string()
+                    },
+                ),
+                (
+                    RequestResponseSection::Timeline,
+                    ui_text(&ui_language, "Timeline"),
+                ),
+            ] {
+                let selected_section = response_section == tab_section;
+                response_tabs = response_tabs.child(
+                    Button::new(format!("request-response-section-{tab_id}-{tab_section:?}"))
+                        .label(label.clone())
+                        .ghost()
+                        .selected(selected_section)
+                        .aria_selected(selected_section)
+                        .accessibility_label(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(tab) =
+                                this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+                            {
+                                tab.response_section = tab_section;
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            let response_header_right = h_flex()
+                .items_center()
+                .gap_2()
+                .when_some(tab_contract_report.as_ref(), |this, report| {
+                    let ok = report.issues.is_empty();
+                    let pill_color = if ok { cx.theme().green } else { cx.theme().yellow };
+                    let pill_label = if ok {
+                        "Schema OK".to_string()
+                    } else {
+                        format!(
+                            "{} schema mismatch{}",
+                            report.issues.len(),
+                            if report.issues.len() == 1 { "" } else { "es" }
+                        )
+                    };
+                    this.child(
+                        Button::new(format!("response-contract-pill-{tab_id}"))
+                            .label(pill_label)
+                            .ghost()
+                            .small()
+                            .text_color(pill_color)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(tab) =
+                                    this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+                                {
+                                    tab.response_section = RequestResponseSection::Contract;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(response_status_chips(&parsed, cx.theme(), muted_bg, true));
+            let response_header = h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(border)
+                .bg(muted_bg)
+                .child(response_tabs)
+                .child(response_header_right);
+
+            let response_content: AnyElement = if pending {
+                panel_card(cx.theme())
+                    .w_full()
+                    .flex_1()
+                    .justify_center()
+                    .items_center()
+                    .gap_2()
+                    .p_4()
+                    .border_color(cx.theme().blue.opacity(0.5))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(assets::IconName::LoaderCircle)
+                                    .small()
+                                    .text_color(cx.theme().blue),
+                            )
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(ui_text(&ui_language, "Request in progress")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted_foreground)
+                            .text_center()
+                            .child(ui_text(&ui_language, "Waiting for the server response. You can cancel this request here.")),
+                    )
+                    .child(
+                        Button::new(format!("request-tab-cancel-body-{tab_id}"))
+                            .label(ui_text(&ui_language, "Cancel Request"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.cancel_request_tab(tab_id, cx);
+                                this.cancel_request(cx);
+                            })),
+                    )
+                    .into_any_element()
+            } else if result_text.is_empty() {
+                panel_card(cx.theme())
+                    .w_full()
+                    .flex_1()
+                    .justify_center()
+                    .items_center()
+                    .gap_2()
+                    .p_4()
+                    .child(
+                        Icon::new(assets::IconName::Globe)
+                            .small()
+                            .text_color(muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(ui_text(&ui_language, "No response yet")),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted_foreground)
+                            .text_center()
+                            .child(ui_text(&ui_language, "Set values on the left, then press Send to call this endpoint.")),
+                    )
+                    .into_any_element()
+            } else if failed {
+                if canceled {
+                    v_flex()
+                        .w_full()
+                        .gap_3()
+                        .child(
+                            Alert::warning(
+                                format!("request-tab-canceled-{tab_id}"),
+                                result_text
+                                    .strip_prefix("Request canceled: ")
+                                    .unwrap_or(&result_text)
+                                    .to_string(),
+                            )
+                            .title(ui_text(&ui_language, "Request canceled"))
+                            .w_full(),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Button::new(format!("request-tab-retry-canceled-{tab_id}"))
+                                        .label(ui_text(&ui_language, "Retry"))
+                                        .icon(assets::IconName::Send)
+                                        .primary()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.send_request_tab(tab_id, window, cx);
+                                        })),
+                                ),
+                        )
+                        .into_any_element()
+                } else {
+                    let error_detail = result_text
+                        .strip_prefix("Request failed: ")
+                        .unwrap_or(&result_text)
+                        .to_string();
+                    v_flex()
+                        .w_full()
+                        .gap_3()
+                        .child(
+                            Alert::error(format!("request-tab-failed-{tab_id}"), error_detail)
+                                .title(ui_text(&ui_language, "Request failed"))
+                                .w_full(),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Button::new(format!("request-tab-retry-{tab_id}"))
+                                        .label(ui_text(&ui_language, "Retry"))
+                                        .icon(assets::IconName::Send)
+                                        .primary()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.send_request_tab(tab_id, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new(format!("request-tab-edit-server-{tab_id}"))
+                                        .label(ui_text(&ui_language, "Edit Base URL"))
+                                        .icon(assets::IconName::Globe)
+                                        .outline()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(tab) = this
+                                                .request_tabs
+                                                .iter_mut()
+                                                .find(|tab| tab.id == tab_id)
+                                            {
+                                                tab.section = RequestSection::Vars;
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .into_any_element()
+                }
+            } else {
+                match response_section {
+                    RequestResponseSection::Response => {
+                        let save_body = body_text.clone();
+                        let save_headers = headers_text.clone();
+                        let search_response_input = response_input.clone();
+                        let content = v_flex()
+                            .w_full()
+                            .flex_1()
+                            .min_h_0()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .px_3()
+                                    .pt_2()
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(muted_foreground)
+                                                    .child(ui_text(&ui_language, "Response body")),
+                                            )
+                                            .child(
+                                                Button::new(format!("response-pretty-{tab_id}"))
+                                                    .label(ui_text(&ui_language, "Pretty"))
+                                                    .ghost()
+                                                    .small()
+                                                    .selected(!response_raw_mode)
+                                                    .aria_selected(!response_raw_mode)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if let Some(tab) = this
+                                                            .request_tabs
+                                                            .iter_mut()
+                                                            .find(|tab| tab.id == tab_id)
+                                                        {
+                                                            tab.response_raw_mode = false;
+                                                        }
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new(format!("response-raw-{tab_id}"))
+                                                    .label(ui_text(&ui_language, "Raw"))
+                                                    .ghost()
+                                                    .small()
+                                                    .selected(response_raw_mode)
+                                                    .aria_selected(response_raw_mode)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if let Some(tab) = this
+                                                            .request_tabs
+                                                            .iter_mut()
+                                                            .find(|tab| tab.id == tab_id)
+                                                        {
+                                                            tab.response_raw_mode = true;
+                                                        }
+                                                        cx.notify();
+                                                    })),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                Button::new(format!("response-search-{tab_id}"))
+                                                    .icon(assets::IconName::Search)
+                                                    .ghost()
+                                                    .small()
+                                                    .tooltip(ui_text(&ui_language, "Search response"))
+                                                    .accessibility_label(ui_text(&ui_language, "Search response"))
+                                                    .on_click(move |_, _, cx| {
+                                                        search_response_input.update(cx, |state, cx| {
+                                                            state.open_search(false, cx);
+                                                        });
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new(format!("response-save-{tab_id}"))
+                                                    .icon(assets::IconName::Save)
+                                                    .label(ui_text(&ui_language, "Save"))
+                                                    .ghost()
+                                                    .small()
+                                                    .tooltip(ui_text(&ui_language, "Save response to file"))
+                                                    .accessibility_label(ui_text(&ui_language, "Save response to file"))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.save_response_to_file(
+                                                            save_body.clone(),
+                                                            save_headers.clone(),
+                                                            cx,
+                                                        );
+                                                    })),
+                                            )
+                                            .child(response_copy_buttons(
+                                                &format!("copy-request-response-{tab_id}"),
+                                                &result_text,
+                                                Some(&format!("copy-request-response-body-{tab_id}")),
+                                                &body_text,
+                                                &ui_language,
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(super::super::editor_pane::ThemedEditor::new(
+                                        Editor::new(&response_input)
+                                            .bordered(false)
+                                            .readonly(true)
+                                            .text_size(px(self.settings.editor_font_size as f32))
+                                            .line_height(px(
+                                                self.settings.editor_font_size as f32
+                                                    * self.settings.editor_line_spacing_percent as f32
+                                                    / 100.,
+                                            ))
+                                            .aria_label(ui_text(&ui_language, "Response body"))
+                                            .size_full(),
+                                        editor_preset,
+                                        false,
+                                        cx,
+                                    )),
+                            );
+                        content.into_any_element()
+                    }
+                    RequestResponseSection::Headers => {
+                        if header_pairs.is_empty() {
+                            div()
+                                .text_sm()
+                                .text_color(muted_foreground)
+                                .child(ui_text(&ui_language, "No response headers."))
+                                .into_any_element()
+                        } else {
+                            v_flex()
+                                .w_full()
+                                .gap_0()
+                                .children(header_pairs.iter().map(|(name, value)| {
+                                    h_flex()
+                                        .w_full()
+                                        .items_start()
+                                        .gap_3()
+                                        .px_2()
+                                        .py_2()
+                                        .rounded(cx.theme().radius)
+                                        .border_b_1()
+                                        .border_color(border)
+                                        .hover(|this| this.bg(cx.theme().list_hover))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .w(px(210.))
+                                                .font_family(mono_font.clone())
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(muted_foreground)
+                                                .child(name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .font_family(mono_font.clone())
+                                                .text_sm()
+                                                .text_color(cx.theme().foreground)
+                                                .child(value.clone()),
+                                        )
+                                }))
+                                .into_any_element()
+                        }
+                    }
+                    RequestResponseSection::Contract => {
+                        match &tab_contract_report {
+                            None => div()
+                                .text_sm()
+                                .text_color(muted_foreground)
+                                .child("Contract validation was skipped (response truncated or unavailable).")
+                                .into_any_element(),
+                            Some(report) if report.issues.is_empty() => panel_card(cx.theme())
+                                .w_full()
+                                .gap_2()
+                                .p_3()
+                                .border_color(cx.theme().green.opacity(0.4))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Icon::new(assets::IconName::CircleCheck)
+                                                .small()
+                                                .text_color(cx.theme().green),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child("Response matches OpenAPI contract"),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted_foreground)
+                                        .child(format!(
+                                            "Matched status {} · media type {}",
+                                            report
+                                                .matched_status
+                                                .as_deref()
+                                                .unwrap_or("documented"),
+                                            report
+                                                .matched_content_type
+                                                .as_deref()
+                                                .unwrap_or("any")
+                                        )),
+                                )
+                                .into_any_element(),
+                            Some(report) => v_flex()
+                                .w_full()
+                                .gap_2()
+                                .child(
+                                    Alert::warning(
+                                        format!("contract-issues-summary-{tab_id}"),
+                                        format!(
+                                            "Found {} OpenAPI contract mismatch{} against this operation's response schema.",
+                                            report.issues.len(),
+                                            if report.issues.len() == 1 { "" } else { "es" }
+                                        ),
+                                    )
+                                    .w_full(),
+                                )
+                                .children(report.issues.iter().map(|issue| {
+                                    h_flex()
+                                        .w_full()
+                                        .items_start()
+                                        .gap_3()
+                                        .px_2()
+                                        .py_1p5()
+                                        .rounded(cx.theme().radius)
+                                        .border_b_1()
+                                        .border_color(border)
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .min_w(px(140.))
+                                                .font_family(mono_font.clone())
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(cx.theme().yellow)
+                                                .child(issue.path.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_sm()
+                                                .child(issue.message.clone()),
+                                        )
+                                }))
+                                .into_any_element(),
+                        }
+                    }
+                    RequestResponseSection::Timeline => {
+                        let duration = status_metrics
+                            .iter()
+                            .find(|metric| metric.ends_with("ms"))
+                            .cloned()
+                            .unwrap_or_default();
+                        let size = status_metrics
+                            .iter()
+                            .find(|metric| {
+                                metric.contains("byte") || metric.contains("at least")
+                            })
+                            .cloned()
+                            .unwrap_or_default();
+                        let entries = vec![
+                            (
+                                ui_text(&ui_language, "Started"),
+                                ui_text(&ui_language, "Waiting for the server response…"),
+                                cx.theme().blue,
+                            ),
+                            (
+                                ui_text(&ui_language, "Completed"),
+                                format!(
+                                    "{} · {} · {}",
+                                    status_label.clone().unwrap_or_default(),
+                                    duration,
+                                    size
+                                ),
+                                cx.theme().green,
+                            ),
+                        ];
+                        v_flex()
+                            .w_full()
+                            .gap_3()
+                            .children(entries.into_iter().map(|(label, detail, color)| {
+                                h_flex()
+                                    .w_full()
+                                    .items_start()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .mt_1()
+                                            .flex_none()
+                                            .w(px(8.))
+                                            .h(px(8.))
+                                            .rounded_full()
+                                            .bg(color),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(muted_foreground)
+                                                    .child(detail),
+                                            ),
+                                    )
+                            }))
+                            .into_any_element()
+                    }
+                }
+            };
+
+            
+            let show_response_editor = !pending
+                && !failed
+                && !result_text.is_empty()
+                && response_section == RequestResponseSection::Response;
+            let response_body: AnyElement = if show_response_editor {
+                // Let the read-only editor own the remaining pane height and
+                // scroll internally; an outer scroll container would leave its
+                // height indefinite and collapse it to a few lines.
+                response_content
+            } else {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .p_3()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_h_full()
+                            .child(response_content),
+                    )
+                    .into_any_element()
+            };
+            let right_panel = v_flex()
+                .w_full()
+                .h_full()
+                .min_h_0()
+                .bg(background)
+                .child(response_header)
+                .child(response_body);
+
+
+        right_panel.into_any_element()
+    }
+}

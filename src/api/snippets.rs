@@ -1,0 +1,183 @@
+//! Multi-language HTTP request snippet generation with credential redaction.
+
+use super::request::{BuiltRequest, is_sensitive_name, redact_json_body};
+
+pub fn curl_snippet(request: &BuiltRequest) -> String {
+    let mut snippet = format!(
+        "curl -X {} '{}'",
+        request.method,
+        request.safe_url
+    );
+    for (name, value) in &request.headers {
+        let value = if is_sensitive_name(name.as_str()) {
+            "<REDACTED>".to_string()
+        } else {
+            value.to_str().unwrap_or("<binary>").to_string()
+        };
+        snippet.push_str(&format!(" \\\n  -H '{}'", shell_quote(&format!("{name}: {value}"))));
+    }
+    if let Some(body) = &request.body {
+        let body = redact_json_body(body).unwrap_or_else(|| "<BODY OMITTED>".to_string());
+        snippet.push_str(&format!(" \\\n  --data '{}'", shell_quote(&body)));
+    }
+    snippet
+}
+
+pub fn request_snippets(request: &BuiltRequest) -> Vec<(&'static str, String)> {
+    let url = request.safe_url.clone();
+    let headers = request
+        .headers
+        .iter()
+        .map(|(name, value)| {
+            let value = if is_sensitive_name(name.as_str()) {
+                "<REDACTED>".to_string()
+            } else {
+                value.to_str().unwrap_or("<binary>").to_string()
+            };
+            (name.as_str().to_string(), value)
+        })
+        .collect::<Vec<_>>();
+    let safe_body = request.body.as_deref().and_then(redact_json_body);
+    let body = safe_body
+        .as_deref()
+        .map(|body| format!(", data={}", serde_json::to_string(body).unwrap_or_default()))
+        .unwrap_or_default();
+    let python = format!(
+        "import requests\nresponse = requests.request({}, {}, headers={}{} )\nprint(response.status_code, response.text)",
+        serde_json::to_string(request.method.as_str()).unwrap_or_default(),
+        serde_json::to_string(&url).unwrap_or_default(),
+        serde_json::to_string(&headers).unwrap_or_default(),
+        body
+    );
+    let mut powershell = format!(
+        "Invoke-RestMethod -Method {} -Uri {}",
+        request.method,
+        powershell_quote(&url)
+    );
+    let header_map = headers
+        .iter()
+        .map(|(name, value)| format!("{}={}", powershell_quote(name), powershell_quote(value)))
+        .collect::<Vec<_>>();
+    if !header_map.is_empty() {
+        powershell.push_str(&format!(" -Headers @{{{}}}", header_map.join("; ")));
+    }
+    if let Some(body) = safe_body.as_deref() {
+        powershell.push_str(&format!(" -Body {}", powershell_quote(body)));
+    }
+    let fetch = build_fetch_snippet(request.method.as_str(), &url, &headers, safe_body.as_deref());
+    let go = build_go_snippet(request.method.as_str(), &url, &headers, safe_body.as_deref());
+    let rust = build_rust_snippet(request.method.as_str(), &url, &headers, safe_body.as_deref());
+    vec![
+        ("curl", curl_snippet(request)),
+        ("Fetch (JS)", fetch),
+        ("Python", python),
+        ("Go", go),
+        ("Rust", rust),
+        ("PowerShell", powershell),
+    ]
+}
+
+fn build_fetch_snippet(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> String {
+    let mut lines = vec![format!(
+        "const response = await fetch({}, {{",
+        serde_json::to_string(url).unwrap_or_default()
+    )];
+    lines.push(format!(
+        "  method: {},",
+        serde_json::to_string(method).unwrap_or_default()
+    ));
+    if !headers.is_empty() {
+        lines.push("  headers: {".to_string());
+        for (name, value) in headers {
+            lines.push(format!(
+                "    {}: {},",
+                serde_json::to_string(name).unwrap_or_default(),
+                serde_json::to_string(value).unwrap_or_default()
+            ));
+        }
+        lines.push("  },".to_string());
+    }
+    if let Some(body) = body {
+        lines.push(format!(
+            "  body: {},",
+            serde_json::to_string(body).unwrap_or_default()
+        ));
+    }
+    lines.push("});".to_string());
+    lines.push("console.log(response.status, await response.text());".to_string());
+    lines.join("\n")
+}
+
+fn build_go_snippet(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> String {
+    let mut out = String::new();
+    let body_expr = if let Some(body) = body {
+        format!(
+            "strings.NewReader({})",
+            serde_json::to_string(body).unwrap_or_default()
+        )
+    } else {
+        "nil".to_string()
+    };
+    out.push_str(&format!(
+        "req, err := http.NewRequest({}, {}, {body_expr})\nif err != nil {{ panic(err) }}\n",
+        serde_json::to_string(method).unwrap_or_default(),
+        serde_json::to_string(url).unwrap_or_default()
+    ));
+    for (name, value) in headers {
+        out.push_str(&format!(
+            "req.Header.Set({}, {})\n",
+            serde_json::to_string(name).unwrap_or_default(),
+            serde_json::to_string(value).unwrap_or_default()
+        ));
+    }
+    out.push_str("resp, err := http.DefaultClient.Do(req)\nif err != nil { panic(err) }\ndefer resp.Body.Close()");
+    out
+}
+
+fn build_rust_snippet(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> String {
+    let mut lines = vec![format!(
+        "let response = reqwest::Client::new()\n    .request(reqwest::Method::from_bytes(b{}).unwrap(), {})",
+        serde_json::to_string(method).unwrap_or_default(),
+        serde_json::to_string(url).unwrap_or_default()
+    )];
+    for (name, value) in headers {
+        lines.push(format!(
+            "    .header({}, {})",
+            serde_json::to_string(name).unwrap_or_default(),
+            serde_json::to_string(value).unwrap_or_default()
+        ));
+    }
+    if let Some(body) = body {
+        lines.push(format!(
+            "    .body({})",
+            serde_json::to_string(body).unwrap_or_default()
+        ));
+    }
+    lines.push("    .send()\n    .await?;".to_string());
+    lines.join("\n")
+}
+
+
+fn shell_quote(value: &str) -> String {
+    value.replace('\'', "'\\''")
+}
+
+fn powershell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+

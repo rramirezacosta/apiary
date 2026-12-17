@@ -1,8 +1,9 @@
 [Desktop Entry]
 Name=Apiary
 Comment=Native OpenAPI editor and API explorer
-Exec=apiary
+Exec=apiary %F
 Terminal=false
 Type=Application
 Categories=Development;
+MimeType=application/x-yaml;text/yaml;application/yaml;application/json;
 StartupNotify=true

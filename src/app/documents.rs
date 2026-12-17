@@ -139,7 +139,6 @@ impl Workspace {
             collapsed_schemas: HashSet::new(),
             collapsed_schema_nodes: HashSet::new(),
             schema_display_limit: SCHEMA_PAGE_SIZE,
-            endpoint_display_limit: ENDPOINT_PAGE_SIZE,
             validation_generation: 0,
             validation_state: ValidationState::default(),
             vim_search_matches: Vec::new(),
@@ -586,16 +585,6 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn show_more_endpoints(&mut self, document_id: u64, cx: &mut Context<Self>) {
-        if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
-        {
-            document.endpoint_display_limit = document
-                .endpoint_display_limit
-                .saturating_add(ENDPOINT_PAGE_SIZE);
-        }
-        cx.notify();
-    }
-
     pub(super) fn toggle_schema_node(&mut self, document_id: u64, node_key: String, cx: &mut Context<Self>) {
         if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
         {
@@ -653,8 +642,6 @@ impl Workspace {
                         document.selected_operation = operation_index;
                         document.expanded_operations.insert(operation_index);
                         document.collapsed_tags.remove(&tag);
-                        document.endpoint_display_limit =
-                            document.endpoint_display_limit.max(operation_index + 1);
                         document.try_it_open = false;
                     }
                 }
@@ -843,8 +830,6 @@ impl Workspace {
                     document.selected_operation = op_index;
                     document.expanded_operations.insert(op_index);
                     document.collapsed_tags.remove(&tag);
-                    document.endpoint_display_limit =
-                        document.endpoint_display_limit.max(op_index + 1);
                     self.request_preview_scroll(PreviewScrollTarget::Operation(op_index));
                 }
             }
@@ -908,7 +893,6 @@ impl Workspace {
             document.selected_operation = index;
             document.expanded_operations.insert(index);
             document.collapsed_tags.remove(&tag);
-            document.endpoint_display_limit = document.endpoint_display_limit.max(index + 1);
             document.try_it_open = false;
         }
         self.request_preview_scroll(PreviewScrollTarget::Operation(index));
@@ -1325,6 +1309,10 @@ impl Workspace {
             cx.notify();
             return;
         }
+        self.open_url_string(url, cx);
+    }
+
+    pub(super) fn open_url_string(&mut self, url: String, cx: &mut Context<Self>) {
         let safe_url = api::safe_url_for_display(&url);
         self.status = ui_text_with(
             &self.settings.ui_language,

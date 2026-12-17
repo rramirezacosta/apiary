@@ -87,9 +87,6 @@ const SAMPLE_DOCUMENT: &str = "openapi: 3.1.0\ninfo:\n  title: Pet Store\n  vers
 const TRY_IT_RESPONSE_LIMIT: usize = 1024 * 1024;
 const URL_IMPORT_RESPONSE_LIMIT: usize = 5 * 1024 * 1024;
 const SCHEMA_PAGE_SIZE: usize = 100;
-/// Operations rendered per tag group before "show more" when no filter is
-/// active, so very large specs stay responsive.
-const ENDPOINT_PAGE_SIZE: usize = 100;
 /// Ambiguous-mapping wait before held keys execute as typed.
 const VIM_TIMEOUT: Duration = Duration::from_millis(1000);
 const EDITOR_FONT_SIZE_MIN: u8 = 10;
@@ -368,8 +365,6 @@ struct Document {
     collapsed_schemas: HashSet<String>,
     collapsed_schema_nodes: HashSet<String>,
     schema_display_limit: usize,
-    /// Operations rendered in the endpoint list before "show more".
-    endpoint_display_limit: usize,
     validation_generation: u64,
     /// Latest validation outcome; `Pending` while a debounced run is in flight.
     validation_state: ValidationState,
@@ -539,6 +534,7 @@ pub struct Workspace {
     focused_schema: Option<String>,
     preview_nav_history: Vec<PreviewLocation>,
     preview_scroll_handle: ScrollHandle,
+    endpoint_list_scroll_handle: UniformListScrollHandle,
     pending_preview_scroll: Option<PreviewScrollTarget>,
     pending_preview_scroll_passes: u8,
     follow_cursor: bool,
@@ -1196,6 +1192,7 @@ impl Workspace {
             focused_schema: None,
             preview_nav_history: Vec::new(),
             preview_scroll_handle: ScrollHandle::new(),
+            endpoint_list_scroll_handle: UniformListScrollHandle::new(),
             pending_preview_scroll: None,
             pending_preview_scroll_passes: 0,
             follow_cursor: initial_follow_cursor,
@@ -2016,6 +2013,83 @@ impl Render for Workspace {
 
 pub(crate) use self::settings::{AppSettings, load_settings};
 use self::settings::{build_http_client, save_settings, settings_path};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StartupTarget {
+    File(PathBuf),
+    Url(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CliAction {
+    Help,
+    Version,
+    Run(Vec<StartupTarget>),
+}
+
+/// Parses command-line arguments into file paths, remote URLs, or `--help`/`--version`.
+pub(crate) fn parse_startup_args<I, S>(args: I) -> CliAction
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut targets = Vec::new();
+    let mut positional_only = false;
+    for raw in args {
+        let arg = raw.as_ref();
+        if arg.is_empty() {
+            continue;
+        }
+        if !positional_only {
+            match arg {
+                "-h" | "--help" => return CliAction::Help,
+                "-V" | "--version" => return CliAction::Version,
+                "--" => {
+                    positional_only = true;
+                    continue;
+                }
+                _ if arg.starts_with("-psn_") => continue,
+                _ if arg.starts_with('-') => continue,
+                _ => {}
+            }
+        }
+        if arg.starts_with("http://") || arg.starts_with("https://") {
+            targets.push(StartupTarget::Url(arg.to_string()));
+        } else if arg.starts_with("file://") {
+            if let Ok(parsed) = url::Url::parse(arg)
+                && let Ok(path) = parsed.to_file_path()
+            {
+                targets.push(StartupTarget::File(path));
+            }
+        } else {
+            targets.push(StartupTarget::File(PathBuf::from(arg)));
+        }
+    }
+    CliAction::Run(targets)
+}
+
+impl Workspace {
+    /// Opens files or remote OpenAPI URLs passed via command-line arguments or
+    /// OS file associations on startup.
+    pub(crate) fn open_startup_targets(
+        &mut self,
+        targets: Vec<StartupTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for target in targets {
+            match target {
+                StartupTarget::File(path) => {
+                    self.open_path(&path, window, cx);
+                }
+                StartupTarget::Url(url) => {
+                    self.welcome_screen = false;
+                    self.open_url_string(url, cx);
+                }
+            }
+        }
+    }
+}
 use self::vim_engine::{SharedGlobals, VimEngine, VimOptions};
 use self::vim_keys::{VimBlockInsert, VimMessage, VimUndoState};
 

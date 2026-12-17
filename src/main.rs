@@ -12,11 +12,31 @@ mod spec;
 
 use std::time::Duration;
 
-use app::{Workspace, install_application_commands, load_settings};
+use app::{
+    CliAction, Workspace, install_application_commands, load_settings, parse_startup_args,
+};
 use theme::{ThemePreset, apply_theme_preset};
 use gpui_kit::*;
 
 fn main() {
+    let startup_targets = match parse_startup_args(std::env::args().skip(1)) {
+        CliAction::Help => {
+            println!("Apiary {} — Native OpenAPI editor and API explorer", env!("CARGO_PKG_VERSION"));
+            println!();
+            println!("Usage: apiary [OPTIONS] [FILE | URL]...");
+            println!();
+            println!("Options:");
+            println!("  -h, --help       Show this help message");
+            println!("  -V, --version    Show version information");
+            return;
+        }
+        CliAction::Version => {
+            println!("Apiary {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        CliAction::Run(targets) => targets,
+    };
+
     let settings = load_settings();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -51,8 +71,14 @@ fn main() {
             #[cfg(not(target_os = "linux"))]
             let window_options = WindowOptions::default();
 
-            gpui_kit::open_window(window_options, cx, |window, cx| {
-                cx.new(|cx| Workspace::new(window, cx, runtime_handle, client, settings))
+            let targets = startup_targets.clone();
+            gpui_kit::open_window(window_options, cx, move |window, cx| {
+                cx.new(|cx| {
+                    let mut workspace =
+                        Workspace::new(window, cx, runtime_handle, client, settings);
+                    workspace.open_startup_targets(targets, window, cx);
+                    workspace
+                })
             })
             .detach_and_log_err(cx);
         });

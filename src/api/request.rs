@@ -1,0 +1,571 @@
+//! HTTP request construction, parameter serialization, environment substitution, and redaction.
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use reqwest::{
+    Method,
+    header::{HeaderName, HeaderValue},
+};
+use serde_json::Value;
+use url::Url;
+
+use super::model::{Operation, Parameter};
+
+#[derive(Clone, Debug)]
+pub struct BuiltRequest {
+    pub method: Method,
+    pub url: Url,
+    pub safe_url: String,
+    pub headers: Vec<(HeaderName, HeaderValue)>,
+    pub body: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub enum AuthInput<'a> {
+    #[default]
+    None,
+    Bearer(&'a str),
+    Basic(&'a str),
+    ApiKey {
+        location: &'a str,
+        name: &'a str,
+        value: &'a str,
+    },
+}
+
+
+#[allow(dead_code)]
+pub fn build_request(
+    operation: &Operation,
+    server: &str,
+    parameter_values: &str,
+    body: &str,
+    content_type: &str,
+    auth: AuthInput<'_>,
+) -> Result<BuiltRequest, String> {
+    build_request_with_extras(
+        operation,
+        server,
+        parameter_values,
+        body,
+        content_type,
+        auth,
+        &[],
+        &[],
+    )
+}
+
+pub fn build_request_with_extras(
+    operation: &Operation,
+    server: &str,
+    parameter_values: &str,
+    body: &str,
+    content_type: &str,
+    auth: AuthInput<'_>,
+    extra_query: &[(String, String)],
+    extra_headers: &[(String, String)],
+) -> Result<BuiltRequest, String> {
+    let mut url = server.trim().to_string();
+    if url.is_empty() {
+        return Err("Select or enter an absolute HTTP server URL first".to_string());
+    }
+    let values: Value = if parameter_values.trim().is_empty() {
+        Value::Object(Default::default())
+    } else {
+        serde_json::from_str(parameter_values)
+            .map_err(|error| format!("Parameter values must be a JSON object: {error}"))?
+    };
+    let values = values
+        .as_object()
+        .ok_or_else(|| "Parameter values must be a JSON object".to_string())?;
+    let mut path = operation.path.clone();
+    let mut sensitive_path_values = Vec::new();
+    let mut query = Vec::new();
+    let mut headers = Vec::new();
+    let mut cookies = Vec::new();
+    for parameter in &operation.parameters {
+        let qualified = format!("{}.{}", parameter.location, parameter.name);
+        let value = values.get(&qualified).or_else(|| values.get(&parameter.name));
+        let Some(value) = value else {
+            if parameter.required {
+                return Err(format!("Missing required {} parameter `{}`", parameter.location, parameter.name));
+            }
+            continue;
+        };
+        let (value, serialized_pairs) = if parameter.location == "path" {
+            (serialize_path_parameter(parameter, value)?, Vec::new())
+        } else {
+            serialize_parameter(parameter, value)?
+        };
+        match parameter.location.as_str() {
+            "path" => {
+                if is_sensitive_name(&parameter.name) && !value.is_empty() {
+                    sensitive_path_values.push(value.clone());
+                }
+                path = path.replace(&format!("{{{}}}", parameter.name), &value);
+            }
+            "query" => query.extend(serialized_pairs),
+            "header" => headers.push((parameter.name.clone(), value)),
+            "cookie" => {
+                HeaderName::from_bytes(parameter.name.as_bytes())
+                    .map_err(|error| format!("Invalid cookie parameter name: {error}"))?;
+                cookies.extend(serialized_pairs.into_iter().map(|(name, value)| {
+                    format!("{}={}", name, encode_cookie_value(&value))
+                }));
+            }
+            _ => {}
+        }
+    }
+    if path.contains('{') {
+        return Err("A path template parameter has no matching parameter definition".to_string());
+    }
+    let base = Url::parse(&url).map_err(|error| format!("Invalid server URL: {error}"))?;
+    if !matches!(base.scheme(), "http" | "https") {
+        return Err("Only HTTP and HTTPS server URLs are supported".to_string());
+    }
+    if !path.starts_with('/') {
+        path.insert(0, '/');
+    }
+    url = format!("{}{}", url.trim_end_matches('/'), path);
+    let mut url = Url::parse(&url).map_err(|error| format!("Invalid request URL: {error}"))?;
+    let mut request_headers = Vec::new();
+    for (name, value) in headers {
+        request_headers.push((
+            HeaderName::from_bytes(name.as_bytes()).map_err(|error| format!("Invalid header name: {error}"))?,
+            HeaderValue::from_str(&value).map_err(|error| format!("Invalid header value: {error}"))?,
+        ));
+    }
+    match auth {
+        AuthInput::None => {}
+        AuthInput::Bearer(token) if !token.trim().is_empty() => {
+            let value = format!("Bearer {}", token.trim());
+            request_headers.push((
+                HeaderName::from_static("authorization"),
+                HeaderValue::from_str(&value).map_err(|error| format!("Invalid bearer token: {error}"))?,
+            ));
+        }
+        AuthInput::Basic(credentials) if !credentials.is_empty() => {
+            if !credentials.contains(':') {
+                return Err("Basic auth must use username:password format".to_string());
+            }
+            let value = format!("Basic {}", STANDARD.encode(credentials));
+            request_headers.push((
+                HeaderName::from_static("authorization"),
+                HeaderValue::from_str(&value).map_err(|error| format!("Invalid basic credentials: {error}"))?,
+            ));
+        }
+        AuthInput::ApiKey { location, name, value } if !value.is_empty() => {
+            if name.trim().is_empty() {
+                return Err("API-key name cannot be empty".to_string());
+            }
+            match location {
+                "header" => request_headers.push((
+                    HeaderName::from_bytes(name.as_bytes())
+                        .map_err(|error| format!("Invalid API-key header name: {error}"))?,
+                    HeaderValue::from_str(value)
+                        .map_err(|error| format!("Invalid API-key header value: {error}"))?,
+                )),
+                "query" => query.push((name.to_string(), value.to_string())),
+                "cookie" => {
+                    HeaderName::from_bytes(name.as_bytes())
+                        .map_err(|error| format!("Invalid API-key cookie name: {error}"))?;
+                    cookies.push(format!("{}={}", name, encode_cookie_value(value)));
+                }
+                _ => return Err("API-key location must be header, query, or cookie".to_string()),
+            }
+        }
+        AuthInput::Bearer(_) | AuthInput::Basic(_) | AuthInput::ApiKey { .. } => {}
+    }
+    for (name, value) in extra_query {
+        if !name.trim().is_empty() {
+            query.push((name.clone(), value.clone()));
+        }
+    }
+    for (name, value) in extra_headers {
+        if name.trim().is_empty() {
+            continue;
+        }
+        request_headers.push((
+            HeaderName::from_bytes(name.as_bytes())
+                .map_err(|error| format!("Invalid header name `{name}`: {error}"))?,
+            HeaderValue::from_str(value)
+                .map_err(|error| format!("Invalid header value for `{name}`: {error}"))?,
+        ));
+    }
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
+    if !cookies.is_empty() {
+        request_headers.push((
+            HeaderName::from_static("cookie"),
+            HeaderValue::from_str(&cookies.join("; ")).map_err(|error| format!("Invalid cookie value: {error}"))?,
+        ));
+    }
+    let body = (!body.trim().is_empty()).then(|| body.to_string());
+    if body.is_none()
+        && operation
+            .request_body
+            .as_ref()
+            .and_then(|request_body| request_body.get("required"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        return Err("This operation requires a request body".to_string());
+    }
+    if body.is_some() && !request_headers.iter().any(|(name, _)| name == "content-type") {
+        let content_type = if content_type.trim().is_empty() {
+            "application/json"
+        } else {
+            content_type.trim()
+        };
+        request_headers.push((
+            HeaderName::from_static("content-type"),
+            HeaderValue::from_str(content_type).map_err(|error| format!("Invalid content type: {error}"))?,
+        ));
+    }
+    let method = Method::from_bytes(operation.method.as_bytes())
+        .map_err(|error| format!("Unsupported HTTP method: {error}"))?;
+    let safe_url = safe_request_url(&url, &sensitive_path_values);
+    Ok(BuiltRequest { method, url, safe_url, headers: request_headers, body })
+}
+
+
+/// Replace `{{var}}` placeholders using the supplied environment variables.
+pub fn substitute_env_vars(input: &str, variables: &[(String, String)]) -> String {
+    if variables.is_empty() || !input.contains("{{") {
+        return input.to_string();
+    }
+    let mut output = input.to_string();
+    for (key, value) in variables {
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let token = format!("{{{{{key}}}}}");
+        if output.contains(&token) {
+            output = output.replace(&token, value);
+        }
+    }
+    output
+}
+
+
+pub fn redact_sensitive_url(url: &Url) -> String {
+    let mut redacted = url.clone();
+    redacted.set_fragment(None);
+    if !redacted.username().is_empty() {
+        let _ = redacted.set_username("<REDACTED>");
+    }
+    if redacted.password().is_some() {
+        let _ = redacted.set_password(Some("<REDACTED>"));
+    }
+    let query = redacted
+        .query_pairs()
+        .map(|(name, value)| {
+            let value = if is_sensitive_name(&name) {
+                "<REDACTED>".to_string()
+            } else {
+                value.into_owned()
+            };
+            (name.into_owned(), value)
+        })
+        .collect::<Vec<_>>();
+    if !query.is_empty() {
+        redacted.set_query(None);
+        redacted.query_pairs_mut().extend_pairs(query);
+    }
+    let segments = redacted
+        .path_segments()
+        .map(|segments| segments.map(str::to_string).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if !segments.is_empty() {
+        let mut safe_segments = segments.clone();
+        for index in 1..segments.len() {
+            if is_sensitive_name(&segments[index - 1]) || looks_like_path_token(&segments[index]) {
+                safe_segments[index] = "%3CREDACTED%3E".to_string();
+            }
+        }
+        let prefix = &redacted[..url::Position::BeforePath];
+        let suffix = &redacted[url::Position::AfterPath..];
+        redacted = Url::parse(&format!("{prefix}{}{suffix}", safe_segments.join("/")))
+            .unwrap_or(redacted);
+    }
+    redacted.to_string()
+}
+
+pub fn safe_url_for_display(value: &str) -> String {
+    Url::parse(value)
+        .map(|url| redact_sensitive_url(&url))
+        .unwrap_or_else(|_| "<invalid URL>".to_string())
+}
+
+fn looks_like_path_token(segment: &str) -> bool {
+    let segment = segment.trim_matches(|character: char| !character.is_ascii_alphanumeric());
+    segment.len() >= 32
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+
+fn parameter_string(value: &Value) -> String {
+    value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string())
+}
+
+fn serialize_path_parameter(parameter: &Parameter, value: &Value) -> Result<String, String> {
+    let name = encode_path_segment(&parameter.name);
+    let values = value
+        .as_array()
+        .map(|values| {
+            values
+                .iter()
+                .map(|value| encode_path_segment(&parameter_string(value)))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let object = value.as_object();
+    let object_values = |explode: bool, separator: &str| {
+        let Some(object) = object else {
+            return String::new();
+        };
+        if explode {
+            object
+                .iter()
+                .map(|(key, value)| {
+                    format!(
+                        "{}={}",
+                        encode_path_segment(key),
+                        encode_path_segment(&parameter_string(value))
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(separator)
+        } else {
+            object
+                .iter()
+                .flat_map(|(key, value)| {
+                    [
+                        encode_path_segment(key),
+                        encode_path_segment(&parameter_string(value)),
+                    ]
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        }
+    };
+
+    match parameter.style.as_str() {
+        "simple" => {
+            if object.is_some() {
+                Ok(object_values(parameter.explode, ","))
+            } else if matches!(value, Value::Array(_)) {
+                Ok(values.join(","))
+            } else {
+                Ok(encode_path_segment(&parameter_string(value)))
+            }
+        }
+        "label" => {
+            let serialized = if object.is_some() {
+                object_values(parameter.explode, ".")
+            } else if matches!(value, Value::Array(_)) {
+                values.join(if parameter.explode { "." } else { "," })
+            } else {
+                encode_path_segment(&parameter_string(value))
+            };
+            Ok(format!(".{serialized}"))
+        }
+        "matrix" => {
+            let serialized = if object.is_some() {
+                if parameter.explode {
+                    object_values(true, ";")
+                } else {
+                    format!("{name}={}", object_values(false, ","))
+                }
+            } else if matches!(value, Value::Array(_)) {
+                if parameter.explode {
+                    values
+                        .iter()
+                        .map(|value| format!("{name}={value}"))
+                        .collect::<Vec<_>>()
+                        .join(";")
+                } else {
+                    format!("{name}={}", values.join(","))
+                }
+            } else {
+                format!("{name}={}", encode_path_segment(&parameter_string(value)))
+            };
+            Ok(format!(";{serialized}"))
+        }
+        _ => Err(format!(
+            "Unsupported path parameter style `{}` for `{}`",
+            parameter.style, parameter.name
+        )),
+    }
+}
+
+fn serialize_parameter(parameter: &Parameter, value: &Value) -> Result<(String, Vec<(String, String)>), String> {
+    let name = &parameter.name;
+    let values = match value {
+        Value::Array(values) => values.iter().map(parameter_string).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let object = value.as_object();
+    let joined = |separator: &str| values.join(separator);
+    let object_pairs = |explode: bool, separator: &str| {
+        let Some(object) = object else {
+            return String::new();
+        };
+        let fields = object
+            .iter()
+            .map(|(key, value)| format!("{key}={}", parameter_string(value)))
+            .collect::<Vec<_>>();
+        if explode {
+            fields.join(separator)
+        } else {
+            object
+                .iter()
+                .flat_map(|(key, value)| [key.clone(), parameter_string(value)])
+                .collect::<Vec<_>>()
+                .join(",")
+        }
+    };
+
+    match (parameter.location.as_str(), parameter.style.as_str()) {
+        ("query" | "cookie", "form") => {
+            let pairs = if parameter.explode {
+                if let Value::Array(values) = value {
+                    values
+                        .iter()
+                        .map(|value| (name.clone(), parameter_string(value)))
+                        .collect()
+                } else if let Some(object) = object {
+                    object
+                        .iter()
+                        .map(|(key, value)| (key.clone(), parameter_string(value)))
+                        .collect()
+                } else {
+                    vec![(name.clone(), parameter_string(value))]
+                }
+            } else {
+                let serialized = if object.is_some() {
+                    object_pairs(false, ",")
+                } else if matches!(value, Value::Array(_)) {
+                    joined(",")
+                } else {
+                    parameter_string(value)
+                };
+                vec![(name.clone(), serialized)]
+            };
+            Ok((String::new(), pairs))
+        }
+        ("query", "deepObject") => {
+            let Some(object) = object else {
+                return Err(format!("deepObject parameter `{name}` must be an object"));
+            };
+            Ok((
+                String::new(),
+                object
+                    .iter()
+                    .map(|(key, value)| (format!("{name}[{key}]"), parameter_string(value)))
+                    .collect(),
+            ))
+        }
+        ("query", "spaceDelimited" | "pipeDelimited") => {
+            let separator = if parameter.style == "spaceDelimited" { " " } else { "|" };
+            if !matches!(value, Value::Array(_)) {
+                return Err(format!("{} parameter `{name}` must be an array", parameter.style));
+            }
+            Ok((
+                String::new(),
+                vec![(name.clone(), joined(separator))],
+            ))
+        }
+        ("header", "simple") => {
+            let serialized = if object.is_some() {
+                object_pairs(parameter.explode, ",")
+            } else if matches!(value, Value::Array(_)) {
+                joined(",")
+            } else {
+                parameter_string(value)
+            };
+            Ok((serialized, Vec::new()))
+        }
+        _ => Err(format!(
+            "Unsupported {} parameter style `{}` for `{name}`",
+            parameter.location, parameter.style
+        )),
+    }
+}
+
+
+fn encode_path_segment(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+fn encode_cookie_value(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+                (byte as char).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
+
+pub(super) fn is_sensitive_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase().replace(['-', '_'], "");
+    name == "cookie"
+        || name == "setcookie"
+        || name.contains("authorization")
+        || name.contains("token")
+        || name.contains("secret")
+        || name.contains("password")
+        || name.contains("apikey")
+        || name.contains("key")
+        || name.contains("credential")
+}
+
+fn safe_request_url(url: &Url, sensitive_path_values: &[String]) -> String {
+    let mut safe_path = url.path().to_string();
+    for value in sensitive_path_values {
+        safe_path = safe_path.replace(value, "%3CREDACTED%3E");
+    }
+    let prefix = &url[..url::Position::BeforePath];
+    let suffix = &url[url::Position::AfterPath..];
+    let safe_url = format!("{prefix}{safe_path}{suffix}");
+    let safe_url = Url::parse(&safe_url).unwrap_or_else(|_| url.clone());
+    redact_sensitive_url(&safe_url)
+}
+
+pub(super) fn redact_json_body(body: &str) -> Option<String> {
+    fn redact(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                for (name, value) in object.iter_mut() {
+                    if is_sensitive_name(name) {
+                        *value = Value::String("<REDACTED>".to_string());
+                    } else {
+                        redact(value);
+                    }
+                }
+            }
+            Value::Array(values) => values.iter_mut().for_each(redact),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::from_str::<Value>(body).ok()?;
+    redact(&mut value);
+    serde_json::to_string_pretty(&value).ok()
+}
+

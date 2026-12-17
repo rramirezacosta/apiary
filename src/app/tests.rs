@@ -1609,6 +1609,31 @@ fn multi_language_snippets_include_fetch_go_rust_and_redact_secrets() {
 }
 
 #[test]
+fn parses_cli_startup_arguments_and_file_uris() {
+    use super::{parse_startup_args, CliAction, StartupTarget};
+    use std::path::PathBuf;
+
+    assert_eq!(parse_startup_args(["--help"]), CliAction::Help);
+    assert_eq!(parse_startup_args(["-V"]), CliAction::Version);
+    assert_eq!(
+        parse_startup_args([
+            "-psn_0_12345",
+            "specs/petstore.yaml",
+            "https://example.com/openapi.json",
+            "file:///tmp/demo.yaml",
+            "--",
+            "-literal.yaml",
+        ]),
+        CliAction::Run(vec![
+            StartupTarget::File(PathBuf::from("specs/petstore.yaml")),
+            StartupTarget::Url("https://example.com/openapi.json".to_string()),
+            StartupTarget::File(PathBuf::from("/tmp/demo.yaml")),
+            StartupTarget::File(PathBuf::from("-literal.yaml")),
+        ])
+    );
+}
+
+#[test]
 fn separate_editor_theme_paints_distinct_editor_background() {
     use super::{apply_theme_preset, Workspace};
     use crate::theme::ThemePreset;
