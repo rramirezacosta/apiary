@@ -37,19 +37,19 @@ fn setting_matches(
         .all(|word| haystack.contains(word))
 }
 
-/// Reusable `-` / value / `+` stepper + compact numeric text input.
+/// Reusable `-` / editable value / `+` numeric stepper (no duplicate value pill).
 #[allow(clippy::too_many_arguments)]
 fn numeric_stepper(
     id_prefix: &'static str,
     input: &Entity<InputState>,
     aria_label: String,
-    value_label: String,
+    _value_label: String,
     can_decrement: bool,
     can_increment: bool,
     disabled: bool,
     on_decrement: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_increment: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    theme: &Theme,
+    _theme: &Theme,
 ) -> AnyElement {
     h_flex()
         .items_center()
@@ -65,19 +65,13 @@ fn numeric_stepper(
                 .on_click(on_decrement),
         )
         .child(
-            div()
-                .min_w(px(64.))
-                .px_2()
-                .py_1()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .text_center()
-                .font_family(theme.mono_font_family.clone())
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(value_label),
+            div().w(px(96.)).child(
+                Input::new(input)
+                    .small()
+                    .disabled(disabled)
+                    .aria_label(aria_label.clone())
+                    .w_full(),
+            ),
         )
         .child(
             Button::new(format!("{id_prefix}-inc"))
@@ -87,15 +81,6 @@ fn numeric_stepper(
                 .disabled(disabled || !can_increment)
                 .accessibility_label(format!("Increase {aria_label}"))
                 .on_click(on_increment),
-        )
-        .child(
-            div().w(px(92.)).child(
-                Input::new(input)
-                    .small()
-                    .disabled(disabled)
-                    .aria_label(aria_label)
-                    .w_full(),
-            ),
         )
         .into_any_element()
 }
@@ -1368,6 +1353,7 @@ impl Workspace {
                 )),
                 Switch::new("settings-follow-redirects")
                     .checked(follow_redirects)
+                    .accessibility_label(ui_text(&ui_language, "Follow HTTP redirects"))
                     .on_click(move |checked, _, cx| {
                         let _ = toggle_ws.update(cx, |this, cx| {
                             this.set_follow_redirects(*checked, cx);
@@ -1387,6 +1373,10 @@ impl Workspace {
                 )),
                 Switch::new("settings-insecure-localhost-tls")
                     .checked(allow_insecure_localhost_tls)
+                    .accessibility_label(ui_text(
+                        &ui_language,
+                        "Allow self-signed TLS on localhost",
+                    ))
                     .on_click(move |checked, _, cx| {
                         let _ = toggle_ws.update(cx, |this, cx| {
                             this.set_allow_insecure_localhost_tls(*checked, cx);
@@ -1656,9 +1646,10 @@ impl Workspace {
                     menu = menu.item(
                         PopupMenuItem::new(label)
                             .checked(selected)
-                            .on_click(move |_, _, cx| {
-                                let _ = workspace
-                                    .update(cx, |this, cx| this.on_set_ui_language(code, cx));
+                            .on_click(move |_, window, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.on_set_ui_language(code, window, cx)
+                                });
                             }),
                     );
                 }
@@ -1854,6 +1845,18 @@ fn section_matches(section: SettingsSection, query: &str, ui_language: &str) -> 
                 "Request timeout",
                 "Maximum time to wait for an API response. Choose 1–300 seconds.",
                 "http request timeout seconds network",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Follow HTTP redirects",
+                "Automatically follow 3xx redirect responses when sending API requests.",
+                "redirect 3xx http follow",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Allow self-signed TLS on localhost",
+                "Skip TLS certificate verification only for https://localhost and 127.0.0.1.",
+                "tls ssl certificate self-signed localhost 127.0.0.1 insecure https",
             )
         }
         SettingsSection::Advanced => {

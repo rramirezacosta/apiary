@@ -227,7 +227,7 @@ pub(super) fn save_settings(settings: &AppSettings) {
 
 impl Workspace {
         /// Persist the Vim ambiguous-mapping timeout from its input.
-        pub(super) fn apply_vim_timeout(&mut self, cx: &mut Context<Self>) {
+        pub(super) fn apply_vim_timeout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
             let raw = self.vim_timeout_input.read(cx).value().trim().to_string();
             let value = if raw.is_empty() {
                 self.settings.vim_timeout_ms
@@ -248,6 +248,10 @@ impl Workspace {
                     }
                 }
             };
+            self.vim_timeout_input.update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+                state.set_placeholder(format!("{value} ms"), window, cx);
+            });
             if value == self.settings.vim_timeout_ms {
                 return;
             }
@@ -264,7 +268,7 @@ impl Workspace {
             cx.refresh_windows();
         }
 
-        pub(super) fn apply_limits(&mut self, cx: &mut Context<Self>) {
+        pub(super) fn apply_limits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
             let validation_limit = self.validation_limit_input.read(cx).value().trim().to_string();
             let timeout = self.timeout_input.read(cx).value().trim().to_string();
             let validation_limit = if validation_limit.is_empty() {
@@ -321,6 +325,15 @@ impl Workspace {
                 cx.refresh_windows();
                 return;
             };
+            let seconds_suffix = ui_text(&self.settings.ui_language, "seconds");
+            self.validation_limit_input.update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+                state.set_placeholder(format!("{validation_limit} MiB"), window, cx);
+            });
+            self.timeout_input.update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+                state.set_placeholder(format!("{timeout} {seconds_suffix}"), window, cx);
+            });
             if validation_limit == self.settings.validation_limit_mb
                 && timeout == self.settings.request_timeout_seconds
             {
@@ -363,7 +376,7 @@ impl Workspace {
             cx.refresh_windows();
         }
 
-        pub(super) fn apply_editor_appearance(&mut self, cx: &mut Context<Self>) {
+        pub(super) fn apply_editor_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
             let in_range = |raw: &str, minimum: usize, maximum: usize| {
                 raw.trim().is_empty()
                     || raw
@@ -414,6 +427,14 @@ impl Workspace {
                 return;
             };
 
+            self.editor_font_size_input.update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+                state.set_placeholder(format!("{font_size} px"), window, cx);
+            });
+            self.editor_line_spacing_input.update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+                state.set_placeholder(format!("{line_spacing}%"), window, cx);
+            });
             if font_size == self.settings.editor_font_size
                 && line_spacing == self.settings.editor_line_spacing_percent
             {
@@ -468,10 +489,8 @@ impl Workspace {
                 } else {
                     "Vim mode enabled".to_string()
                 }
-            } else if self.settings.ui_language == "es" {
-                "Modo Vim desactivado".to_string()
             } else {
-                "Vim mode disabled".to_string()
+                ui_text(&self.settings.ui_language, "Vim mode disabled")
             };
             cx.notify();
             cx.refresh_windows();
@@ -508,6 +527,14 @@ impl Workspace {
                     state.set_line_number(show_line_numbers, window, cx);
                 });
             }
+            for tab in &self.request_tabs {
+                tab.body_input.update(cx, |state, cx| {
+                    state.set_line_number(show_line_numbers, window, cx);
+                });
+                tab.response_input.update(cx, |state, cx| {
+                    state.set_line_number(show_line_numbers, window, cx);
+                });
+            }
             save_settings(&self.settings);
             self.status = ui_text(
                 &self.settings.ui_language,
@@ -521,9 +548,44 @@ impl Workspace {
             cx.refresh_windows();
         }
 
-        pub(super) fn on_set_ui_language(&mut self, language: &str, cx: &mut Context<Self>) {
+        pub(super) fn on_set_ui_language(
+            &mut self,
+            language: &str,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
             self.settings.ui_language = language.to_string();
             save_settings(&self.settings);
+            self.operation_filter.update(cx, |state, cx| {
+                state.set_placeholder(ui_text(language, "Search endpoints"), window, cx);
+            });
+            self.schema_filter.update(cx, |state, cx| {
+                state.set_placeholder(ui_text(language, "Search schemas"), window, cx);
+            });
+            self.endpoint_list_filter.update(cx, |state, cx| {
+                state.set_placeholder(ui_text(language, "Filter endpoints…"), window, cx);
+            });
+            self.settings_search_input.update(cx, |state, cx| {
+                state.set_placeholder(ui_text(language, "Search settings…"), window, cx);
+            });
+            self.settings_theme_filter.update(cx, |state, cx| {
+                state.set_placeholder(ui_text(language, "Filter themes…"), window, cx);
+            });
+            self.problems_filter.update(cx, |state, cx| {
+                state.set_placeholder(ui_text(language, "Filter problems…"), window, cx);
+            });
+            self.quick_jump_input.update(cx, |state, cx| {
+                state.set_placeholder(
+                    ui_text(language, "Jump to endpoint, schema, tab, or command…"),
+                    window,
+                    cx,
+                );
+            });
+            let seconds_suffix = ui_text(language, "seconds");
+            let timeout = self.settings.request_timeout_seconds;
+            self.timeout_input.update(cx, |state, cx| {
+                state.set_placeholder(format!("{timeout} {seconds_suffix}"), window, cx);
+            });
             let native_name = if language == "pseudo" {
                 "⟦Pseudo⟧".to_string()
             } else {
@@ -1180,9 +1242,64 @@ impl Workspace {
             if self.settings.environments.iter().any(|env| env.name == name) {
                 self.settings.active_environment = name.clone();
                 save_settings(&self.settings);
-                self.status = format!("Active environment: {name}");
+                self.status = ui_text_with(
+                    &self.settings.ui_language,
+                    "Active environment: {name}",
+                    &[("{name}", &name)],
+                );
                 cx.notify();
             }
+        }
+
+        pub(super) fn create_environment(
+            &mut self,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let name = self.new_env_name_input.read(cx).value().trim().to_string();
+            if name.is_empty() {
+                return;
+            }
+            if !self
+                .settings
+                .environments
+                .iter()
+                .any(|env| env.name.eq_ignore_ascii_case(&name))
+            {
+                self.settings.environments.push(EnvironmentProfile {
+                    name: name.clone(),
+                    variables: Vec::new(),
+                });
+            }
+            self.settings.active_environment = name.clone();
+            save_settings(&self.settings);
+            self.new_env_name_input
+                .update(cx, |state, cx| state.set_value(String::new(), window, cx));
+            self.status = ui_text_with(
+                &self.settings.ui_language,
+                "Active environment: {name}",
+                &[("{name}", &name)],
+            );
+            cx.notify();
+        }
+
+        pub(super) fn delete_environment(&mut self, name: &str, cx: &mut Context<Self>) {
+            if self.settings.environments.len() <= 1 {
+                return;
+            }
+            self.settings.environments.retain(|env| env.name != name);
+            if self.settings.active_environment == name
+                && let Some(first) = self.settings.environments.first()
+            {
+                self.settings.active_environment = first.name.clone();
+            }
+            save_settings(&self.settings);
+            self.status = ui_text_with(
+                &self.settings.ui_language,
+                "Removed environment {name}",
+                &[("{name}", name)],
+            );
+            cx.notify();
         }
 
         pub(super) fn add_env_variable(
@@ -1212,9 +1329,13 @@ impl Workspace {
                 .update(cx, |state, cx| state.set_value(String::new(), window, cx));
             self.env_var_value_input
                 .update(cx, |state, cx| state.set_value(String::new(), window, cx));
-            self.status = format!(
-                "Saved variable {{{{{key}}}}} in {}",
-                self.settings.active_environment
+            self.status = ui_text_with(
+                &self.settings.ui_language,
+                "Saved variable {key} in {env}",
+                &[
+                    ("{key}", &format!("{{{{{key}}}}}")),
+                    ("{env}", &self.settings.active_environment),
+                ],
             );
             cx.notify();
         }
@@ -1229,7 +1350,11 @@ impl Workspace {
                 env.variables.retain(|(k, _)| k != key);
             }
             save_settings(&self.settings);
-            self.status = format!("Removed variable {{{{{key}}}}}");
+            self.status = ui_text_with(
+                &self.settings.ui_language,
+                "Removed variable {key}",
+                &[("{key}", &format!("{{{{{key}}}}}"))],
+            );
             cx.notify();
         }
 }

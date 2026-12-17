@@ -415,16 +415,38 @@ impl Workspace {
                                 .child(ui_text(&ui_language, "No response headers."))
                                 .into_any_element()
                         } else {
+                            let filter_query = self
+                                .response_headers_filter
+                                .read(cx)
+                                .value()
+                                .trim()
+                                .to_lowercase();
+                            let filtered: Vec<(String, String)> = header_pairs
+                                .iter()
+                                .filter(|(name, value)| {
+                                    filter_query.is_empty()
+                                        || name.to_lowercase().contains(&filter_query)
+                                        || value.to_lowercase().contains(&filter_query)
+                                })
+                                .cloned()
+                                .collect();
                             v_flex()
                                 .w_full()
-                                .gap_0()
-                                .children(header_pairs.iter().map(|(name, value)| {
+                                .gap_2()
+                                .child(
+                                    Input::new(&self.response_headers_filter)
+                                        .small()
+                                        .aria_label(ui_text(&ui_language, "Filter headers"))
+                                        .w_full(),
+                                )
+                                .children(filtered.into_iter().enumerate().map(|(h_idx, (name, value))| {
+                                    let copy_val = format!("{name}: {value}");
                                     h_flex()
                                         .w_full()
                                         .items_start()
-                                        .gap_3()
+                                        .gap_2()
                                         .px_2()
-                                        .py_2()
+                                        .py_1p5()
                                         .rounded(cx.theme().radius)
                                         .border_b_1()
                                         .border_color(border)
@@ -432,21 +454,28 @@ impl Workspace {
                                         .child(
                                             div()
                                                 .flex_none()
-                                                .w(px(210.))
+                                                .w(px(160.))
+                                                .truncate()
                                                 .font_family(mono_font.clone())
-                                                .text_sm()
+                                                .text_xs()
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(muted_foreground)
-                                                .child(name.clone()),
+                                                .child(name),
                                         )
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
                                                 .font_family(mono_font.clone())
-                                                .text_sm()
+                                                .text_xs()
                                                 .text_color(cx.theme().foreground)
-                                                .child(value.clone()),
+                                                .child(value),
+                                        )
+                                        .child(
+                                            Clipboard::new(format!(
+                                                "copy-resp-header-{tab_id}-{h_idx}"
+                                            ))
+                                            .value(copy_val),
                                         )
                                 }))
                                 .into_any_element()
@@ -457,7 +486,10 @@ impl Workspace {
                             None => div()
                                 .text_sm()
                                 .text_color(muted_foreground)
-                                .child("Contract validation was skipped (response truncated or unavailable).")
+                                .child(ui_text(
+                                    &ui_language,
+                                    "Contract validation was skipped (response truncated or unavailable).",
+                                ))
                                 .into_any_element(),
                             Some(report) if report.issues.is_empty() => panel_card(cx.theme())
                                 .w_full()
@@ -476,23 +508,35 @@ impl Workspace {
                                         .child(
                                             div()
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .child("Response matches OpenAPI contract"),
+                                                .child(ui_text(
+                                                    &ui_language,
+                                                    "Response matches OpenAPI contract",
+                                                )),
                                         ),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(muted_foreground)
-                                        .child(format!(
-                                            "Matched status {} · media type {}",
-                                            report
-                                                .matched_status
-                                                .as_deref()
-                                                .unwrap_or("documented"),
-                                            report
-                                                .matched_content_type
-                                                .as_deref()
-                                                .unwrap_or("any")
+                                        .child(ui_text_with(
+                                            &ui_language,
+                                            "Matched status {status} · media type {media}",
+                                            &[
+                                                (
+                                                    "{status}",
+                                                    report
+                                                        .matched_status
+                                                        .as_deref()
+                                                        .unwrap_or("documented"),
+                                                ),
+                                                (
+                                                    "{media}",
+                                                    report
+                                                        .matched_content_type
+                                                        .as_deref()
+                                                        .unwrap_or("any"),
+                                                ),
+                                            ],
                                         )),
                                 )
                                 .into_any_element(),
@@ -502,10 +546,10 @@ impl Workspace {
                                 .child(
                                     Alert::warning(
                                         format!("contract-issues-summary-{tab_id}"),
-                                        format!(
-                                            "Found {} OpenAPI contract mismatch{} against this operation's response schema.",
-                                            report.issues.len(),
-                                            if report.issues.len() == 1 { "" } else { "es" }
+                                        ui_text_with(
+                                            &ui_language,
+                                            "Found {count} OpenAPI contract mismatch(es) against this operation's response schema.",
+                                            &[("{count}", &report.issues.len().to_string())],
                                         ),
                                     )
                                     .w_full(),
@@ -554,10 +598,15 @@ impl Workspace {
                             })
                             .cloned()
                             .unwrap_or_default();
+                        let started_detail = if pending {
+                            ui_text(&ui_language, "Waiting for the server response…")
+                        } else {
+                            ui_text(&ui_language, "Request dispatched to server")
+                        };
                         let entries = vec![
                             (
                                 ui_text(&ui_language, "Started"),
-                                ui_text(&ui_language, "Waiting for the server response…"),
+                                started_detail,
                                 cx.theme().blue,
                             ),
                             (

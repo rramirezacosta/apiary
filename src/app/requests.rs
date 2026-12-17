@@ -212,6 +212,9 @@ impl Workspace {
             oauth_fetching: false,
             oauth_feedback: None,
             response_raw_mode: false,
+            allow_adhoc_body: false,
+            editing_server_url: false,
+            raw_response_body: String::new(),
             request_result: String::new(),
             request_validation_message: String::new(),
             request_snippets: Vec::new(),
@@ -314,6 +317,31 @@ impl Workspace {
             (tab.document_id, tab.operation_index)
         };
         if current_document_id == document_id && current_index == index {
+            return;
+        }
+        // If another request tab is already open for this endpoint, focus it instead of duplicating.
+        if let Some(existing_id) = self
+            .request_tabs
+            .iter()
+            .find(|tab| tab.document_id == document_id && tab.operation_index == index)
+            .map(|tab| tab.id)
+        {
+            self.activate_request_tab(existing_id, cx);
+            return;
+        }
+        // Non-destructive switching: only replace the current tab if it has no response,
+        // no in-flight request, and no custom body/headers/auth edits.
+        let current_has_state = {
+            let tab = &self.request_tabs[position];
+            !tab.request_result.is_empty()
+                || tab.active_request.is_some()
+                || tab.auth_mode != "none"
+                || tab.headers.iter().any(|h| !h.name_input.read(cx).value().trim().is_empty())
+                || tab.params.iter().any(|p| p.custom)
+                || tab.allow_adhoc_body
+        };
+        if current_has_state {
+            self.open_request_tab(document_id, index, window, cx);
             return;
         }
         let Some(document_position) = self
@@ -998,14 +1026,14 @@ impl Workspace {
                         &raw_body,
                     ))
                 };
-                let mut body = raw_body;
+                let mut raw_preserved = raw_body;
                 if truncated {
-                    body.push_str("\n… response truncated at 1 MiB …");
+                    raw_preserved.push_str("\n… response truncated at 1 MiB …");
                 }
-                let body = serde_json::from_str::<serde_json::Value>(&body)
+                let body = serde_json::from_str::<serde_json::Value>(&raw_preserved)
                     .ok()
                     .and_then(|json| serde_json::to_string_pretty(&json).ok())
-                    .unwrap_or(body);
+                    .unwrap_or_else(|| raw_preserved.clone());
                 let body_size_summary = if truncated {
                     format!("at least {body_size} bytes")
                 } else {
@@ -1020,7 +1048,7 @@ impl Workspace {
                     headers,
                     body
                 );
-                Ok::<_, String>((display, status.as_u16().to_string(), contract))
+                Ok::<_, String>((display, raw_preserved, status.as_u16().to_string(), contract))
             }
             .await;
             let _ = sender.send(result);
@@ -1050,8 +1078,9 @@ impl Workspace {
                     };
                     tab.active_request = None;
                     match result {
-                        Ok((display, status, contract)) => {
+                        Ok((display, raw_body, status, contract)) => {
                             tab.request_result = display;
+                            tab.raw_response_body = raw_body;
                             tab.contract_report = contract;
                             workspace.status = ui_text_with(
                                 &workspace.settings.ui_language,
@@ -1105,10 +1134,134 @@ impl Workspace {
         {
             task.abort();
             tab.request_generation += 1;
-            tab.request_result = "Request canceled".to_string();
+            let canceled = ui_text(&self.settings.ui_language, "Request canceled");
+            tab.request_result = canceled.clone();
+            tab.raw_response_body.clear();
             tab.contract_report = None;
-            self.status = "Request canceled".to_string();
+            self.status = canceled;
             cx.notify();
+        }
+    }
+
+    pub(super) fn live_request_snippets_for_tab(
+        &self,
+        tab_id: u64,
+        cx: &App,
+    ) -> Vec<(&'static str, String)> {
+        let Some(tab) = self.request_tabs.iter().find(|tab| tab.id == tab_id) else {
+            return Vec::new();
+        };
+        let Some(document) = self.documents.iter().find(|doc| doc.id == tab.document_id) else {
+            return Vec::new();
+        };
+        let Some(operation) = document.operations.get(tab.operation_index) else {
+            return Vec::new();
+        };
+        let env_vars = self.active_env_variables();
+        let server_var_overrides: HashMap<String, String> = tab
+            .server_var_inputs
+            .iter()
+            .map(|(name, input)| (name.clone(), input.read(cx).value().trim().to_string()))
+            .collect();
+        let server_override = tab.server_input.read(cx).value().trim().to_string();
+        let documented_server = operation
+            .server_infos
+            .first()
+            .or_else(|| {
+                document
+                    .api_info
+                    .as_ref()
+                    .and_then(|info| info.server_infos.first())
+            })
+            .map(|info| info.resolve(&server_var_overrides))
+            .or_else(|| operation.servers.first().cloned())
+            .or_else(|| {
+                document
+                    .api_info
+                    .as_ref()
+                    .and_then(|info| info.servers.first())
+                    .cloned()
+            })
+            .unwrap_or_default();
+        let mut base_server = if server_override.is_empty() {
+            documented_server
+        } else {
+            let mut resolved = server_override;
+            for (name, value) in &server_var_overrides {
+                if !value.is_empty() {
+                    resolved = resolved.replace(&format!("{{{name}}}"), value);
+                }
+            }
+            resolved
+        };
+        base_server = api::substitute_env_vars(&base_server, &env_vars);
+        let mut values = serde_json::Map::new();
+        let mut custom_query = Vec::new();
+        for row in &tab.params {
+            if !row.enabled {
+                continue;
+            }
+            let val = api::substitute_env_vars(&row.value_input.read(cx).value(), &env_vars);
+            if row.custom {
+                let name = row
+                    .name_input
+                    .as_ref()
+                    .map(|input| input.read(cx).value().trim().to_string())
+                    .unwrap_or_default();
+                if !name.is_empty() {
+                    custom_query.push((name, val));
+                }
+            } else if !val.trim().is_empty() {
+                let schema = operation
+                    .parameters
+                    .iter()
+                    .find(|parameter| parameter.location == row.location && parameter.name == row.name)
+                    .map(|parameter| parameter.schema.clone())
+                    .unwrap_or(serde_json::Value::Null);
+                values.insert(
+                    format!("{}.{}", row.location, row.name),
+                    request_parameter_value(&schema, &val),
+                );
+            }
+        }
+        let parameter_values = serde_json::Value::Object(values).to_string();
+        let mut custom_headers = Vec::new();
+        for row in &tab.headers {
+            if !row.enabled {
+                continue;
+            }
+            let name = row.name_input.read(cx).value().trim().to_string();
+            let value = api::substitute_env_vars(&row.value_input.read(cx).value(), &env_vars);
+            if !name.is_empty() {
+                custom_headers.push((name, value));
+            }
+        }
+        let body = api::substitute_env_vars(&tab.body_input.read(cx).value(), &env_vars);
+        let auth_name = api::substitute_env_vars(&tab.auth_name_input.read(cx).value(), &env_vars);
+        let secret = api::substitute_env_vars(&tab.bearer_input.read(cx).value(), &env_vars);
+        let auth = match tab.auth_mode.as_str() {
+            "bearer" => AuthInput::Bearer(&secret),
+            "basic" => AuthInput::Basic(&secret),
+            location @ ("header" | "query" | "cookie") => AuthInput::ApiKey {
+                location,
+                name: &auth_name,
+                value: &secret,
+            },
+            _ => AuthInput::None,
+        };
+        let content_type = selected_request_content_type(operation, &tab.content_type);
+        match api::build_request_with_extras(
+            operation,
+            &base_server,
+            &parameter_values,
+            &body,
+            &content_type,
+            auth,
+            &custom_query,
+            &custom_headers,
+        ) {
+            Ok(built) => api::request_snippets(&built),
+            Err(_) => tab.request_snippets.clone(),
         }
     }
 

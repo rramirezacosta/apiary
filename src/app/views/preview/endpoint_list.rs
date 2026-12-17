@@ -100,42 +100,48 @@ impl Workspace {
                 .iter()
                 .all(|(tag, _)| collapsed_tags.contains(tag));
 
-        let header = h_flex()
-            .id(format!("endpoint-list-root-{document_id}"))
-            .w_full()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .py_1p5()
-            .rounded(theme.radius)
-            .cursor_pointer()
-            .hover(|this| this.bg(theme.list_hover))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(document) = this
-                    .documents
-                    .iter_mut()
-                    .find(|document| document.id == document_id)
-                {
-                    let mut tags: Vec<String> = Vec::new();
-                    for operation in &document.operations {
-                        if !tags.contains(&operation.tag) {
-                            tags.push(operation.tag.clone());
+        let root_workspace = cx.entity();
+        let header = clickable_row(
+            format!("endpoint-list-root-{document_id}"),
+            ui_text(&ui_language, "Collapse or expand all tags"),
+            theme,
+            Some(theme.list_hover),
+            move |_window, cx| {
+                let _ = root_workspace.update(cx, |this, cx| {
+                    if let Some(document) = this
+                        .documents
+                        .iter_mut()
+                        .find(|document| document.id == document_id)
+                    {
+                        let mut tags: Vec<String> = Vec::new();
+                        for operation in &document.operations {
+                            if !tags.contains(&operation.tag) {
+                                tags.push(operation.tag.clone());
+                            }
+                        }
+                        let all_collapsed =
+                            tags.iter().all(|tag| document.collapsed_tags.contains(tag));
+                        if all_collapsed {
+                            for tag in &tags {
+                                document.collapsed_tags.remove(tag);
+                            }
+                        } else {
+                            for tag in &tags {
+                                document.collapsed_tags.insert(tag.clone());
+                            }
                         }
                     }
-                    let all_collapsed =
-                        tags.iter().all(|tag| document.collapsed_tags.contains(tag));
-                    if all_collapsed {
-                        for tag in &tags {
-                            document.collapsed_tags.remove(tag);
-                        }
-                    } else {
-                        for tag in &tags {
-                            document.collapsed_tags.insert(tag.clone());
-                        }
-                    }
-                }
-                cx.notify();
-            }))
+                    cx.notify();
+                });
+            },
+        )
+        .w_full()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py_1p5()
+        .rounded(theme.radius)
+        .aria_expanded(!all_collapsed)
             .child(
                 Icon::new(if all_collapsed {
                     assets::IconName::ChevronRight
@@ -356,11 +362,7 @@ impl Workspace {
                                 .pr_2()
                                 .rounded(theme.radius)
                                 .bg(if selected {
-                                    if theme.mode == ThemeMode::Dark {
-                                        theme.accent
-                                    } else {
-                                        theme.list_active
-                                    }
+                                    theme.list_active
                                 } else {
                                     theme.transparent
                                 })
@@ -374,41 +376,44 @@ impl Workspace {
                                         .min_w(px(52.))
                                         .text_xs()
                                         .font_weight(FontWeight::BOLD)
-                                        .text_color(if selected && theme.mode == ThemeMode::Dark {
-                                            theme.accent_foreground
-                                        } else {
-                                            method_color(&method_str, theme)
-                                        })
+                                        .text_color(method_color(&method_str, theme))
                                         .child(method_str),
                                 )
                                 .child(
-                                    div()
+                                    h_flex()
                                         .flex_1()
                                         .min_w_0()
-                                        .truncate()
-                                        .text_sm()
-                                        .text_color(if selected && theme.mode == ThemeMode::Dark {
-                                            theme.accent_foreground
-                                        } else {
-                                            theme.foreground
-                                        })
-                                        .when(selected, |this| {
-                                            this.font_weight(FontWeight::SEMIBOLD)
-                                        })
-                                        .when(
-                                            deprecated
-                                                && !(selected && theme.mode == ThemeMode::Dark),
-                                            |this| {
-                                                this.text_color(muted_foreground).line_through()
-                                            },
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .max_w(px(140.))
+                                                .truncate()
+                                                .font_family(theme.mono_font_family.clone())
+                                                .text_xs()
+                                                .text_color(if deprecated {
+                                                    muted_foreground
+                                                } else {
+                                                    theme.foreground
+                                                })
+                                                .when(selected, |this| {
+                                                    this.font_weight(FontWeight::SEMIBOLD)
+                                                })
+                                                .when(deprecated, |this| this.line_through())
+                                                .child(path.clone()),
                                         )
-                                        .when(
-                                            deprecated
-                                                && selected
-                                                && theme.mode == ThemeMode::Dark,
-                                            |this| this.line_through(),
-                                        )
-                                        .child(label.clone()),
+                                        .when(label != path && !label.is_empty(), |this| {
+                                            this.child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .text_color(muted_foreground)
+                                                    .child(label.clone()),
+                                            )
+                                        }),
                                 )
                                 .into_any_element()
                             }

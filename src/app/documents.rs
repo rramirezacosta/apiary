@@ -1384,29 +1384,59 @@ impl Workspace {
 
     pub(super) fn open_url_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url_input = self.url_input.clone();
+        url_input.update(cx, |state, cx| {
+            state.focus(window, cx);
+        });
+        let error_message = cx.new(|_| String::new());
         let workspace = cx.entity();
         let ui_language = self.settings.ui_language.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let workspace = workspace.clone();
             let dialog_language = ui_language.clone();
+            let error_for_ok = error_message.clone();
+            let current_error = error_message.read(cx).clone();
             dialog
                 .title(ui_text(&dialog_language, "Open URL"))
-                .child(Input::new(&url_input).w_full())
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_1()
+                        .child(Input::new(&url_input).w_full())
+                        .when(!current_error.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().red)
+                                    .child(current_error),
+                            )
+                        }),
+                )
                 .on_ok(move |_, _, cx| {
-                    workspace.update(cx, |workspace, cx| {
-                        if workspace.url_input.read(cx).value().trim().is_empty() {
-                            workspace.status = ui_text(
+                    let empty = workspace.update(cx, |workspace, cx| {
+                        let value = workspace.url_input.read(cx).value().trim().to_string();
+                        if value.is_empty() {
+                            let message = ui_text(
                                 &workspace.settings.ui_language,
                                 "Enter a URL to open",
-                            )
-                            .to_string();
+                            );
+                            workspace.status = message.clone();
                             cx.notify();
-                            false
+                            Some(message)
                         } else {
                             workspace.open_url(cx);
-                            true
+                            None
                         }
-                    })
+                    });
+                    if let Some(message) = empty {
+                        error_for_ok.update(cx, |err, cx| {
+                            *err = message;
+                            cx.notify();
+                        });
+                        false
+                    } else {
+                        error_for_ok.update(cx, |err, _| err.clear());
+                        true
+                    }
                 })
                 .footer({
                     let cancel_label = ui_text(&dialog_language, "Cancel");
@@ -1428,9 +1458,23 @@ impl Workspace {
     }
 
     pub(super) fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((document_id, title, dirty)) = self
-            .active()
-            .map(|document| (document.id, document.title.clone(), document.dirty))
+        let Some(document_id) = self.active().map(|document| document.id) else {
+            return;
+        };
+        self.close_document_by_id(document_id, window, cx);
+    }
+
+    pub(super) fn close_document_by_id(
+        &mut self,
+        document_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((title, dirty)) = self
+            .documents
+            .iter()
+            .find(|document| document.id == document_id)
+            .map(|document| (document.title.clone(), document.dirty))
         else {
             return;
         };
@@ -1564,10 +1608,23 @@ impl Workspace {
                         .replace("{title}", &title),
                 )
                 .on_ok(move |_, window, cx| {
-                    discard_workspace.update(cx, |workspace, cx| {
-                        workspace.close_document(document_id, window, cx);
-                    });
-                    true
+                    save_workspace.update(cx, |workspace, cx| {
+                        let previous_active = workspace.active_document;
+                        if let Some(index) = workspace
+                            .documents
+                            .iter()
+                            .position(|document| document.id == document_id)
+                        {
+                            workspace.active_document = index;
+                            if workspace.save_active(window, cx) {
+                                workspace.close_document(document_id, window, cx);
+                                return true;
+                            }
+                            workspace.active_document =
+                                previous_active.min(workspace.documents.len().saturating_sub(1));
+                        }
+                        false
+                    })
                 })
                 .footer(
                     DialogFooter::new()
@@ -1576,31 +1633,22 @@ impl Workspace {
                                 .trigger(move |button| button.label(cancel_label)),
                         )
                         .child(
-                            DialogAction::new().child(
-                                Button::new("discard-document")
-                                    .danger()
-                                    .label(discard_label),
-                            ),
-                        )
-                        .child(
-                            Button::new("save-and-close-document")
-                                .primary()
-                                .label(save_label)
+                            Button::new("discard-document")
+                                .danger()
+                                .label(discard_label)
                                 .on_click(move |_, window, cx| {
-                                    save_workspace.update(cx, |workspace, cx| {
-                                        if let Some(index) = workspace
-                                            .documents
-                                            .iter()
-                                            .position(|document| document.id == document_id)
-                                        {
-                                            workspace.active_document = index;
-                                            if workspace.save_active(window, cx) {
-                                                workspace.close_document(document_id, window, cx);
-                                                window.close_dialog(cx);
-                                            }
-                                        }
+                                    discard_workspace.update(cx, |workspace, cx| {
+                                        workspace.close_document(document_id, window, cx);
+                                        window.close_dialog(cx);
                                     });
                                 }),
+                        )
+                        .child(
+                            DialogAction::new().child(
+                                Button::new("save-and-close-document")
+                                    .primary()
+                                    .label(save_label),
+                            ),
                         ),
                 )
         });
@@ -1619,7 +1667,7 @@ impl Workspace {
         else {
             return;
         };
-        self.active_document = index;
+        let previous_active = self.active_document;
         if self.active_request_document == Some(document_id) {
             self.cancel_request(cx);
         }
@@ -1642,8 +1690,14 @@ impl Workspace {
         {
             self.active_request_tab = None;
         }
-        self.active_document = index.min(self.documents.len() - 1);
-        self.status = "Closed document".to_string();
+        self.active_document = if index < previous_active {
+            previous_active.saturating_sub(1)
+        } else if index == previous_active {
+            index.min(self.documents.len().saturating_sub(1))
+        } else {
+            previous_active.min(self.documents.len().saturating_sub(1))
+        };
+        self.status = ui_text(&self.settings.ui_language, "Closed document");
         self.persist_workspace();
         self.persist_drafts(cx);
         cx.notify();
@@ -1658,20 +1712,27 @@ impl Workspace {
         let Some(active_index) = self.documents.iter().position(|document| document.id == active_id) else {
             return;
         };
-        let closing_ids = self
-            .documents
-            .iter()
-            .filter(|document| !keep_ids.contains(&document.id))
-            .map(|document| document.id)
-            .collect::<HashSet<_>>();
-        if closing_ids.is_empty() {
-            return;
+        let mut keep_after_close = keep_ids;
+        let mut skipped_dirty = 0usize;
+        let mut closing_ids = HashSet::new();
+        for document in &self.documents {
+            if !keep_after_close.contains(&document.id) {
+                if document.dirty {
+                    keep_after_close.insert(document.id);
+                    skipped_dirty += 1;
+                } else {
+                    closing_ids.insert(document.id);
+                }
+            }
         }
-        if self.documents.iter().any(|document| {
-            closing_ids.contains(&document.id) && document.dirty
-        }) {
-            self.status = "Save or discard unsaved tabs before closing them together".to_string();
-            cx.notify();
+        if closing_ids.is_empty() {
+            if skipped_dirty > 0 {
+                self.status = ui_text(
+                    &self.settings.ui_language,
+                    "Save or discard unsaved tabs before closing them together",
+                );
+                cx.notify();
+            }
             return;
         }
         if self
@@ -1680,16 +1741,17 @@ impl Workspace {
         {
             self.cancel_request(cx);
         }
-        self.documents.retain(|document| keep_ids.contains(&document.id));
+        self.documents
+            .retain(|document| keep_after_close.contains(&document.id));
         for tab in &mut self.request_tabs {
-            if !keep_ids.contains(&tab.document_id)
+            if !keep_after_close.contains(&tab.document_id)
                 && let Some(task) = tab.active_request.take()
             {
                 task.abort();
             }
         }
         self.request_tabs
-            .retain(|tab| keep_ids.contains(&tab.document_id));
+            .retain(|tab| keep_after_close.contains(&tab.document_id));
         if self
             .active_request_tab
             .is_some_and(|tab_id| !self.request_tabs.iter().any(|tab| tab.id == tab_id))
@@ -1701,7 +1763,15 @@ impl Workspace {
             .iter()
             .position(|document| document.id == active_id)
             .unwrap_or(active_index.min(self.documents.len().saturating_sub(1)));
-        self.status = "Closed other documents".to_string();
+        self.status = if skipped_dirty > 0 {
+            ui_text_with(
+                &self.settings.ui_language,
+                "Closed clean tabs; {count} unsaved tab(s) kept open",
+                &[("{count}", &skipped_dirty.to_string())],
+            )
+        } else {
+            ui_text(&self.settings.ui_language, "Closed other documents")
+        };
         self.persist_workspace();
         self.persist_drafts(cx);
         cx.notify();

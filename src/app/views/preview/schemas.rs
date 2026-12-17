@@ -22,7 +22,7 @@ impl Workspace {
             .map(|document| document.schema_display_limit)
             .unwrap_or(SCHEMA_PAGE_SIZE);
         let focused_schema = self.focused_schema.clone();
-        let filter_value = self.operation_filter.read(cx).value().to_string();
+        let filter_value = self.schema_filter.read(cx).value().to_string();
         let filter = filter_value.trim().to_lowercase();
         let muted_foreground = cx.theme().muted_foreground;
         let mut items: Vec<AnyElement> = Vec::new();
@@ -58,13 +58,13 @@ impl Workspace {
                         h_flex()
                             .w_full()
                             .gap_1()
-                            .child(Input::new(&self.operation_filter).flex_1())
+                            .child(Input::new(&self.schema_filter).flex_1())
                             .when(!filter_value.trim().is_empty(), |this| {
                                 this.child(
                                     Button::new("clear-schema-filter")
                                         .label(ui_text(&self.settings.ui_language, "Clear search"))
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.operation_filter.update(cx, |state, cx| {
+                                            this.schema_filter.update(cx, |state, cx| {
                                                 state.set_value(String::new(), window, cx);
                                             });
                                             cx.notify();
@@ -195,6 +195,78 @@ impl Workspace {
                 } else {
                     String::new()
                 };
+                let action_word = ui_text(
+                    &self.settings.ui_language,
+                    if is_collapsed { "Expand" } else { "Collapse" },
+                );
+                let toggle_aria = ui_text_with(
+                    &self.settings.ui_language,
+                    "{action} schema {name}{focused}",
+                    &[
+                        ("{action}", &action_word),
+                        ("{name}", name),
+                        ("{focused}", &focused_fragment),
+                    ],
+                );
+                let toggle_tooltip = ui_text_with(
+                    &self.settings.ui_language,
+                    "{action} schema {name}",
+                    &[("{action}", &action_word), ("{name}", name)],
+                );
+                let toggle_workspace = cx.entity();
+                let header_row = clickable_row(
+                    format!("schema-toggle-{document_id}-{name}"),
+                    toggle_aria,
+                    cx.theme(),
+                    Some(cx.theme().list_hover),
+                    move |_window, cx| {
+                        let _ = toggle_workspace.update(cx, |this, cx| {
+                            if let Some(document) = this
+                                .documents
+                                .iter_mut()
+                                .find(|document| document.id == document_id)
+                            {
+                                if !document.collapsed_schemas.remove(&schema_name) {
+                                    document.collapsed_schemas.insert(schema_name.clone());
+                                }
+                            }
+                            cx.notify();
+                        });
+                    },
+                )
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .px_2p5()
+                .py_1p5()
+                .rounded(cx.theme().radius)
+                .aria_expanded(!is_collapsed)
+                .aria_selected(is_focused)
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(toggle_tooltip.clone())
+                        .build(window, cx)
+                })
+                .child(
+                    Icon::new(if is_collapsed {
+                        assets::IconName::ChevronRight
+                    } else {
+                        assets::IconName::ChevronDown
+                    })
+                    .flex_none()
+                    .xsmall()
+                    .text_color(muted_foreground),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name.clone()),
+                );
                 let mut schema_card = panel_card(cx.theme())
                     .w_full()
                     .border_color(if is_focused { cx.theme().blue } else { cx.theme().border })
@@ -204,48 +276,7 @@ impl Workspace {
                             .w_full()
                             .items_center()
                             .gap_1()
-                            .child(
-                                Button::new(format!("schema-toggle-{document_id}-{name}"))
-                                    .label(format!("{} {}", if is_collapsed { "▸" } else { "▾" }, name))
-                                    .ghost()
-                                    .flex_1()
-                                    .selected(is_focused)
-                                    .aria_selected(is_focused)
-                                    .accessibility_label(ui_text_with(
-                                        &self.settings.ui_language,
-                                        "{action} schema {name}{focused}",
-                                        &[
-                                            (
-                                                "{action}",
-                                                if is_collapsed { "Expand" } else { "Collapse" },
-                                            ),
-                                            ("{name}", name),
-                                            (
-                                                "{focused}",
-                                                &focused_fragment,
-                                            ),
-                                        ],
-                                    ))
-                                    .tooltip(ui_text_with(
-                                        &self.settings.ui_language,
-                                        "{action} schema {name}",
-                                        &[
-                                            (
-                                                "{action}",
-                                                if is_collapsed { "Expand" } else { "Collapse" },
-                                            ),
-                                            ("{name}", name),
-                                        ],
-                                    ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(document) = this.documents.iter_mut().find(|document| document.id == document_id) {
-                                            if !document.collapsed_schemas.remove(&schema_name) {
-                                                document.collapsed_schemas.insert(schema_name.clone());
-                                            }
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
+                            .child(header_row)
                             .child({
                                 let jump_schema = name.clone();
                                 let ref_pointer = format!("#/components/schemas/{name}");
@@ -307,13 +338,25 @@ impl Workspace {
                             }),
                     );
                 if !is_collapsed && !referring_operations.is_empty() {
+                    const USED_BY_CAP: usize = 3;
+                    let used_by_key = (document_id, name.clone());
+                    let used_by_expanded = self.expanded_used_by_schemas.contains(&used_by_key);
+                    let visible_refs: &[usize] = if used_by_expanded {
+                        &referring_operations
+                    } else {
+                        &referring_operations[..referring_operations.len().min(USED_BY_CAP)]
+                    };
+                    let remaining = referring_operations.len().saturating_sub(visible_refs.len());
                     schema_card = schema_card.child(
                         v_flex()
                             .w_full()
                             .gap_1()
                             .px_2()
                             .pt_1()
-                            .children(referring_operations.iter().map(|operation_index| {
+                            .pb_1()
+                            .border_b_1()
+                            .border_color(cx.theme().border.opacity(opacity::BORDER_SUBTLE))
+                            .children(visible_refs.iter().map(|operation_index| {
                                 let operation = &operations[*operation_index];
                                 let label = ui_text_with(
                                     &self.settings.ui_language,
@@ -324,24 +367,72 @@ impl Workspace {
                                     ],
                                 );
                                 let operation_index = *operation_index;
-                                Button::new(format!("schema-use-{document_id}-{name}-{operation_index}"))
-                                    .label(label)
-                                    .ghost()
-                                    .w_full()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.navigate_to_referring_operation(
-                                            document_id,
-                                            operation_index,
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                            })),
+                                let op_workspace = cx.entity();
+                                clickable_row(
+                                    format!("schema-use-{document_id}-{name}-{operation_index}"),
+                                    label.clone(),
+                                    cx.theme(),
+                                    Some(cx.theme().list_hover),
+                                    move |window, cx| {
+                                        let _ = op_workspace.update(cx, |this, cx| {
+                                            this.navigate_to_referring_operation(
+                                                document_id,
+                                                operation_index,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                )
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(cx.theme().radius)
+                                .child(method_badge(&operation.method, cx.theme()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .text_xs()
+                                        .text_color(muted_foreground)
+                                        .child(operation.path.clone()),
+                                )
+                            }))
+                            .when(referring_operations.len() > USED_BY_CAP, |this| {
+                                let toggle_key = used_by_key.clone();
+                                let toggle_label = if used_by_expanded {
+                                    ui_text(&self.settings.ui_language, "Show fewer")
+                                } else {
+                                    ui_text_with(
+                                        &self.settings.ui_language,
+                                        "Show {count} more",
+                                        &[("{count}", &remaining.to_string())],
+                                    )
+                                };
+                                this.child(
+                                    Button::new(format!("schema-used-by-toggle-{document_id}-{name}"))
+                                        .label(toggle_label)
+                                        .ghost()
+                                        .xsmall()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if !this.expanded_used_by_schemas.remove(&toggle_key) {
+                                                this.expanded_used_by_schemas.insert(toggle_key.clone());
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
                     );
                 }
                 if !is_collapsed {
                     let schema_line_hover = cx.theme().list_hover;
                     let schema_line_radius = cx.theme().radius;
+                    let guide_color = cx.theme().border.opacity(opacity::BORDER_SUBTLE);
+                    let truncated_schema = lines.len() >= 250;
                     let visible_lines = visible_schema_tree_lines(
                         name,
                         &lines,
@@ -355,18 +446,43 @@ impl Workspace {
                             .overflow_x_scrollbar()
                             .children(visible_lines.into_iter().map(|(line_index, line, has_children, node_collapsed)| {
                                 let node_key = format!("{name}:{line_index}");
+                                let depth = crate::ui::schema_line_depth(&line);
                                 let disclosure = if has_children {
                                     let toggle_key = node_key.clone();
-                                    Button::new(format!("schema-node-{document_id}-{name}-{line_index}"))
-                                        .label(if node_collapsed { "▸" } else { "▾" })
-                                        .ghost()
-                                        .small()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.toggle_schema_node(document_id, toggle_key.clone(), cx);
-                                        }))
-                                        .into_any_element()
+                                    let toggle_ws = cx.entity();
+                                    let toggle_aria = ui_text(
+                                        &self.settings.ui_language,
+                                        if node_collapsed { "Expand" } else { "Collapse" },
+                                    );
+                                    clickable_row(
+                                        format!("schema-node-{document_id}-{name}-{line_index}"),
+                                        toggle_aria,
+                                        cx.theme(),
+                                        Some(schema_line_hover),
+                                        move |_, cx| {
+                                            let _ = toggle_ws.update(cx, |this, cx| {
+                                                this.toggle_schema_node(document_id, toggle_key.clone(), cx);
+                                            });
+                                        },
+                                    )
+                                    .flex_none()
+                                    .w(px(18.))
+                                    .h(px(18.))
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(schema_line_radius)
+                                    .child(
+                                        Icon::new(if node_collapsed {
+                                            assets::IconName::ChevronRight
+                                        } else {
+                                            assets::IconName::ChevronDown
+                                        })
+                                        .xsmall()
+                                        .text_color(muted_foreground),
+                                    )
+                                    .into_any_element()
                                 } else {
-                                    div().w(px(18.)).into_any_element()
+                                    div().flex_none().w(px(18.)).into_any_element()
                                 };
                                 let trimmed = line.trim();
                                 let line_content = if let Some(target) = trimmed.strip_prefix("→ #/components/schemas/") {
@@ -379,6 +495,7 @@ impl Workspace {
                                         Button::new(format!("schema-ref-{name}-{target}-{line_index}"))
                                             .label(format!("→ {target}"))
                                             .ghost()
+                                            .xsmall()
                                             .text_color(cx.theme().link)
                                             .tooltip(go_to_definition.clone())
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -416,21 +533,45 @@ impl Workspace {
                                             })
                                             .into_any_element()
                                     } else {
-                                        schema_code_line(line, cx.theme())
+                                        crate::ui::schema_code_line_content(line, cx.theme())
                                     }
                                 } else {
-                                    schema_code_line(line, cx.theme())
+                                    crate::ui::schema_code_line_content(line, cx.theme())
                                 };
-                                h_flex()
+                                let mut row = h_flex()
                                     .w_full()
-                                    .items_start()
-                                    .gap_1()
+                                    .items_center()
                                     .px_1()
                                     .rounded(schema_line_radius)
-                                    .hover(|this| this.bg(schema_line_hover))
-                                    .child(disclosure)
-                                    .child(line_content)
-                            })),
+                                    .hover(|this| this.bg(schema_line_hover));
+                                for _ in 0..depth {
+                                    row = row.child(
+                                        div()
+                                            .flex_none()
+                                            .w(px(space::MD))
+                                            .h(px(20.))
+                                            .border_l_1()
+                                            .border_color(guide_color),
+                                    );
+                                }
+                                row.child(disclosure).child(line_content)
+                            }))
+                            .when(truncated_schema, |this| {
+                                this.child(
+                                    div()
+                                        .mt_1()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(schema_line_radius)
+                                        .bg(cx.theme().muted)
+                                        .text_xs()
+                                        .text_color(muted_foreground)
+                                        .child(ui_text(
+                                            &self.settings.ui_language,
+                                            "Large schema preview truncated at 250 lines — open in editor to view full definition.",
+                                        )),
+                                )
+                            }),
                     );
                 }
                 if matches!(pending_scroll, Some(PreviewScrollTarget::Schema(target)) if target == name) {

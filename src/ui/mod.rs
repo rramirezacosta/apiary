@@ -708,9 +708,11 @@ pub(crate) fn visible_schema_tree_lines(
     visible
 }
 
-pub(crate) fn schema_code_line(line: String, theme: &Theme) -> AnyElement {
-    let indent = line.chars().take_while(|character| *character == ' ').count();
-    let depth = indent / 2;
+pub(crate) fn schema_line_depth(line: &str) -> usize {
+    line.chars().take_while(|character| *character == ' ').count() / 2
+}
+
+pub(crate) fn schema_code_line_content(line: String, theme: &Theme) -> AnyElement {
     let trimmed = line.trim_start();
     let mut spans: Vec<(String, Hsla)> = Vec::new();
     if let Some(reference) = trimmed.strip_prefix("→ ") {
@@ -730,6 +732,24 @@ pub(crate) fn schema_code_line(line: String, theme: &Theme) -> AnyElement {
     } else {
         spans.push((trimmed.to_string(), theme.foreground));
     }
+    h_flex()
+        .items_center()
+        .font_family(theme.mono_font_family.clone())
+        .text_sm()
+        .whitespace_nowrap()
+        .children(spans.into_iter().map(|(text, color)| {
+            div()
+                .font_family(theme.mono_font_family.clone())
+                .text_sm()
+                .whitespace_nowrap()
+                .text_color(color)
+                .child(text)
+        }))
+        .into_any_element()
+}
+
+pub(crate) fn schema_code_line(line: String, theme: &Theme) -> AnyElement {
+    let depth = schema_line_depth(&line);
     let mut row = h_flex()
         .w_full()
         .items_stretch()
@@ -742,20 +762,13 @@ pub(crate) fn schema_code_line(line: String, theme: &Theme) -> AnyElement {
         row = row.child(
             div()
                 .flex_none()
-                .w(px(space::SM))
+                .w(px(space::MD))
                 .border_l_1()
                 .border_color(theme.border.opacity(opacity::BORDER_SUBTLE)),
         );
     }
-    row.children(spans.into_iter().map(|(text, color)| {
-        div()
-            .font_family(theme.mono_font_family.clone())
-            .text_sm()
-            .whitespace_nowrap()
-            .text_color(color)
-            .child(text)
-    }))
-    .into_any_element()
+    row.child(schema_code_line_content(line, theme))
+        .into_any_element()
 }
 
 pub(crate) fn highlight_schema_details(details: &str, theme: &Theme) -> Vec<(String, Hsla)> {
@@ -847,7 +860,50 @@ pub(crate) fn parameter_row(parameter: &api::Parameter, ui_language: &str, theme
                         .unwrap_or("any"),
                     theme.cyan,
                     None,
-                )),
+                ))
+                .when_some(
+                    parameter
+                        .schema
+                        .get("format")
+                        .and_then(serde_json::Value::as_str),
+                    |this, fmt| this.child(tinted_pill(fmt, theme.blue, None)),
+                )
+                .when_some(
+                    parameter
+                        .schema
+                        .get("$ref")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|r| r.rsplit('/').next()),
+                    |this, ref_name| {
+                        this.child(tinted_pill(&format!("→ {ref_name}"), theme.magenta, None))
+                    },
+                )
+                .when_some(parameter.schema.get("default"), |this, default_val| {
+                    let formatted = format!("default: {default_val}");
+                    this.child(tinted_pill(&formatted, theme.muted_foreground, None))
+                })
+                .when_some(
+                    parameter
+                        .schema
+                        .get("enum")
+                        .and_then(serde_json::Value::as_array)
+                        .filter(|items| !items.is_empty()),
+                    |this, items| {
+                        let preview = items
+                            .iter()
+                            .take(6)
+                            .map(|item| {
+                                item.as_str()
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| item.to_string())
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" | ");
+                        let suffix = if items.len() > 6 { " …" } else { "" };
+                        let label = format!("enum: {preview}{suffix}");
+                        this.child(tinted_pill(&label, theme.yellow, None))
+                    },
+                ),
         );
     if !parameter.description.is_empty() {
         column = column.child(

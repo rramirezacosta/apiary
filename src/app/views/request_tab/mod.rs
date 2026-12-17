@@ -184,7 +184,7 @@ impl Workspace {
                                 }
                                 text
                             }
-                            None => "Custom query parameter".to_string(),
+                            None => ui_text(&ui_language, "Custom query parameter"),
                         };
                         RequestParamRowView {
                             index,
@@ -239,6 +239,24 @@ impl Workspace {
                     header_rows,
                 )
             };
+            let (tab_raw_body, editing_server_url, allow_adhoc_body) = self
+                .request_tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .map(|tab| {
+                    (
+                        tab.raw_response_body.clone(),
+                        tab.editing_server_url,
+                        tab.allow_adhoc_body,
+                    )
+                })
+                .unwrap_or_default();
+            let tab_snippets = {
+                let live = self.live_request_snippets_for_tab(tab_id, cx);
+                if live.is_empty() { tab_snippets } else { live }
+            };
+            let narrow_request_layout = window.bounds().size.width.as_f32() < breakpoint::NARROW;
+            let sidebar_collapsed = self.request_sidebar_collapsed || narrow_request_layout;
 
             let background = cx.theme().background;
             let border = cx.theme().border;
@@ -270,27 +288,43 @@ impl Workspace {
             let canceled = result_text.starts_with("Request canceled");
 
             if !result_text.is_empty() {
-                let raw_body = if summary.is_some() {
+                let pretty_body = if summary.is_some() {
                     body_text.clone()
                 } else {
                     result_text.clone()
                 };
-                let parsed_json = serde_json::from_str::<serde_json::Value>(&raw_body).ok();
-                let shown_body = if let Some(json_value) = &parsed_json {
+                let content_type_header = headers_text
+                    .lines()
+                    .find_map(|line| {
+                        line.split_once(':').and_then(|(name, value)| {
+                            name.trim()
+                                .eq_ignore_ascii_case("content-type")
+                                .then(|| value.trim().to_ascii_lowercase())
+                        })
+                    })
+                    .unwrap_or_default();
+                let parsed_json = serde_json::from_str::<serde_json::Value>(&pretty_body).ok();
+                let shown_body = if response_raw_mode && !tab_raw_body.is_empty() {
+                    tab_raw_body.clone()
+                } else if let Some(json_value) = &parsed_json {
                     if response_raw_mode {
-                        serde_json::to_string(json_value).unwrap_or_else(|_| raw_body.clone())
+                        serde_json::to_string(json_value).unwrap_or_else(|_| pretty_body.clone())
                     } else {
-                        serde_json::to_string_pretty(json_value).unwrap_or_else(|_| raw_body.clone())
+                        serde_json::to_string_pretty(json_value).unwrap_or_else(|_| pretty_body.clone())
                     }
                 } else {
-                    raw_body
+                    pretty_body
                 };
-                let language = if parsed_json.is_some() {
+                let language = if parsed_json.is_some() || content_type_header.contains("json") {
                     "json"
-                } else if headers_text.to_ascii_lowercase().contains("yaml") {
+                } else if content_type_header.contains("yaml") {
                     "yaml"
+                } else if content_type_header.contains("html") {
+                    "html"
+                } else if content_type_header.contains("xml") {
+                    "xml"
                 } else {
-                    "json"
+                    "text"
                 };
                 if response_input.read(cx).value().to_string() != shown_body {
                     response_input.update(cx, |state, cx| {
@@ -373,16 +407,28 @@ impl Workspace {
             };
             let status_metrics = parsed.metrics.clone();
 
-            let mut top_bar_servers = Vec::new();
-            for server in operation
-                .servers
+            let mut top_bar_servers: Vec<(String, String)> = Vec::new();
+            for info in operation
+                .server_infos
                 .iter()
-                .chain(api_info.iter().flat_map(|info| info.servers.iter()))
+                .chain(api_info.iter().flat_map(|info| info.server_infos.iter()))
             {
-                if !top_bar_servers.contains(server) {
-                    top_bar_servers.push(server.clone());
+                if !top_bar_servers.iter().any(|(url, _)| *url == info.url) {
+                    top_bar_servers.push((info.url.clone(), info.description.clone()));
                 }
             }
+            if top_bar_servers.is_empty() {
+                for server in operation
+                    .servers
+                    .iter()
+                    .chain(api_info.iter().flat_map(|info| info.servers.iter()))
+                {
+                    if !top_bar_servers.iter().any(|(url, _)| url == server) {
+                        top_bar_servers.push((server.clone(), String::new()));
+                    }
+                }
+            }
+            let raw_server_override = server_input.read(cx).value().trim().to_string();
             let mut curl_headers: Vec<(String, String)> = param_views
                 .iter()
                 .filter(|row| row.enabled && row.location == "header" && !row.value.trim().is_empty())
@@ -405,6 +451,21 @@ impl Workspace {
                 &body_snapshot,
             );
             let url_tooltip = url_preview.clone();
+            let effective_server_for_edit = if raw_server_override.is_empty() {
+                top_bar_servers
+                    .first()
+                    .map(|(url, _)| url.clone())
+                    .unwrap_or_default()
+            } else {
+                raw_server_override.clone()
+            };
+            let env_names: Vec<String> = self
+                .settings
+                .environments
+                .iter()
+                .map(|env| env.name.clone())
+                .collect();
+            let active_env = self.settings.active_environment.clone();
             let top_bar = h_flex()
                 .w_full()
                 .items_center()
@@ -413,6 +474,23 @@ impl Workspace {
                 .border_b_1()
                 .border_color(border)
                 .bg(muted_bg)
+                .child(
+                    Button::new(format!("request-tab-toggle-sidebar-{tab_id}"))
+                        .icon(if sidebar_collapsed {
+                            assets::IconName::PanelLeftOpen
+                        } else {
+                            assets::IconName::PanelLeftClose
+                        })
+                        .ghost()
+                        .small()
+                        .disabled(narrow_request_layout)
+                        .accessibility_label(ui_text(&ui_language, "Toggle endpoint sidebar"))
+                        .tooltip(ui_text(&ui_language, "Toggle endpoint sidebar"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.request_sidebar_collapsed = !this.request_sidebar_collapsed;
+                            cx.notify();
+                        })),
+                )
                 .child(
                     method_badge(&operation.method, cx.theme())
                         .min_w(px(72.))
@@ -423,7 +501,14 @@ impl Workspace {
                 )
                 .when(top_bar_servers.len() > 1, |this| {
                     let servers_for_menu = top_bar_servers.clone();
-                    let active_server = effective_server.clone();
+                    let active_template = if raw_server_override.is_empty() {
+                        top_bar_servers
+                            .first()
+                            .map(|(url, _)| url.clone())
+                            .unwrap_or_default()
+                    } else {
+                        raw_server_override.clone()
+                    };
                     let server_ws = workspace.clone();
                     this.child(
                         Button::new(format!("request-tab-server-picker-{tab_id}"))
@@ -433,12 +518,17 @@ impl Workspace {
                             .tooltip(ui_text(&ui_language, "Switch server URL"))
                             .accessibility_label(ui_text(&ui_language, "Switch server URL"))
                             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                                servers_for_menu.iter().fold(menu, |menu, server| {
+                                servers_for_menu.iter().fold(menu, |menu, (server, description)| {
                                     let ws = server_ws.clone();
                                     let value = server.clone();
+                                    let label = if description.trim().is_empty() {
+                                        server.clone()
+                                    } else {
+                                        format!("{server} — {}", description.trim())
+                                    };
                                     menu.item(
-                                        PopupMenuItem::new(server.clone())
-                                            .checked(active_server == *server)
+                                        PopupMenuItem::new(label)
+                                            .checked(active_template == *server)
                                             .on_click(move |_, window, app| {
                                                 let _ = ws.update(app, |this, cx| {
                                                     if let Some(tab) = this
@@ -463,38 +553,141 @@ impl Workspace {
                             }),
                     )
                 })
-                .child(
-                    div()
-                        .id(format!("request-url-preview-{tab_id}"))
-                        .flex_1()
-                        .min_w_0()
-                        .px_3()
-                        .py_2()
-                        .rounded(cx.theme().radius_lg)
-                        .border_1()
-                        .border_color(border)
-                        .bg(background)
-                        .font_family(mono_font.clone())
-                        .text_sm()
-                        .truncate()
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(url_tooltip.clone()).build(window, cx)
-                        })
-                        .child(url_preview.clone()),
-                )
-                .child(
-                    Clipboard::new(format!("copy-request-url-{tab_id}"))
-                        .label(ui_text(&ui_language, "Copy URL"))
-                        .value(url_preview.clone()),
-                )
-                .child(
-                    Clipboard::new(format!("copy-request-curl-{tab_id}"))
-                        .label(ui_text(&ui_language, "Copy cURL"))
-                        .value(curl_command.clone()),
-                )
+                .when(editing_server_url, |this| {
+                    this.child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&server_input)
+                                        .aria_label(ui_text(&ui_language, "Base URL"))
+                                        .w_full(),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(220.))
+                                    .truncate()
+                                    .font_family(mono_font.clone())
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(operation.path.clone()),
+                            )
+                            .child(
+                                Button::new(format!("request-url-edit-done-{tab_id}"))
+                                    .icon(assets::IconName::Check)
+                                    .ghost()
+                                    .small()
+                                    .accessibility_label(ui_text(&ui_language, "Done editing base URL"))
+                                    .tooltip(ui_text(&ui_language, "Done editing base URL"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(tab) =
+                                            this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+                                        {
+                                            tab.editing_server_url = false;
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                })
+                .when(!editing_server_url, |this| {
+                    this.child(
+                        div()
+                            .id(format!("request-url-preview-{tab_id}"))
+                            .flex_1()
+                            .min_w_0()
+                            .px_3()
+                            .py_2()
+                            .rounded(cx.theme().radius_lg)
+                            .border_1()
+                            .border_color(border)
+                            .bg(background)
+                            .font_family(mono_font.clone())
+                            .text_sm()
+                            .truncate()
+                            .cursor_text()
+                            .tooltip({
+                                let hint = format!(
+                                    "{url_tooltip}\n{}",
+                                    ui_text(&ui_language, "Click to edit base URL")
+                                );
+                                move |window, cx| Tooltip::new(hint.clone()).build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let server_value = effective_server_for_edit.clone();
+                                if let Some(tab) =
+                                    this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+                                {
+                                    tab.editing_server_url = true;
+                                    let input = tab.server_input.clone();
+                                    input.update(cx, |state, cx| {
+                                        if state.value().trim().is_empty() {
+                                            state.set_value(server_value, window, cx);
+                                        }
+                                        state.focus(window, cx);
+                                    });
+                                }
+                                cx.notify();
+                            }))
+                            .child(url_preview.clone()),
+                    )
+                })
+                .when(!env_names.is_empty(), |this| {
+                    let env_ws = workspace.clone();
+                    let current_env = active_env.clone();
+                    let names = env_names.clone();
+                    this.child(
+                        Button::new(format!("request-tab-env-picker-{tab_id}"))
+                            .label(if active_env.is_empty() {
+                                ui_text(&ui_language, "No environment")
+                            } else {
+                                active_env.clone()
+                            })
+                            .icon(assets::IconName::Settings2)
+                            .outline()
+                            .small()
+                            .dropdown_caret(true)
+                            .tooltip(ui_text(&ui_language, "Active environment"))
+                            .accessibility_label(ui_text(&ui_language, "Active environment"))
+                            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                                names.iter().fold(menu, |menu, name| {
+                                    let ws = env_ws.clone();
+                                    let value = name.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(name.clone())
+                                            .checked(current_env == *name)
+                                            .on_click(move |_, _, app| {
+                                                let _ = ws.update(app, |this, cx| {
+                                                    this.set_active_environment(value.clone(), cx);
+                                                });
+                                            }),
+                                    )
+                                })
+                            }),
+                    )
+                })
+                .when(!narrow_request_layout, |this| {
+                    this.child(
+                        Clipboard::new(format!("copy-request-url-{tab_id}"))
+                            .label(ui_text(&ui_language, "Copy URL"))
+                            .value(url_preview.clone()),
+                    )
+                    .child(
+                        Clipboard::new(format!("copy-request-curl-{tab_id}"))
+                            .label(ui_text(&ui_language, "Copy cURL"))
+                            .value(curl_command.clone()),
+                    )
+                })
                 .when(!tab_snippets.is_empty(), |this| {
                     let snippets_for_menu = tab_snippets.clone();
                     let snippet_ws = workspace.clone();
+                    let url_for_menu = url_preview.clone();
+                    let include_url = narrow_request_layout;
                     this.child(
                         Button::new(format!("copy-request-snippets-{tab_id}"))
                             .label(ui_text(&ui_language, "Copy as"))
@@ -502,6 +695,20 @@ impl Workspace {
                             .dropdown_caret(true)
                             .tooltip(ui_text(&ui_language, "Copy request snippet in another language"))
                             .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                                let menu = if include_url {
+                                    let ws = snippet_ws.clone();
+                                    let url = url_for_menu.clone();
+                                    menu.item(PopupMenuItem::new("URL").on_click(move |_, _, app| {
+                                        app.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                                        let _ = ws.update(app, |this, cx| {
+                                            this.status = ui_text(&this.settings.ui_language, "Copied URL");
+                                            cx.notify();
+                                        });
+                                    }))
+                                    .separator()
+                                } else {
+                                    menu
+                                };
                                 snippets_for_menu.iter().fold(menu, |menu, (lang, code)| {
                                     let code_copy = code.clone();
                                     let lang_label = *lang;
@@ -512,7 +719,11 @@ impl Workspace {
                                                 code_copy.clone(),
                                             ));
                                             let _ = ws.update(app, |this, cx| {
-                                                this.status = format!("Copied {lang_label} snippet");
+                                                this.status = ui_text_with(
+                                                    &this.settings.ui_language,
+                                                    "Copied {lang} snippet",
+                                                    &[("{lang}", lang_label)],
+                                                );
                                                 cx.notify();
                                             });
                                         },
@@ -535,6 +746,11 @@ impl Workspace {
                             &ui_language,
                             if pending { "Request in progress" } else { "Send" },
                         ))
+                        .tooltip_with_action(
+                            ui_text(&ui_language, "Send request"),
+                            &SendActiveRequest,
+                            Some(WORKSPACE_CONTEXT),
+                        )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.send_request_tab(tab_id, window, cx);
                         })),
@@ -578,6 +794,7 @@ impl Workspace {
                     param_views,
                     header_rows,
                     editor_preset,
+                    allow_adhoc_body,
                 },
                 cx,
             );
@@ -621,28 +838,39 @@ impl Workspace {
                         ),
                     )
                 })
-                .child(
-                    div()
-                        .flex_1()
+                .child(div().flex_1().min_h_0().child(if narrow_request_layout {
+                    v_flex()
+                        .size_full()
                         .min_h_0()
                         .child(
-                            h_resizable("request-tab-main")
-                                .with_state(&self.request_main_state)
-                                .child(
-                                    resizable_panel()
-                                        .size(px(280.))
-                                        .size_range(px(210.)..px(420.))
-                                        .child(endpoint_panel),
-                                )
-                                .child(
-                                    resizable_panel()
-                                        .size(px(440.))
-                                        .size_range(px(300.)..px(640.))
-                                        .child(left_panel),
-                                )
-                                .child(resizable_panel().child(right_panel)),
-                        ),
-                )
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .border_b_1()
+                                .border_color(border)
+                                .child(left_panel),
+                        )
+                        .child(div().flex_1().min_h_0().child(right_panel))
+                        .into_any_element()
+                } else {
+                    h_resizable("request-tab-main")
+                        .with_state(&self.request_main_state)
+                        .child(
+                            resizable_panel()
+                                .size(px(280.))
+                                .size_range(px(210.)..px(420.))
+                                .visible(!sidebar_collapsed)
+                                .child(endpoint_panel),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size(px(440.))
+                                .size_range(px(300.)..px(640.))
+                                .child(left_panel),
+                        )
+                        .child(resizable_panel().child(right_panel))
+                        .into_any_element()
+                }))
                 .into_any_element()
         }
 
@@ -673,6 +901,7 @@ pub(super) struct RequestLeftPaneProps {
     pub param_views: Vec<RequestParamRowView>,
     pub header_rows: Vec<(usize, bool, Entity<InputState>, Entity<InputState>, String, String)>,
     pub editor_preset: Option<ThemePreset>,
+    pub allow_adhoc_body: bool,
 }
 
 pub(super) struct RequestResponsePaneProps {

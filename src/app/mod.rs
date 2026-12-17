@@ -34,7 +34,7 @@ use gpui_kit::{
         resizable::{h_resizable, resizable_panel, ResizableState},
         switch::Switch,
         text::TextView,
-        theme::{ActiveTheme as _, Theme, ThemeMode},
+        theme::{ActiveTheme as _, Theme},
         v_flex,
         window_corner_radii,
         Disableable as _,
@@ -71,7 +71,7 @@ use crate::{
         code_block, empty_state, example_code_block, method_badge, method_color, micro_label,
         page_title, panel_card, parameter_row, request_body_media_types, required_badge,
         response_body_preview, response_code_block, response_copy_buttons, response_status_chips,
-        schema_code_line, schema_node_has_children, section_label_owned,
+        schema_node_has_children, section_label_owned,
         selected_request_content_type, settings_row,
         settings_section_header, status_chip, status_color, tab_shell,
         visible_schema_tree_lines, RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
@@ -167,6 +167,10 @@ actions!(apiary, [
     ValidateDocument,
     ValidateRemoteRefs,
     SearchDocument,
+    FindReplace,
+    SendActiveRequest,
+    NextTab,
+    PrevTab,
     TogglePreview,
     ToggleProblems,
     ToggleTheme,
@@ -245,23 +249,87 @@ mod shortcut_key {
     pub const FORMAT: &str = "alt-f";
     pub const VALIDATE: &str = "alt-v";
     pub const SEARCH: &str = "f";
+    pub const FIND_REPLACE: &str = "h";
+    pub const SEND_REQUEST: &str = "enter";
+    pub const NEXT_TAB: &str = "tab";
+    pub const PREV_TAB: &str = "shift-tab";
     pub const TOGGLE_PREVIEW: &str = "alt-p";
     pub const QUICK_JUMP: &str = "k";
     pub const SETTINGS: &str = ",";
+
+    pub const fn platform(is_mac: bool, suffix: &str) -> &'static str {
+        match (is_mac, suffix.as_bytes()) {
+            (true, b"n") => "cmd-n",
+            (false, b"n") => "ctrl-n",
+            (true, b"o") => "cmd-o",
+            (false, b"o") => "ctrl-o",
+            (true, b"s") => "cmd-s",
+            (false, b"s") => "ctrl-s",
+            (true, b"shift-s") => "cmd-shift-s",
+            (false, b"shift-s") => "ctrl-shift-s",
+            (true, b"w") => "cmd-w",
+            (false, b"w") => "ctrl-w",
+            (true, b"alt-f") => "cmd-alt-f",
+            (false, b"alt-f") => "ctrl-alt-f",
+            (true, b"alt-v") => "cmd-alt-v",
+            (false, b"alt-v") => "ctrl-alt-v",
+            (true, b"f") => "cmd-f",
+            (false, b"f") => "ctrl-f",
+            (true, b"h") => "cmd-h",
+            (false, b"h") => "ctrl-h",
+            (true, b"enter") => "cmd-enter",
+            (false, b"enter") => "ctrl-enter",
+            (true, b"tab") => "cmd-tab",
+            (false, b"tab") => "ctrl-tab",
+            (true, b"shift-tab") => "cmd-shift-tab",
+            (false, b"shift-tab") => "ctrl-shift-tab",
+            (true, b"alt-p") => "cmd-alt-p",
+            (false, b"alt-p") => "ctrl-alt-p",
+            (true, b"k") => "cmd-k",
+            (false, b"k") => "ctrl-k",
+            (true, b"shift-p") => "cmd-shift-p",
+            (false, b"shift-p") => "ctrl-shift-p",
+            (true, b",") => "cmd-,",
+            (false, b",") => "ctrl-,",
+            _ => "",
+        }
+    }
 }
 
-const SHORTCUT_ROWS: [(&str, &str); 11] = [
-    ("Quick jump", shortcut_key::QUICK_JUMP),
-    ("Settings", shortcut_key::SETTINGS),
-    ("New document", shortcut_key::NEW_DOCUMENT),
-    ("Open file", shortcut_key::OPEN_FILE),
-    ("Save", shortcut_key::SAVE),
-    ("Save as", shortcut_key::SAVE_AS),
-    ("Format document", shortcut_key::FORMAT),
-    ("Search document", shortcut_key::SEARCH),
-    ("Validate API", shortcut_key::VALIDATE),
-    ("Close document", shortcut_key::CLOSE_DOCUMENT),
-    ("Toggle preview", shortcut_key::TOGGLE_PREVIEW),
+const SHORTCUT_GROUPS: [(&str, &[(&str, &str)]); 4] = [
+    (
+        "File",
+        &[
+            ("New document", shortcut_key::NEW_DOCUMENT),
+            ("Open file", shortcut_key::OPEN_FILE),
+            ("Save", shortcut_key::SAVE),
+            ("Save as", shortcut_key::SAVE_AS),
+            ("Close tab", shortcut_key::CLOSE_DOCUMENT),
+        ],
+    ),
+    (
+        "Editor",
+        &[
+            ("Format document", shortcut_key::FORMAT),
+            ("Search", shortcut_key::SEARCH),
+            ("Find and replace", shortcut_key::FIND_REPLACE),
+            ("Validate API", shortcut_key::VALIDATE),
+        ],
+    ),
+    (
+        "Navigation",
+        &[
+            ("Quick jump", shortcut_key::QUICK_JUMP),
+            ("Toggle preview", shortcut_key::TOGGLE_PREVIEW),
+            ("Next tab", shortcut_key::NEXT_TAB),
+            ("Previous tab", shortcut_key::PREV_TAB),
+            ("Settings", shortcut_key::SETTINGS),
+        ],
+    ),
+    (
+        "Request",
+        &[("Send request", shortcut_key::SEND_REQUEST)],
+    ),
 ];
 
 /// Human-readable form of a binding suffix: `shift-s` → `Shift+S`.
@@ -272,6 +340,8 @@ fn shortcut_display(keys: &str) -> String {
             "alt" => "Alt".to_string(),
             "ctrl" => "Ctrl".to_string(),
             "cmd" => "Cmd".to_string(),
+            "enter" => "Enter".to_string(),
+            "tab" => "Tab".to_string(),
             key => key.to_uppercase(),
         })
         .collect::<Vec<_>>()
@@ -487,6 +557,9 @@ struct RequestTab {
     oauth_fetching: bool,
     oauth_feedback: Option<(bool, String)>,
     response_raw_mode: bool,
+    allow_adhoc_body: bool,
+    editing_server_url: bool,
+    raw_response_body: String,
     request_result: String,
     request_validation_message: String,
     request_snippets: Vec<(&'static str, String)>,
@@ -525,7 +598,9 @@ pub struct Workspace {
     auth_mode: String,
     auth_name_input: Entity<InputState>,
     operation_filter: Entity<InputState>,
+    schema_filter: Entity<InputState>,
     endpoint_list_filter: Entity<InputState>,
+    expanded_used_by_schemas: HashSet<(u64, String)>,
     preview_section: PreviewSection,
     method_filter: String,
     deprecated_only: bool,
@@ -544,7 +619,10 @@ pub struct Workspace {
     quick_jump_open: bool,
     quick_jump_input: Entity<InputState>,
     quick_jump_selected: usize,
+    quick_jump_scroll_handle: ScrollHandle,
     problems_filter: Entity<InputState>,
+    problems_severity_filter: Option<spec::Severity>,
+    recent_files_exist_cache: HashMap<PathBuf, bool>,
     settings_preview_editor: Entity<EditorState>,
     shortcuts_open: bool,
     pane_layout: PaneLayout,
@@ -571,6 +649,9 @@ pub struct Workspace {
     localhost_insecure_client: reqwest::Client,
     env_var_name_input: Entity<InputState>,
     env_var_value_input: Entity<InputState>,
+    new_env_name_input: Entity<InputState>,
+    response_headers_filter: Entity<InputState>,
+    request_sidebar_collapsed: bool,
     settings: AppSettings,
     file_watcher: Option<notify::RecommendedWatcher>,
     watched_directories: HashSet<PathBuf>,
@@ -599,6 +680,8 @@ pub struct Workspace {
     hovered_document_tab: Option<u64>,
     hovered_operation: Option<(u64, usize)>,
     problems_drag_origin: Option<(Point<Pixels>, f32)>,
+    preview_split_save_generation: u64,
+    shortcuts_focus_handle: FocusHandle,
     vim_globals: SharedGlobals,
     /// Deadline for the Vim error-bell flash.
     vim_bell_until: Option<Instant>,
@@ -672,37 +755,24 @@ fn relative_history_time(timestamp: u64, now: u64, language: &str) -> String {
     if timestamp == 0 {
         return String::new();
     }
-    let spanish = language == "es";
     if timestamp >= now {
-        return if spanish { "ahora mismo" } else { "just now" }.to_string();
+        return ui_text(language, "just now");
     }
     let elapsed = now - timestamp;
     if elapsed < 60 {
-        return if spanish { "ahora mismo" } else { "just now" }.to_string();
+        return ui_text(language, "just now");
     }
     if elapsed < 3_600 {
         let minutes = elapsed / 60;
-        return if spanish {
-            format!("hace {minutes} min")
-        } else {
-            format!("{minutes} min ago")
-        };
+        return ui_text_with(language, "{count} min ago", &[("{count}", &minutes.to_string())]);
     }
     if elapsed < 86_400 {
         let hours = elapsed / 3_600;
-        return if spanish {
-            format!("hace {hours} h")
-        } else {
-            format!("{hours} h ago")
-        };
+        return ui_text_with(language, "{count} h ago", &[("{count}", &hours.to_string())]);
     }
     let days = elapsed / 86_400;
     if days < 30 {
-        return if spanish {
-            format!("hace {days} d")
-        } else {
-            format!("{days} d ago")
-        };
+        return ui_text_with(language, "{count} d ago", &[("{count}", &days.to_string())]);
     }
     utc_date_from_timestamp(timestamp)
 }
@@ -927,20 +997,24 @@ fn save_drafts(drafts: &[DocumentDraft]) {
 }
 
 pub(crate) fn install_application_commands(cx: &mut App) {
-    let modifier = if cx.platform_info().is_mac() { "cmd" } else { "ctrl" };
+    let is_mac = cx.platform_info().is_mac();
     cx.bind_keys([
-        KeyBinding::new(if modifier == "cmd" { "cmd-n" } else { "ctrl-n" }, NewDocument, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(if modifier == "cmd" { "cmd-o" } else { "ctrl-o" }, OpenDocument, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(if modifier == "cmd" { "cmd-s" } else { "ctrl-s" }, SaveDocument, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(if modifier == "cmd" { "cmd-shift-s" } else { "ctrl-shift-s" }, SaveDocumentAs, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(if modifier == "cmd" { "cmd-w" } else { "ctrl-w" }, CloseDocument, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(if modifier == "cmd" { "cmd-alt-f" } else { "ctrl-alt-f" }, FormatDocument, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(if modifier == "cmd" { "cmd-alt-v" } else { "ctrl-alt-v" }, ValidateDocument, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(if modifier == "cmd" { "cmd-f" } else { "ctrl-f" }, SearchDocument, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(if modifier == "cmd" { "cmd-alt-p" } else { "ctrl-alt-p" }, TogglePreview, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(if modifier == "cmd" { "cmd-k" } else { "ctrl-k" }, OpenQuickJump, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(if modifier == "cmd" { "cmd-shift-p" } else { "ctrl-shift-p" }, OpenQuickJump, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(if modifier == "cmd" { "cmd-," } else { "ctrl-," }, ShowSettings, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::NEW_DOCUMENT), NewDocument, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::OPEN_FILE), OpenDocument, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::SAVE), SaveDocument, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::SAVE_AS), SaveDocumentAs, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::CLOSE_DOCUMENT), CloseDocument, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::FORMAT), FormatDocument, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::VALIDATE), ValidateDocument, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::SEARCH), SearchDocument, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::FIND_REPLACE), FindReplace, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::SEND_REQUEST), SendActiveRequest, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::NEXT_TAB), NextTab, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::PREV_TAB), PrevTab, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::TOGGLE_PREVIEW), TogglePreview, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::QUICK_JUMP), OpenQuickJump, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, "shift-p"), OpenQuickJump, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::SETTINGS), ShowSettings, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("escape", DismissOverlay, Some(WORKSPACE_CONTEXT)),
     ]);
 
@@ -965,10 +1039,14 @@ pub(crate) fn install_application_commands(cx: &mut App) {
             MenuItem::action("Redo", Redo),
             MenuItem::action("Format", FormatDocument),
             MenuItem::action("Find", SearchDocument),
+            MenuItem::action("Find and replace", FindReplace),
         ]),
         Menu::new("Spec").items([
             MenuItem::action("Validate", ValidateDocument),
             MenuItem::action("Validate with remote references…", ValidateRemoteRefs),
+            MenuItem::separator(),
+            MenuItem::action("Convert Swagger 2.0 to OpenAPI 3.0", ConvertSwagger2),
+            MenuItem::action("Bundle external $refs", BundleExternalRefs),
         ]),
         Menu::new("View").items([
             MenuItem::action("Quick Jump…", OpenQuickJump),
@@ -1014,9 +1092,13 @@ impl Workspace {
         let api_key_name_placeholder = ui_text(&ui_language, "API-key name");
         let auth_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(api_key_name_placeholder));
-        let endpoints_search_placeholder = ui_text(&ui_language, "Search endpoints or schemas");
+        let endpoints_search_placeholder = ui_text(&ui_language, "Search endpoints");
         let operation_filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder(endpoints_search_placeholder)
+        });
+        let schemas_search_placeholder = ui_text(&ui_language, "Search schemas");
+        let schema_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(schemas_search_placeholder)
         });
         let filter_placeholder = ui_text(&ui_language, "Filter endpoints…");
         let endpoint_list_filter =
@@ -1069,7 +1151,12 @@ impl Workspace {
         // Keep the settings page reactive to its filter inputs, and let the
         // numeric fields save on Enter or when they lose focus.
         let mut settings_subscriptions = Vec::new();
-        for input in [&settings_search_input, &settings_theme_filter, &problems_filter] {
+        for input in [
+            &settings_search_input,
+            &settings_theme_filter,
+            &problems_filter,
+            &schema_filter,
+        ] {
             settings_subscriptions.push(cx.subscribe(
                 input,
                 |_, _, event: &InputEvent, cx| {
@@ -1092,29 +1179,32 @@ impl Workspace {
             },
         ));
         for input in [&validation_limit_input, &timeout_input] {
-            settings_subscriptions.push(cx.subscribe(
+            settings_subscriptions.push(cx.subscribe_in(
                 input,
-                |this, _, event: &InputEvent, cx| {
+                window,
+                |this, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        this.apply_limits(cx);
+                        this.apply_limits(window, cx);
                     }
                 },
             ));
         }
-        settings_subscriptions.push(cx.subscribe(
+        settings_subscriptions.push(cx.subscribe_in(
             &vim_timeout_input,
-            |this, _, event: &InputEvent, cx| {
+            window,
+            |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.apply_vim_timeout(cx);
+                    this.apply_vim_timeout(window, cx);
                 }
             },
         ));
         for input in [&editor_font_size_input, &editor_line_spacing_input] {
-            settings_subscriptions.push(cx.subscribe(
+            settings_subscriptions.push(cx.subscribe_in(
                 input,
-                |this, _, event: &InputEvent, cx| {
+                window,
+                |this, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        this.apply_editor_appearance(cx);
+                        this.apply_editor_appearance(window, cx);
                     }
                 },
             ));
@@ -1160,10 +1250,19 @@ impl Workspace {
         })
         .detach();
 
-        let env_var_name_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Variable name"));
-        let env_var_value_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Variable value"));
+        let env_var_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui_text(&ui_language, "Variable name"))
+        });
+        let env_var_value_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui_text(&ui_language, "Variable value"))
+        });
+        let new_env_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui_text(&ui_language, "New environment…"))
+        });
+        let response_headers_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui_text(&ui_language, "Filter headers…"))
+        });
+        cx.observe(&response_headers_filter, |_, _, cx| cx.notify()).detach();
         let localhost_insecure_client =
             build_http_client(&settings, true).unwrap_or_else(|_| http_client.clone());
         let http_client = build_http_client(&settings, false).unwrap_or(http_client);
@@ -1183,7 +1282,9 @@ impl Workspace {
             auth_mode: "none".to_string(),
             auth_name_input,
             operation_filter,
+            schema_filter,
             endpoint_list_filter,
+            expanded_used_by_schemas: HashSet::new(),
             preview_section: PreviewSection::default(),
             method_filter: String::new(),
             deprecated_only: false,
@@ -1202,7 +1303,10 @@ impl Workspace {
             quick_jump_open: false,
             quick_jump_input,
             quick_jump_selected: 0,
+            quick_jump_scroll_handle: ScrollHandle::new(),
             problems_filter,
+            problems_severity_filter: None,
+            recent_files_exist_cache: HashMap::new(),
             settings_preview_editor,
             shortcuts_open: false,
             pane_layout: PaneLayout::Split,
@@ -1226,6 +1330,9 @@ impl Workspace {
             localhost_insecure_client,
             env_var_name_input,
             env_var_value_input,
+            new_env_name_input,
+            response_headers_filter,
+            request_sidebar_collapsed: false,
             settings,
             file_watcher,
             watched_directories,
@@ -1254,6 +1361,8 @@ impl Workspace {
             hovered_document_tab: None,
             hovered_operation: None,
             problems_drag_origin: None,
+            preview_split_save_generation: 0,
+            shortcuts_focus_handle: cx.focus_handle(),
             vim_globals: VimEngine::fresh_globals(),
             vim_bell_until: None,
             vim_timeout_generation: 0,
@@ -1336,35 +1445,95 @@ impl Workspace {
         self.open_url_dialog(window, cx);
     }
 
+    pub(super) fn document_tab_is_active(&self) -> bool {
+        !self.welcome_screen && !self.settings_tab_active && self.active_request_tab.is_none()
+    }
+
+    fn open_settings_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        self.settings_tab_open = true;
+        self.settings_tab_active = true;
+        self.settings_section = section;
+        cx.notify();
+    }
+
+    fn schedule_preview_width_save(&mut self, cx: &mut Context<Self>) {
+        self.preview_split_save_generation = self.preview_split_save_generation.wrapping_add(1);
+        let generation = self.preview_split_save_generation;
+        cx.spawn(async move |workspace, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let _ = workspace.update(cx, |this, _| {
+                if this.preview_split_save_generation == generation {
+                    save_settings(&this.settings);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn on_save(&mut self, _: &SaveDocument, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.document_tab_is_active() {
+            return;
+        }
         self.save_active(window, cx);
     }
 
     fn on_save_as(&mut self, _: &SaveDocumentAs, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.document_tab_is_active() {
+            return;
+        }
         self.save_as(window, cx);
     }
 
     fn on_export_json(&mut self, _: &ExportJson, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.document_tab_is_active() {
+            return;
+        }
         self.export("json", cx);
     }
 
     fn on_export_yaml(&mut self, _: &ExportYaml, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.document_tab_is_active() {
+            return;
+        }
         self.export("yaml", cx);
     }
 
     fn on_convert_json(&mut self, _: &ConvertToJson, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.document_tab_is_active() {
+            return;
+        }
         self.convert_active("json", window, cx);
     }
 
     fn on_convert_yaml(&mut self, _: &ConvertToYaml, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.document_tab_is_active() {
+            return;
+        }
         self.convert_active("yaml", window, cx);
     }
 
     fn on_close(&mut self, _: &CloseDocument, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_active(window, cx);
+        if self.settings_tab_active {
+            self.settings_tab_open = false;
+            self.settings_tab_active = false;
+            cx.notify();
+            return;
+        }
+        if let Some(tab_id) = self.active_request_tab {
+            self.close_request_tab(tab_id, cx);
+            return;
+        }
+        if !self.welcome_screen {
+            self.close_active(window, cx);
+        }
     }
 
     fn on_format(&mut self, _: &FormatDocument, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.document_tab_is_active() {
+            return;
+        }
         self.format_active(window, cx);
     }
 
@@ -1374,20 +1543,132 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.document_tab_is_active() {
+            return;
+        }
         self.validate_active(false, cx);
     }
 
     fn on_search_document(
         &mut self,
         _: &SearchDocument,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(editor) = self.active().map(|document| document.editor.clone()) {
+        if self.settings_tab_active {
+            self.settings_search_input.update(cx, |state, cx| {
+                state.focus(window, cx);
+            });
+            return;
+        }
+        if let Some(tab_id) = self.active_request_tab {
+            if let Some(tab) = self.request_tabs.iter().find(|tab| tab.id == tab_id) {
+                if !tab.request_result.trim().is_empty() {
+                    let response_input = tab.response_input.clone();
+                    response_input.update(cx, |state, cx| {
+                        state.open_search(false, cx);
+                    });
+                } else {
+                    self.endpoint_list_filter.update(cx, |state, cx| {
+                        state.focus(window, cx);
+                    });
+                }
+            }
+            return;
+        }
+        if !self.welcome_screen
+            && let Some(editor) = self.active().map(|document| document.editor.clone())
+        {
             editor.update(cx, |state, cx| {
                 state.open_search(false, cx);
             });
         }
+    }
+
+    fn on_find_replace(
+        &mut self,
+        _: &FindReplace,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.document_tab_is_active() {
+            return;
+        }
+        if let Some(editor) = self.active().map(|document| document.editor.clone()) {
+            editor.update(cx, |state, cx| {
+                state.open_search(true, cx);
+            });
+        }
+    }
+
+    fn on_send_active_request(
+        &mut self,
+        _: &SendActiveRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_tab_active {
+            return;
+        }
+        if let Some(tab_id) = self.active_request_tab {
+            self.send_request_tab(tab_id, window, cx);
+        }
+    }
+
+    fn cycle_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum TabRef {
+            Doc(usize),
+            Req(u64),
+            Settings,
+        }
+        let mut order: Vec<TabRef> = (0..self.documents.len()).map(TabRef::Doc).collect();
+        order.extend(self.request_tabs.iter().map(|tab| TabRef::Req(tab.id)));
+        if self.settings_tab_open {
+            order.push(TabRef::Settings);
+        }
+        if order.len() <= 1 {
+            return;
+        }
+        let current = if self.settings_tab_active {
+            TabRef::Settings
+        } else if let Some(tab_id) = self.active_request_tab {
+            TabRef::Req(tab_id)
+        } else {
+            TabRef::Doc(self.active_document)
+        };
+        let pos = order.iter().position(|entry| *entry == current).unwrap_or(0);
+        let next = if forward {
+            (pos + 1) % order.len()
+        } else if pos == 0 {
+            order.len() - 1
+        } else {
+            pos - 1
+        };
+        match order[next] {
+            TabRef::Doc(idx) => {
+                self.active_document = idx;
+                self.active_request_tab = None;
+                self.settings_tab_active = false;
+                self.persist_workspace();
+            }
+            TabRef::Req(tab_id) => {
+                self.activate_request_tab(tab_id, cx);
+                return;
+            }
+            TabRef::Settings => {
+                self.settings_tab_active = true;
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_next_tab(&mut self, _: &NextTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_tab(true, cx);
+    }
+
+    fn on_prev_tab(&mut self, _: &PrevTab, _: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_tab(false, cx);
     }
 
     fn on_validate_remote_refs(
@@ -1396,6 +1677,9 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.document_tab_is_active() {
+            return;
+        }
         self.validate_active(true, cx);
     }
 
@@ -1424,18 +1708,33 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let overlay_open = self.shortcuts_open || self.quick_jump_open;
-        if should_send_escape_to_vim(self.settings.vim_mode, overlay_open) {
-            self.on_vim_escape(window, cx);
-        } else if overlay_open {
+        if overlay_open {
             self.shortcuts_open = false;
             self.quick_jump_open = false;
             cx.notify();
+            return;
+        }
+        if !self.settings_tab_active
+            && let Some(tab_id) = self.active_request_tab
+            && self
+                .request_tabs
+                .iter()
+                .any(|tab| tab.id == tab_id && tab.active_request.is_some())
+        {
+            self.cancel_request_tab(tab_id, cx);
+            return;
+        }
+        if should_send_escape_to_vim(self.settings.vim_mode, overlay_open)
+            && self.document_tab_is_active()
+        {
+            self.on_vim_escape(window, cx);
         }
     }
 
-    fn on_show_shortcuts(&mut self, _: &ShowShortcuts, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_show_shortcuts(&mut self, _: &ShowShortcuts, window: &mut Window, cx: &mut Context<Self>) {
         self.quick_jump_open = false;
         self.shortcuts_open = true;
+        self.shortcuts_focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -1723,6 +2022,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_validate_document))
             .on_action(cx.listener(Self::on_validate_remote_refs))
             .on_action(cx.listener(Self::on_search_document))
+            .on_action(cx.listener(Self::on_find_replace))
+            .on_action(cx.listener(Self::on_send_active_request))
+            .on_action(cx.listener(Self::on_next_tab))
+            .on_action(cx.listener(Self::on_prev_tab))
             .on_action(cx.listener(Self::on_toggle_preview))
             .on_action(cx.listener(Self::on_toggle_problems))
             .on_action(cx.listener(Self::on_load_sample))
@@ -1736,10 +2039,28 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_focus_preview_pane))
             .on_action(cx.listener(Self::on_split_panes))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                if let Some(path) = paths.paths().first() {
+                for path in paths.paths() {
                     this.open_path(path, window, cx);
                 }
             }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some((origin, start_height)) = this.problems_drag_origin {
+                    let delta = (origin.y - event.position.y).as_f32();
+                    let next = (start_height + delta).clamp(110., 480.);
+                    if (this.settings.problems_panel_height - next).abs() >= 1. {
+                        this.settings.problems_panel_height = next;
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    if this.problems_drag_origin.take().is_some() {
+                        save_settings(&this.settings);
+                    }
+                }),
+            )
             .child(
                 v_flex()
                     .flex_1()
@@ -1903,10 +2224,10 @@ impl Render for Workspace {
                                             .get(1)
                                             .map(|size| size.as_f32().clamp(360., 700.))
                                         {
-                                            workspace.update(cx, |this, _| {
+                                            workspace.update(cx, |this, cx| {
                                                 if (this.settings.preview_width - width).abs() >= 1. {
                                                     this.settings.preview_width = width;
-                                                    save_settings(&this.settings);
+                                                    this.schedule_preview_width_save(cx);
                                                 }
                                             });
                                         }
@@ -2093,6 +2414,8 @@ impl Workspace {
 use self::vim_engine::{SharedGlobals, VimEngine, VimOptions};
 use self::vim_keys::{VimBlockInsert, VimMessage, VimUndoState};
 
+#[cfg(test)]
+use gpui_kit::component::theme::ThemeMode;
 #[cfg(test)]
 mod tests;
 mod vim_engine;

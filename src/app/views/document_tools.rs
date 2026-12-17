@@ -85,7 +85,7 @@ pub(crate) fn clickable_row(
         .focus_visible(move |style| {
             style
                 .rounded(radius)
-                .border_1()
+                .border_2()
                 .border_color(accent)
         })
         .on_click(move |_, window, cx| click_activate(window, cx))

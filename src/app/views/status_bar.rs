@@ -37,7 +37,33 @@ impl Workspace {
             &ui_language,
             cx.theme(),
         );
-        let editor_status = {
+        let document_active = self.document_tab_is_active();
+        let active_request_info = if !self.settings_tab_active {
+            self.active_request_tab.and_then(|tab_id| {
+                self.request_tabs.iter().find(|tab| tab.id == tab_id).map(|tab| {
+                    let parsed = if tab.request_result.trim().is_empty() {
+                        None
+                    } else {
+                        Some(parse_response(&tab.request_result))
+                    };
+                    let status_code = parsed
+                        .as_ref()
+                        .and_then(|r| r.status_code().map(str::to_string));
+                    let elapsed = parsed.as_ref().and_then(|r| r.metrics.first().cloned());
+                    let in_flight = tab.active_request.is_some();
+                    (status_code, elapsed, in_flight)
+                })
+            })
+        } else {
+            None
+        };
+        let active_env_name = self.settings.active_environment.clone();
+        let send_hint = if cx.platform_info().is_mac() {
+            "⌘Enter"
+        } else {
+            "Ctrl+Enter"
+        };
+        let editor_status = if document_active {
             let Some(editor) = self.active().map(|document| document.editor.clone()) else {
                 return div().into_any_element();
             };
@@ -63,6 +89,8 @@ impl Workspace {
             } else {
                 format!("Ln {}, Col {}", cursor.line + 1, cursor.character + 1)
             }
+        } else {
+            String::new()
         };
                 h_flex()
                     .id("status-bar")
@@ -89,7 +117,55 @@ impl Workspace {
                         h_flex()
                             .items_center()
                             .gap_2()
-                            .when(!self.welcome_screen && !self.settings_tab_active, |this| {
+                            .when_some(active_request_info, |this, (status_code, elapsed, in_flight)| {
+                                this.when(!active_env_name.is_empty(), |this| {
+                                    this.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!(
+                                                "{}: {}",
+                                                ui_text(&ui_language, "Env"),
+                                                active_env_name
+                                            )),
+                                    )
+                                })
+                                .when(in_flight, |this| {
+                                    this.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().blue)
+                                            .child(ui_text(&ui_language, "Sending…")),
+                                    )
+                                })
+                                .when_some(status_code, |this, code| {
+                                    this.child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(status_color(&code, cx.theme()))
+                                            .child(format!("HTTP {code}")),
+                                    )
+                                })
+                                .when_some(elapsed, |this, ms| {
+                                    this.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(ms),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!(
+                                            "{send_hint} {}",
+                                            ui_text(&ui_language, "Send")
+                                        )),
+                                )
+                            })
+                            .when(document_active, |this| {
                                 this.when(self.settings.vim_mode, |this| {
                                     let indicator = vim_summary
                                         .as_ref()
@@ -133,12 +209,16 @@ impl Workspace {
                                     } else {
                                         cx.theme().muted_foreground
                                     };
-                                    let vim_aria = if vim_insert {
-                                        ui_text(&ui_language, "Vim insert mode, activate to toggle Vim mode")
+                                    let vim_aria = if vim_replace {
+                                        ui_text(&ui_language, "Vim replace mode, activate to open Vim settings")
+                                    } else if vim_cmdline {
+                                        ui_text(&ui_language, "Vim command mode, activate to open Vim settings")
+                                    } else if vim_insert {
+                                        ui_text(&ui_language, "Vim insert mode, activate to open Vim settings")
                                     } else if vim_visual {
-                                        ui_text(&ui_language, "Vim visual mode, activate to toggle Vim mode")
+                                        ui_text(&ui_language, "Vim visual mode, activate to open Vim settings")
                                     } else {
-                                        ui_text(&ui_language, "Vim normal mode, activate to toggle Vim mode")
+                                        ui_text(&ui_language, "Vim normal mode, activate to open Vim settings")
                                     };
                                     let vim_workspace = cx.entity();
                                     // The command line owns the bottom row while it is
@@ -150,9 +230,12 @@ impl Workspace {
                                                 vim_aria,
                                                 cx.theme(),
                                                 None,
-                                                move |window, cx| {
+                                                move |_window, cx| {
                                                     let _ = vim_workspace.update(cx, |this, cx| {
-                                                        this.on_toggle_vim_mode(window, cx);
+                                                        this.open_settings_section(
+                                                            SettingsSection::Editor,
+                                                            cx,
+                                                        );
                                                     });
                                                 },
                                             )
@@ -239,34 +322,34 @@ impl Workspace {
                                             }
                                         }),
                                 )
-                            })
-                            .child(
-                                // Display-only: the toolbar validation control
-                                // is the single interactive Problems toggle.
-                                h_flex()
-                                    .id("validation-status")
-                                    .flex_none()
-                                    .items_center()
-                                    .gap_1()
-                                    .tooltip({
-                                        let tooltip = validation.tooltip.clone();
-                                        move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)
-                                    })
-                                    .child(
-                                        Icon::new(validation.icon)
-                                            .flex_none()
-                                            .small()
-                                            .text_color(validation.color),
-                                    )
-                                    .when(!validation.label.is_empty(), |this| {
-                                        this.child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(validation.color)
-                                                .child(validation.label.clone()),
+                                .child(
+                                    // Display-only: the toolbar validation control
+                                    // is the single interactive Problems toggle.
+                                    h_flex()
+                                        .id("validation-status")
+                                        .flex_none()
+                                        .items_center()
+                                        .gap_1()
+                                        .tooltip({
+                                            let tooltip = validation.tooltip.clone();
+                                            move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)
+                                        })
+                                        .child(
+                                            Icon::new(validation.icon)
+                                                .flex_none()
+                                                .small()
+                                                .text_color(validation.color),
                                         )
-                                    }),
-                            ),
+                                        .when(!validation.label.is_empty(), |this| {
+                                            this.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(validation.color)
+                                                    .child(validation.label.clone()),
+                                            )
+                                        }),
+                                )
+                            }),
                     )
             .into_any_element()
     }

@@ -9,16 +9,22 @@ impl Workspace {
         let focus_radius = cx.theme().radius_lg;
         let focus_ring = cx.theme().blue;
         let (sample_operations, sample_schemas) = sample_stats();
-        let recent_files = self
-            .settings
-            .recent_files
-            .iter()
-            .filter(|path| path.exists())
-            .take(6)
-            .cloned()
-            .collect::<Vec<_>>();
+        let mut recent_files = Vec::new();
+        for path in &self.settings.recent_files {
+            let exists = *self
+                .recent_files_exist_cache
+                .entry(path.clone())
+                .or_insert_with(|| path.exists());
+            if exists {
+                recent_files.push(path.clone());
+                if recent_files.len() >= 6 {
+                    break;
+                }
+            }
+        }
         v_flex()
             .size_full()
+            .overflow_y_scrollbar()
             .items_center()
             .justify_center()
             .gap_3()

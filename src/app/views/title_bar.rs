@@ -18,11 +18,26 @@ impl Workspace {
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 menu.accessibility_label(ui_text(&menu_language, "Actions"))
                     .menu(ui_text(&menu_language, "Quick jump"), Box::new(OpenQuickJump))
+                    .separator()
                     .menu(ui_text(&menu_language, "New"), Box::new(NewDocument))
                     .menu(ui_text(&menu_language, "Open"), Box::new(OpenDocument))
                     .menu(ui_text(&menu_language, "Open URL…"), Box::new(OpenUrl))
+                    .menu(ui_text(&menu_language, "Load Pet Store sample"), Box::new(LoadSample))
+                    .separator()
+                    .menu(ui_text(&menu_language, "Save"), Box::new(SaveDocument))
+                    .menu(ui_text(&menu_language, "Save As…"), Box::new(SaveDocumentAs))
+                    .menu(ui_text(&menu_language, "Export JSON…"), Box::new(ExportJson))
+                    .menu(ui_text(&menu_language, "Export YAML…"), Box::new(ExportYaml))
+                    .separator()
+                    .menu(ui_text(&menu_language, "Convert Swagger 2.0 to OpenAPI 3.0"), Box::new(ConvertSwagger2))
+                    .menu(ui_text(&menu_language, "Bundle external $refs"), Box::new(BundleExternalRefs))
+                    .separator()
+                    .menu(ui_text(&menu_language, "Toggle Problems"), Box::new(ToggleProblems))
+                    .menu(ui_text(&menu_language, "Toggle Theme"), Box::new(ToggleTheme))
+                    .separator()
                     .menu(ui_text(&menu_language, "Keyboard shortcuts"), Box::new(ShowShortcuts))
                     .menu(ui_text(&menu_language, "Settings"), Box::new(ShowSettings))
+                    .menu(ui_text(&menu_language, "About Apiary"), Box::new(ShowAbout))
             })
             .into_any_element();
         let is_maximized = window.is_maximized();
@@ -157,7 +172,7 @@ impl Workspace {
                     assets::IconName::FileCode
                 };
                 let tab_hovered = self.hovered_document_tab == Some(id);
-                let show_close = tab_hovered || active;
+                let show_close = tab_hovered || (active && !document.dirty);
                 let show_dirty_dot = document.dirty && !tab_hovered;
                 let tab_workspace = workspace_entity.clone();
                 let select_accessibility_label = if document.dirty {
@@ -256,9 +271,25 @@ impl Workspace {
                     .accessibility_label(close_accessibility_label.clone())
                     .tooltip(close_accessibility_label)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.active_document = index;
-                        this.close_active(window, cx);
+                        this.close_document_by_id(id, window, cx);
                     }));
+                let trailing_slot = h_flex()
+                    .flex_none()
+                    .w(px(22.))
+                    .h(px(22.))
+                    .items_center()
+                    .justify_center()
+                    .when(show_close, |this| this.child(close_button))
+                    .when(show_dirty_dot, |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .w(px(8.))
+                                .h(px(8.))
+                                .rounded_full()
+                                .bg(dirty_color),
+                        )
+                    });
                 tab_shell(active, cx.theme())
                     .child(
                         Icon::new(tab_icon)
@@ -271,23 +302,12 @@ impl Workspace {
                             }),
                     )
                     .child(select_button)
-                    .when(show_dirty_dot, |this| {
-                        this.child(
-                            div()
-                                .flex_none()
-                                .w(px(8.))
-                                .h(px(8.))
-                                .rounded_full()
-                                .bg(dirty_color),
-                        )
-                    })
-                    .when(show_close, |this| this.child(close_button))
+                    .child(trailing_slot)
                     .id(format!("document-tab-{id}"))
                     .on_mouse_down(
                         MouseButton::Middle,
                         cx.listener(move |this, _, window, cx| {
-                            this.active_document = index;
-                            this.close_active(window, cx);
+                            this.close_document_by_id(id, window, cx);
                         }),
                     )
                     .on_hover(move |hovered, _, app| {
@@ -361,6 +381,79 @@ impl Workspace {
                     .into_any_element()
             }))
             .when_some(settings_tab, |this, tab| this.child(tab));
+        let total_open_tabs =
+            self.documents.len() + self.request_tabs.len() + usize::from(self.settings_tab_open);
+        let tab_switcher_docs: Vec<(usize, String, bool)> = self
+            .documents
+            .iter()
+            .enumerate()
+            .map(|(index, doc)| (index, doc.title.clone(), doc.dirty))
+            .collect();
+        let tab_switcher_reqs: Vec<(u64, String)> = self
+            .request_tabs
+            .iter()
+            .map(|tab| (tab.id, format!("{} {}", tab.method, tab.operation_path)))
+            .collect();
+        let tab_switcher_has_settings = self.settings_tab_open;
+        let tab_switcher = (total_open_tabs >= 2).then(|| {
+            let workspace = workspace_entity.clone();
+            let switcher_language = ui_language.clone();
+            Button::new("open-tabs-switcher")
+                .icon(assets::IconName::ChevronDown)
+                .ghost()
+                .small()
+                .accessibility_label(ui_text(&ui_language, "All open tabs"))
+                .tooltip(ui_text(&ui_language, "All open tabs"))
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
+                    menu = menu.accessibility_label(ui_text(&switcher_language, "All open tabs"));
+                    for (index, title, dirty) in &tab_switcher_docs {
+                        let idx = *index;
+                        let ws = workspace.clone();
+                        let label = if *dirty {
+                            format!("{title} •")
+                        } else {
+                            title.clone()
+                        };
+                        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, app| {
+                            let _ = ws.update(app, |this, cx| {
+                                this.active_document = idx;
+                                this.active_request_tab = None;
+                                this.settings_tab_active = false;
+                                this.persist_workspace();
+                                cx.notify();
+                            });
+                        }));
+                    }
+                    if !tab_switcher_reqs.is_empty() {
+                        menu = menu.separator();
+                        for (tab_id, label) in &tab_switcher_reqs {
+                            let id = *tab_id;
+                            let ws = workspace.clone();
+                            menu = menu.item(PopupMenuItem::new(label.clone()).on_click(
+                                move |_, _, app| {
+                                    let _ = ws.update(app, |this, cx| {
+                                        this.activate_request_tab(id, cx);
+                                    });
+                                },
+                            ));
+                        }
+                    }
+                    if tab_switcher_has_settings {
+                        let ws = workspace.clone();
+                        menu = menu.separator().item(
+                            PopupMenuItem::new(ui_text(&switcher_language, "Settings")).on_click(
+                                move |_, _, app| {
+                                    let _ = ws.update(app, |this, cx| {
+                                        this.settings_tab_active = true;
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        );
+                    }
+                    menu
+                })
+        });
         let tabs = h_flex()
             .flex_1()
             .flex_shrink(1.)
@@ -379,6 +472,7 @@ impl Workspace {
                         this.new_document(window, cx);
                     })),
             )
+            .when_some(tab_switcher, |this, switcher| this.child(switcher))
             .child(
                 div()
                     .id("tab-area-drag-region")
@@ -484,32 +578,8 @@ impl Workspace {
             .bg(cx.theme().tab_bar)
             .rounded_tl(window_corners.top_left)
             .rounded_tr(window_corners.top_right)
-            .capture_any_mouse_down(
-                cx.listener(|this, event: &MouseDownEvent, _, _| {
-                    if event.button != MouseButton::Left {
-                        return;
-                    }
-                    // Capture phase: kit Buttons call prevent_default() on
-                    // press, which suppresses bubble-phase handlers on
-                    // ancestors — so the drag origin must be recorded here.
-                    // Double-click-to-maximize lives only on the empty drag
-                    // regions so fast clicks on tabs or `+` never maximize.
-                    this.title_bar_drag_origin = Some(event.position);
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| {
-                if let Some(origin) = this.title_bar_drag_origin
-                    && ((event.position.x - origin.x).abs() > px(4.)
-                        || (event.position.y - origin.y).abs() > px(4.))
-                {
-                    this.title_bar_drag_origin = None;
-                    window.start_window_move();
-                }
-            }))
-            .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, _, _| {
-                if event.button == MouseButton::Left {
-                    this.title_bar_drag_origin = None;
-                }
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
+                this.title_bar_drag_origin = None;
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| {
                 this.title_bar_drag_origin = None;

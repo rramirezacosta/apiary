@@ -5,6 +5,7 @@ use super::super::*;
 impl Workspace {
     pub(crate) fn render_history_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let request_history = self.request_history.clone();
+        let ui_language = self.settings.ui_language.clone();
         let mono_font = cx.theme().mono_font_family.clone();
         let muted_foreground = cx.theme().muted_foreground;
         let mut preview_body = v_flex();
@@ -12,13 +13,43 @@ impl Workspace {
                 v_flex()
                     .w_full()
                     .gap_2()
-                    .child(section_label_owned(ui_text(&self.settings.ui_language, "Recent requests"), cx.theme().foreground))
-                    .child(div().text_sm().text_color(muted_foreground).child(ui_text(&self.settings.ui_language, "History reopens the operation, not input values or credentials; review the request before sending.")))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .child(section_label_owned(
+                                ui_text(&ui_language, "Recent requests"),
+                                cx.theme().foreground,
+                            ))
+                            .when(!request_history.is_empty(), |this| {
+                                this.child(
+                                    Button::new("clear-preview-history")
+                                        .icon(assets::IconName::Trash)
+                                        .label(ui_text(&ui_language, "Clear history"))
+                                        .ghost()
+                                        .small()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.request_history.clear();
+                                            save_request_history(&this.request_history);
+                                            this.status = ui_text(
+                                                &this.settings.ui_language,
+                                                "Request history cleared",
+                                            );
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(div().text_sm().text_color(muted_foreground).child(ui_text(
+                        &ui_language,
+                        "Reopens the operation with saved non-sensitive request details. Credentials are never stored; review before sending.",
+                    )))
                     .when(request_history.is_empty(), |this| {
                         this.child(empty_state(
                             assets::IconName::Send,
-                            ui_text(&self.settings.ui_language, "No requests yet"),
-                            ui_text(&self.settings.ui_language, "Send a request from an endpoint to see it here."),
+                            ui_text(&ui_language, "No requests yet"),
+                            ui_text(&ui_language, "Send a request from an endpoint to see it here."),
                             Vec::new(),
                             cx.theme(),
                         ))
@@ -36,7 +67,7 @@ impl Workspace {
                         let history_relative = relative_history_time(
                             timestamp,
                             history_now,
-                            &self.settings.ui_language,
+                            &ui_language,
                         );
                         let history_status_color =
                             status_color(&status, cx.theme());
@@ -86,6 +117,21 @@ impl Workspace {
                                             .text_color(muted_foreground)
                                             .child(history_relative),
                                     ),
+                            )
+                            .child(
+                                Button::new(format!("delete-history-{timestamp}-{index}"))
+                                    .icon(assets::IconName::X)
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip(ui_text(&ui_language, "Remove"))
+                                    .accessibility_label(ui_text(&ui_language, "Remove"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if index < this.request_history.len() {
+                                            this.request_history.remove(index);
+                                            save_request_history(&this.request_history);
+                                            cx.notify();
+                                        }
+                                    })),
                             );
                         let history_radius = cx.theme().radius_lg;
                         let history_focus = cx.theme().blue;

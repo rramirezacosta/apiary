@@ -26,20 +26,13 @@ impl Workspace {
             .unwrap_or_default();
         let validation_pending =
             document.is_some_and(|document| document.validation_state.is_pending());
+        let spec_normalized = document
+            .and_then(|document| document.spec_document.as_ref())
+            .is_some_and(|spec| spec.is_normalized());
         let spec_version = document
             .and_then(|document| document.spec_document.as_ref())
-            .map(|spec| {
-                format!(
-                    "{} · {}",
-                    spec.version_label(),
-                    if spec.is_normalized() {
-                        "normalized"
-                    } else {
-                        "normalization unavailable"
-                    }
-                )
-            })
-            .unwrap_or_else(|| "Not recognized as OpenAPI".to_string());
+            .map(|spec| spec.version_label().to_string())
+            .unwrap_or_else(|| ui_text(&self.settings.ui_language, "Not recognized as OpenAPI"));
         let api_title = api_info
             .as_ref()
             .map(|info| info.title.clone())
@@ -101,12 +94,13 @@ impl Workspace {
                             .w_full()
                             .items_center()
                             .gap_2()
-                            .child(page_title(api_title))
+                            .child(div().flex_1().min_w_0().truncate().child(page_title(api_title)))
                             .when_some(
                                 api_info.as_ref().filter(|info| !info.version.is_empty()),
                                 |this, info| {
                                     this.child(
                                         div()
+                                            .flex_none()
                                             .px_1p5()
                                             .py_0p5()
                                             .rounded_full()
@@ -137,10 +131,9 @@ impl Workspace {
                                         ),
                                 )
                             })
-                            .child(div().flex_1())
                             .child(
                                 Button::new("toggle-follow-cursor")
-                                    .icon(assets::IconName::FileCode)
+                                    .icon(assets::IconName::Crosshair)
                                     .label(ui_text(&ui_language, "Follow cursor"))
                                     .ghost()
                                     .small()
@@ -156,7 +149,20 @@ impl Workspace {
                                     })),
                             ),
                     )
-                    .child(div().text_sm().text_color(muted_foreground).child(spec_version)),
+                    .child(
+                        div()
+                            .id("preview-spec-version")
+                            .text_sm()
+                            .text_color(muted_foreground)
+                            .when(spec_normalized, |this| {
+                                let tip = ui_text(&ui_language, "Normalized for OpenAPI 3.1 inspection");
+                                this.tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                        .build(window, cx)
+                                })
+                            })
+                            .child(spec_version),
+                    ),
             )
             .child(div().w_full().px_4().pt_3().child(preview_nav));
         if let Some(previous_location) = self.preview_nav_history.last().cloned() {
@@ -247,15 +253,25 @@ impl Workspace {
             let description_is_long =
                 description.lines().count() > 5 || description.chars().count() > 300;
             let displayed_description = if description_is_long && !self.expanded_api_description {
-                let mut preview_lines: Vec<&str> = description.lines().take(4).collect();
-                let mut clipped = preview_lines.join("\n");
-                if clipped.chars().count() > 260 {
-                    clipped = clipped.chars().take(260).collect();
+                let mut clipped = String::new();
+                let mut in_fence = false;
+                for (line_idx, line) in description.lines().enumerate() {
+                    if line_idx >= 4 || clipped.chars().count() >= 240 {
+                        break;
+                    }
+                    if line.trim_start().starts_with("```") {
+                        in_fence = !in_fence;
+                    }
+                    if !clipped.is_empty() {
+                        clipped.push('\n');
+                    }
+                    clipped.push_str(line);
                 }
-                if !clipped.ends_with('…') {
+                if in_fence {
+                    clipped.push_str("\n```");
+                } else if !clipped.ends_with('…') {
                     clipped.push('…');
                 }
-                let _ = &mut preview_lines;
                 clipped
             } else {
                 description.clone()
@@ -417,13 +433,39 @@ impl Workspace {
                                         muted_foreground,
                                     )),
                             )
-                            .children(api_info.servers.iter().map(|server| {
-                                div()
+                            .children(api_info.server_infos.iter().enumerate().map(|(s_idx, info)| {
+                                h_flex()
                                     .w_full()
-                                    .font_family(mono_font.clone())
-                                    .text_sm()
-                                    .text_color(cx.theme().link)
-                                    .child(server.clone())
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .font_family(mono_font.clone())
+                                                    .text_sm()
+                                                    .text_color(cx.theme().foreground)
+                                                    .child(info.url.clone()),
+                                            )
+                                            .when(!info.description.trim().is_empty(), |this| {
+                                                this.child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .text_color(muted_foreground)
+                                                        .child(info.description.clone()),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        Clipboard::new(format!("copy-preview-server-{document_id}-{s_idx}"))
+                                            .value(info.url.clone()),
+                                    )
                             })),
                     );
                 }
@@ -740,11 +782,14 @@ impl Workspace {
             } else {
                 "Show only deprecated endpoints"
             }))
-            .tooltip(if deprecated_only {
-                "Show all endpoints"
-            } else {
-                "Show only deprecated endpoints"
-            })
+            .tooltip(ui_text(
+                &self.settings.ui_language,
+                if deprecated_only {
+                    "Show all endpoints"
+                } else {
+                    "Show only deprecated endpoints"
+                },
+            ))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.deprecated_only = !this.deprecated_only;
                 cx.notify();
@@ -753,50 +798,33 @@ impl Workspace {
             div()
                 .w_full()
                 .px_4()
-                .pt_3()
+                .pt_2()
                 .child(
-            v_flex()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .child(section_label_owned(ui_text(&self.settings.ui_language, "Endpoints"), cx.theme().foreground))
+                    v_flex()
+                        .gap_1p5()
                         .child(
-                            div()
-                                .text_sm()
-                                .text_color(muted_foreground)
-                                .child(format!(
-                                    "{} {}",
-                                    operations.len(),
-                                    ui_text(&self.settings.ui_language, "documented")
-                                )),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_1()
-                        .child(Input::new(&self.operation_filter).flex_1().min_w(px(140.)))
-                        .child(deprecated_filter_button)
-                        .when(!filter_value.trim().is_empty(), |this| {
-                            this.child(
-                                Button::new("clear-endpoint-filter")
-                                    .label(ui_text(&self.settings.ui_language, "Clear search"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.operation_filter.update(cx, |state, cx| {
-                                            state.set_value(String::new(), window, cx);
-                                        });
-                                        cx.notify();
-                                    })),
-                            )
-                        }),
-                )
-                .when(!method_counts.is_empty(), |this| this.child(method_chips))
-                )
+                            h_flex()
+                                .w_full()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1()
+                                .child(Input::new(&self.operation_filter).flex_1().min_w(px(140.)))
+                                .child(deprecated_filter_button)
+                                .when(!filter_value.trim().is_empty(), |this| {
+                                    this.child(
+                                        Button::new("clear-endpoint-filter")
+                                            .label(ui_text(&self.settings.ui_language, "Clear search"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.operation_filter.update(cx, |state, cx| {
+                                                    state.set_value(String::new(), window, cx);
+                                                });
+                                                cx.notify();
+                                            })),
+                                    )
+                                }),
+                        )
+                        .when(!method_counts.is_empty(), |this| this.child(method_chips)),
+                ),
         );
         let filtered_count = operations
             .iter()
@@ -838,30 +866,6 @@ impl Workspace {
             ));
         }
         let has_active_filters = !active_filters.is_empty();
-        preview = preview.child(
-            div()
-                .w_full()
-                .px_4()
-                .pt_2()
-                .child(div().text_sm().text_color(muted_foreground).child(
-                    if has_active_filters {
-                        ui_text_with(
-                            &self.settings.ui_language,
-                            "{shown} of {total} endpoints match",
-                            &[
-                                ("{shown}", &filtered_count.to_string()),
-                                ("{total}", &operations.len().to_string()),
-                            ],
-                        )
-                    } else {
-                        ui_text_with(
-                            &self.settings.ui_language,
-                            "Showing {count} endpoints",
-                            &[("{count}", &filtered_count.to_string())],
-                        )
-                    },
-                )),
-        );
         if has_active_filters {
             preview = preview.child(
                 div()
@@ -869,40 +873,46 @@ impl Workspace {
                     .px_4()
                     .pt_1()
                     .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(muted_foreground)
-                            .child(format!("{} · {}", ui_text(&self.settings.ui_language, "Active filters"), active_filters.join(" · "))),
-                    )
-                    .child(
-                        Button::new("clear-all-endpoint-filters")
-                            .label(ui_text(&self.settings.ui_language, "Clear filters"))
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.operation_filter.update(cx, |state, cx| {
-                                    state.set_value(String::new(), window, cx);
-                                });
-                                this.method_filter.clear();
-                                this.deprecated_only = false;
-                                this.status = ui_text(&this.settings.ui_language, "Endpoint filters cleared");
-                                cx.notify();
-                            })),
-                    )
-                    .with_animation(
-                        "active-endpoint-filters",
-                        Animation::new(motion::FAST),
-                        |element, progress| element.opacity(progress),
-                    ),
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(muted_foreground)
+                                    .child(format!(
+                                        "{} · {}",
+                                        ui_text_with(
+                                            &self.settings.ui_language,
+                                            "{shown} of {total} endpoints match",
+                                            &[
+                                                ("{shown}", &filtered_count.to_string()),
+                                                ("{total}", &operations.len().to_string()),
+                                            ],
+                                        ),
+                                        active_filters.join(" · ")
+                                    )),
+                            )
+                            .child(
+                                Button::new("clear-all-endpoint-filters")
+                                    .label(ui_text(&self.settings.ui_language, "Clear filters"))
+                                    .ghost()
+                                    .small()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.operation_filter.update(cx, |state, cx| {
+                                            state.set_value(String::new(), window, cx);
+                                        });
+                                        this.method_filter.clear();
+                                        this.deprecated_only = false;
+                                        this.status = ui_text(&this.settings.ui_language, "Endpoint filters cleared");
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             );
         }
@@ -1014,54 +1024,67 @@ impl Workspace {
                 .and_then(|info| info.tags.iter().find(|tag_info| tag_info.name == tag))
                 .map(|tag_info| tag_info.description.clone())
                 .unwrap_or_default();
+            let tag_external_docs = api_info
+                .as_ref()
+                .and_then(|info| info.tags.iter().find(|tag_info| tag_info.name == tag))
+                .and_then(|tag_info| tag_info.external_docs.clone());
             let has_description = !description.is_empty();
             let tag_workspace = cx.entity();
             let activation_tag = tag.clone();
-            let header = clickable_row(
-                format!("tag-header-{document_id}-{tag}"),
-                ui_text(&self.settings.ui_language, "Toggle tag"),
-                cx.theme(),
-                Some(cx.theme().list_hover),
-                move |_window, cx| {
-                    let _ = tag_workspace.update(cx, |this, cx| {
-                        this.toggle_tag(document_id, &activation_tag, cx);
-                    });
-                },
-            )
-            .w_full()
-            .gap_2()
-            .py_1()
-                .child(section_label_owned(tag.clone(), cx.theme().foreground))
-                .when(has_description, |this| {
-                    this.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .text_color(muted_foreground)
-                            .child(description),
-                    )
-                })
-                .when(!has_description, |this| this.child(div().flex_1()))
+            let header = h_flex()
+                .w_full()
+                .items_center()
+                .gap_1()
                 .child(
-                    Icon::new(assets::IconName::ChevronDown)
+                    clickable_row(
+                        format!("tag-header-{document_id}-{tag}"),
+                        ui_text(&self.settings.ui_language, "Toggle tag"),
+                        cx.theme(),
+                        Some(cx.theme().list_hover),
+                        move |_window, cx| {
+                            let _ = tag_workspace.update(cx, |this, cx| {
+                                this.toggle_tag(document_id, &activation_tag, cx);
+                            });
+                        },
+                    )
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .py_1()
+                    .child(
+                        Icon::new(if collapsed {
+                            assets::IconName::ChevronRight
+                        } else {
+                            assets::IconName::ChevronDown
+                        })
                         .small()
-                        .text_color(muted_foreground)
-                        .with_animation(
-                            format!("tag-chevron-{document_id}-{tag}-{collapsed}"),
-                            Animation::new(motion::BASE)
-                                .with_easing(ease_out_cubic),
-                            move |icon, progress| {
-                                let angle = if collapsed {
-                                    std::f32::consts::PI * (1.0 - progress)
-                                } else {
-                                    std::f32::consts::PI * progress
-                                };
-                                icon.rotate(Radians(angle))
-                            },
-                        ),
-                );
+                        .text_color(muted_foreground),
+                    )
+                    .child(section_label_owned(tag.clone(), cx.theme().foreground))
+                    .when(has_description, |this| {
+                        this.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .text_color(muted_foreground)
+                                .child(description),
+                        )
+                    })
+                    .when(!has_description, |this| this.child(div().flex_1())),
+                )
+                .when_some(tag_external_docs, |this, url| {
+                    this.child(
+                        Button::new(format!("tag-ext-docs-{document_id}-{tag}"))
+                            .icon(assets::IconName::ExternalLink)
+                            .label(ui_text(&ui_language, "Docs"))
+                            .ghost()
+                            .xsmall()
+                            .tooltip(url.clone())
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                });
             preview_items.push(
                 div()
                     .flex_none()

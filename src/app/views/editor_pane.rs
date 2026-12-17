@@ -359,12 +359,21 @@ impl Workspace {
             self.welcome_screen,
             narrow_window,
         );
-        let editor_width = window.bounds().size.width.as_f32()
-            - if preview_visible {
-                self.settings.preview_width
-            } else {
-                0.
-            };
+        let measured_editor_width = self
+            .workspace_main_state
+            .read(cx)
+            .sizes()
+            .first()
+            .map(|size| size.as_f32())
+            .filter(|width| *width > 0.);
+        let editor_width = measured_editor_width.unwrap_or_else(|| {
+            window.bounds().size.width.as_f32()
+                - if preview_visible {
+                    self.settings.preview_width
+                } else {
+                    0.
+                }
+        });
         let toolbar_tier = toolbar_tier(editor_width);
         let compact_editor_toolbar = toolbar_tier != ToolbarTier::Wide;
         let overflow_editor_toolbar = toolbar_tier == ToolbarTier::Overflow;
@@ -459,6 +468,11 @@ impl Workspace {
                         cx.listener(|this, _, window, cx| {
                             dispatch_editor_action(this, Box::new(Undo), window, cx);
                         }),
+                    )
+                    .tooltip_with_action(
+                        ui_text(&ui_language, "Undo"),
+                        &Undo,
+                        Some(WORKSPACE_CONTEXT),
                     ),
                 )
                 .child(
@@ -472,6 +486,11 @@ impl Workspace {
                         cx.listener(|this, _, window, cx| {
                             dispatch_editor_action(this, Box::new(Redo), window, cx);
                         }),
+                    )
+                    .tooltip_with_action(
+                        ui_text(&ui_language, "Redo"),
+                        &Redo,
+                        Some(WORKSPACE_CONTEXT),
                     ),
                 )
                 .child(toolbar_divider(cx.theme()))
@@ -495,6 +514,7 @@ impl Workspace {
                     cx.notify();
                 }),
             )
+            .text_color(validation.color)
             .loading(validation_pending)
             .when(diagnostics_count > 0, |button| {
                 button.child(diagnostics_badge(diagnostics_count, cx.theme()))
@@ -646,29 +666,10 @@ impl Workspace {
                     &SearchDocument,
                     Some(WORKSPACE_CONTEXT),
                 );
-                let search_control = DropdownButton::new("editor-search-menu")
-                    .button(search_button)
-                    .dropdown_menu_with_anchor(Anchor::TopLeft, {
-                        let workspace = workspace_entity.clone();
-                        let menu_language = ui_language.clone();
-                        move |menu, _, _| {
-                            let replace_workspace = workspace.clone();
-                            menu.accessibility_label(ui_text(&menu_language, "Search options"))
-                                .item(
-                                    PopupMenuItem::new(ui_text(&menu_language, "Find and replace"))
-                                        .on_click(move |_, _, app| {
-                                            let _ = replace_workspace.update(app, |this, cx| {
-                                                open_search(this, true, cx);
-                                            });
-                                        }),
-                                )
-                        }
-                    })
-                    .menu_accessibility_label(ui_text(&ui_language, "Search options"));
                 controls = controls
                     .child(format_button)
                     .child(validate_control)
-                    .child(search_control);
+                    .child(search_button);
             }
             let preview_action = ui_text(
                 &ui_language,
@@ -694,6 +695,64 @@ impl Workspace {
                 }),
             )
             .tooltip_with_action(preview_action, &TogglePreview, Some(WORKSPACE_CONTEXT));
+            let cursor_breadcrumb = self.active().and_then(|document| {
+                let editor_state = document.editor.read(cx);
+                let cursor_line = editor_state.cursor_position().line as usize;
+                find_symbol_at_line_with_locations(
+                    &editor_state.value(),
+                    cursor_line,
+                    &document.spec_locations,
+                )
+            });
+            let breadcrumb_bar = cursor_breadcrumb.map(|symbol| {
+                let (badge, trail) = match symbol {
+                    OpenApiSymbolAtLine::Operation { method, path } => (
+                        Some(method_badge(&method, cx.theme())),
+                        format!("paths › {path}"),
+                    ),
+                    OpenApiSymbolAtLine::Schema { name } => (
+                        None,
+                        format!("components › schemas › {name}"),
+                    ),
+                };
+                let mono_font = cx.theme().mono_font_family.clone();
+                let muted_foreground = cx.theme().muted_foreground;
+                let border = cx.theme().border;
+                let bg = cx.theme().background;
+                let hover_bg = cx.theme().list_hover;
+                let ws = workspace_entity.clone();
+                clickable_row(
+                    "editor-breadcrumb-bar",
+                    ui_text(&ui_language, "Quick jump"),
+                    cx.theme(),
+                    Some(hover_bg),
+                    move |window, cx| {
+                        let _ = ws.update(cx, |this, cx| {
+                            this.on_open_quick_jump(&OpenQuickJump, window, cx);
+                        });
+                    },
+                )
+                .w_full()
+                .flex_none()
+                .h(px(24.))
+                .items_center()
+                .gap_1p5()
+                .px(px(space::MD))
+                .border_b_1()
+                .border_color(border.opacity(opacity::BORDER_SUBTLE))
+                .bg(bg)
+                .when_some(badge, |this, b| this.child(b))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono_font)
+                        .text_xs()
+                        .text_color(muted_foreground)
+                        .child(trail),
+                )
+            });
             v_flex()
                 .size_full()
                 .child(
@@ -715,8 +774,9 @@ impl Workspace {
                         .aria_label(ui_text(&ui_language, "Document actions"))
                         .child(controls)
                         .child(div().flex_1().min_w_0())
-                        .child(preview_toggle),
+                        .when(!narrow_window, |this| this.child(preview_toggle)),
                 )
+                .when_some(breadcrumb_bar, |this, bar| this.child(bar))
                 .child(
                     div()
                         .relative()

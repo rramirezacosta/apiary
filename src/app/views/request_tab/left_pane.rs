@@ -34,6 +34,7 @@ impl Workspace {
             param_views,
             header_rows,
             editor_preset,
+            allow_adhoc_body,
         } = props;
         let background = cx.theme().background;
         let border = cx.theme().border;
@@ -41,7 +42,7 @@ impl Workspace {
         let muted_foreground = cx.theme().muted_foreground;
         let mono_font = cx.theme().mono_font_family.clone();
 
-            let table_header = |label: &'static str| {
+            let table_header = |label: String| {
                 div()
                     .flex_1()
                     .min_w_0()
@@ -59,9 +60,9 @@ impl Workspace {
                     .border_b_1()
                     .border_color(border)
                     .child(div().flex_none().w(px(28.)))
-                    .child(table_header("Name"))
-                    .child(table_header("Value"))
-                    .child(table_header("Description"))
+                    .child(table_header(ui_text(&ui_language, "Name")))
+                    .child(table_header(ui_text(&ui_language, "Value")))
+                    .child(table_header(ui_text(&ui_language, "Description")))
                     .child(div().flex_none().w(px(28.)))
             };
 
@@ -69,13 +70,15 @@ impl Workspace {
                 RequestSection::Params => {
                     let mut content = v_flex().w_full().gap_3();
                     let mut any_rows = false;
-                    for group in ["query", "path", "header", "cookie"] {
-                        let group_title = match group {
-                            "path" => "Path",
-                            "header" => "Headers",
-                            "cookie" => "Cookie",
-                            _ => "Query",
-                        };
+                    for group in ["query", "path", "cookie"] {
+                        let group_title = ui_text(
+                            &ui_language,
+                            match group {
+                                "path" => "Path",
+                                "cookie" => "Cookie",
+                                _ => "Query",
+                            },
+                        );
                         let rows = param_views
                             .iter()
                             .filter(|row| row.location == group)
@@ -167,7 +170,7 @@ impl Workspace {
                         .into_any_element()
                 }
                 RequestSection::Body => {
-                    if operation.request_body.is_none() {
+                    if operation.request_body.is_none() && !allow_adhoc_body {
                         panel_card(cx.theme())
                             .w_full()
                             .items_center()
@@ -187,6 +190,23 @@ impl Workspace {
                                         &ui_language,
                                         "No request body defined for this operation.",
                                     )),
+                            )
+                            .child(
+                                Button::new(format!("enable-adhoc-body-{tab_id}"))
+                                    .icon(assets::IconName::Plus)
+                                    .label(ui_text(&ui_language, "Add custom body"))
+                                    .outline()
+                                    .small()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(tab) = this
+                                            .request_tabs
+                                            .iter_mut()
+                                            .find(|tab| tab.id == tab_id)
+                                        {
+                                            tab.allow_adhoc_body = true;
+                                        }
+                                        cx.notify();
+                                    })),
                             )
                             .into_any_element()
                     } else {
@@ -828,6 +848,7 @@ impl Workspace {
                     }
 
                     // Named Environments (`{{var}}`)
+                    let can_delete_env = env_names.len() > 1;
                     let mut env_selector_row = h_flex().w_full().flex_wrap().items_center().gap_1();
                     for env_name in env_names {
                         let is_active = env_name == active_env_name;
@@ -844,6 +865,46 @@ impl Workspace {
                                 })),
                         );
                     }
+                    if can_delete_env && !active_env_name.is_empty() {
+                        let del_name = active_env_name.clone();
+                        env_selector_row = env_selector_row.child(
+                            Button::new(format!("env-delete-active-{tab_id}"))
+                                .icon(assets::IconName::Trash)
+                                .ghost()
+                                .small()
+                                .tooltip(ui_text(&ui_language, "Delete active environment"))
+                                .accessibility_label(ui_text(
+                                    &ui_language,
+                                    "Delete active environment",
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.delete_environment(&del_name, cx);
+                                })),
+                        );
+                    }
+                    let new_env_input = self.new_env_name_input.clone();
+                    let create_env_row = h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&new_env_input)
+                                    .small()
+                                    .aria_label(ui_text(&ui_language, "New environment"))
+                                    .w_full(),
+                            ),
+                        )
+                        .child(
+                            Button::new(format!("env-create-{tab_id}"))
+                                .icon(assets::IconName::Plus)
+                                .label(ui_text(&ui_language, "Add env"))
+                                .outline()
+                                .small()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.create_environment(window, cx);
+                                })),
+                        );
                     let mut env_card = panel_card(cx.theme())
                         .w_full()
                         .mt_1()
@@ -868,19 +929,33 @@ impl Workspace {
                                         .child("{{var}}"),
                                 ),
                         )
-                        .child(env_selector_row);
+                        .child(env_selector_row)
+                        .child(create_env_row);
                     if active_vars.is_empty() {
                         env_card = env_card.child(
                             div()
                                 .text_xs()
                                 .text_color(muted_foreground)
-                                .child(format!(
-                                    "No variables in {active_env_name}. Reference them as {{{{name}}}} in URLs, params, headers, or body."
+                                .child(ui_text_with(
+                                    &ui_language,
+                                    "No variables in {env}. Reference them as {{name}} in URLs, params, headers, or body.",
+                                    &[("{env}", &active_env_name)],
                                 )),
                         );
                     } else {
                         for (v_idx, (k, v)) in active_vars.iter().enumerate() {
                             let remove_key = k.clone();
+                            let lower_k = k.to_ascii_lowercase();
+                            let is_secret = lower_k.contains("secret")
+                                || lower_k.contains("token")
+                                || lower_k.contains("password")
+                                || lower_k.contains("key")
+                                || lower_k.contains("auth");
+                            let display_val = if is_secret && !v.is_empty() {
+                                "••••••••".to_string()
+                            } else {
+                                v.clone()
+                            };
                             env_card = env_card.child(
                                 h_flex()
                                     .w_full()
@@ -905,13 +980,14 @@ impl Workspace {
                                             .font_family(mono_font.clone())
                                             .text_xs()
                                             .text_color(muted_foreground)
-                                            .child(v.clone()),
+                                            .child(display_val),
                                     )
                                     .child(
                                         Button::new(format!("env-var-del-{tab_id}-{v_idx}"))
                                             .icon(assets::IconName::Trash)
                                             .ghost()
                                             .small()
+                                            .accessibility_label(ui_text(&ui_language, "Remove variable"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.remove_env_variable(&remove_key, cx);
                                             })),
@@ -928,7 +1004,7 @@ impl Workspace {
                                 div().flex_1().min_w_0().child(
                                     Input::new(&env_name_input)
                                         .small()
-                                        .aria_label("Variable name")
+                                        .aria_label(ui_text(&ui_language, "Variable name"))
                                         .w_full(),
                                 ),
                             )
@@ -936,7 +1012,7 @@ impl Workspace {
                                 div().flex_1().min_w_0().child(
                                     Input::new(&env_val_input)
                                         .small()
-                                        .aria_label("Variable value")
+                                        .aria_label(ui_text(&ui_language, "Variable value"))
                                         .w_full(),
                                 ),
                             )
@@ -945,13 +1021,29 @@ impl Workspace {
                                     .icon(assets::IconName::Plus)
                                     .outline()
                                     .small()
+                                    .accessibility_label(ui_text(&ui_language, "Add variable"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.add_env_variable(window, cx);
                                     })),
                             ),
                     );
                     content = content.child(env_card);
-                    if !servers.is_empty() {
+                    let mut server_entries: Vec<(String, String)> = Vec::new();
+                    for info in operation
+                        .server_infos
+                        .iter()
+                        .chain(api_info.iter().flat_map(|info| info.server_infos.iter()))
+                    {
+                        if !server_entries.iter().any(|(url, _)| *url == info.url) {
+                            server_entries.push((info.url.clone(), info.description.clone()));
+                        }
+                    }
+                    if server_entries.is_empty() {
+                        for server in servers {
+                            server_entries.push((server, String::new()));
+                        }
+                    }
+                    if !server_entries.is_empty() {
                         content = content.child(
                             div()
                                 .text_sm()
@@ -959,54 +1051,73 @@ impl Workspace {
                                 .text_color(muted_foreground)
                                 .child(ui_text(&ui_language, "Documented servers")),
                         );
-                        for (server_index, server) in servers.into_iter().enumerate() {
+                        for (server_index, (server, description)) in
+                            server_entries.into_iter().enumerate()
+                        {
                             let server_value = server.clone();
+                            let server_ws = workspace.clone();
                             content = content.child(
-                                h_flex()
-                                    .id(format!("request-tab-server-{tab_id}-{server_index}"))
-                                    .w_full()
-                                    .items_center()
-                                    .gap_2()
-                                    .px_2()
-                                    .py_1p5()
-                                    .rounded(cx.theme().radius)
-                                    .cursor_pointer()
-                                    .hover(|this| this.bg(muted_bg))
-                                    .aria_label(server.clone())
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(tab) = this
-                                            .request_tabs
-                                            .iter_mut()
-                                            .find(|tab| tab.id == tab_id)
-                                        {
-                                            let input = tab.server_input.clone();
-                                            input.update(cx, |state, cx| {
-                                                state.set_value(
-                                                    server_value.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        }
-                                        this.request_validation_message.clear();
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        Icon::new(assets::IconName::Server)
-                                            .flex_none()
-                                            .xsmall()
-                                            .text_color(muted_foreground),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .font_family(mono_font.clone())
-                                            .text_sm()
-                                            .child(server),
-                                    )
-                                    .into_any_element(),
+                                clickable_row(
+                                    format!("request-tab-server-{tab_id}-{server_index}"),
+                                    server.clone(),
+                                    cx.theme(),
+                                    Some(muted_bg),
+                                    move |window, cx| {
+                                        let _ = server_ws.update(cx, |this, cx| {
+                                            if let Some(tab) = this
+                                                .request_tabs
+                                                .iter_mut()
+                                                .find(|tab| tab.id == tab_id)
+                                            {
+                                                let input = tab.server_input.clone();
+                                                input.update(cx, |state, cx| {
+                                                    state.set_value(
+                                                        server_value.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }
+                                            this.request_validation_message.clear();
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_1p5()
+                                .rounded(cx.theme().radius)
+                                .child(
+                                    Icon::new(assets::IconName::Server)
+                                        .flex_none()
+                                        .xsmall()
+                                        .text_color(muted_foreground),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .font_family(mono_font.clone())
+                                                .text_sm()
+                                                .child(server),
+                                        )
+                                        .when(!description.trim().is_empty(), |this| {
+                                            this.child(
+                                                div()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .text_color(muted_foreground)
+                                                    .child(description),
+                                            )
+                                        }),
+                                )
+                                .into_any_element(),
                             );
                         }
                     }
@@ -1014,11 +1125,17 @@ impl Workspace {
                 }
             };
 
-            let param_count = param_views.len();
+            let param_count = param_views
+                .iter()
+                .filter(|row| row.location != "header")
+                .count();
             let documented_header_count = param_views
                 .iter()
                 .filter(|row| row.location == "header")
                 .count();
+            let has_body = !body_input.read(cx).value().trim().is_empty();
+            let has_auth = tab_auth_mode != "none" && !tab_auth_mode.is_empty();
+            let active_env_tag = self.settings.active_environment.clone();
             let mut left_tabs = h_flex()
                 .w_full()
                 .items_center()
@@ -1029,8 +1146,18 @@ impl Workspace {
                 .border_color(border)
                 .bg(muted_bg);
             for (tab_section, label) in [
-                (RequestSection::Params, format!("{} {param_count}", ui_text(&ui_language, "Params"))),
-                (RequestSection::Body, ui_text(&ui_language, "Body")),
+                (
+                    RequestSection::Params,
+                    format!("{} {param_count}", ui_text(&ui_language, "Params")),
+                ),
+                (
+                    RequestSection::Body,
+                    if has_body {
+                        format!("{} •", ui_text(&ui_language, "Body"))
+                    } else {
+                        ui_text(&ui_language, "Body")
+                    },
+                ),
                 (
                     RequestSection::Headers,
                     format!(
@@ -1039,8 +1166,22 @@ impl Workspace {
                         documented_header_count + header_rows.len()
                     ),
                 ),
-                (RequestSection::Auth, ui_text(&ui_language, "Auth")),
-                (RequestSection::Vars, ui_text(&ui_language, "Vars")),
+                (
+                    RequestSection::Auth,
+                    if has_auth {
+                        format!("{} •", ui_text(&ui_language, "Auth"))
+                    } else {
+                        ui_text(&ui_language, "Auth")
+                    },
+                ),
+                (
+                    RequestSection::Vars,
+                    if active_env_tag.is_empty() {
+                        ui_text(&ui_language, "Vars")
+                    } else {
+                        format!("{} ({active_env_tag})", ui_text(&ui_language, "Vars"))
+                    },
+                ),
             ] {
                 let selected_section = section == tab_section;
                 left_tabs = left_tabs.child(
@@ -1061,8 +1202,8 @@ impl Workspace {
                         })),
                 );
             }
-            let show_body_editor =
-                section == RequestSection::Body && operation.request_body.is_some();
+            let show_body_editor = section == RequestSection::Body
+                && (operation.request_body.is_some() || allow_adhoc_body);
             let left_body: AnyElement = if show_body_editor {
                 // Let the body editor own the remaining pane height and scroll
                 // internally; an outer scroll container would leave its height

@@ -32,15 +32,17 @@ impl Workspace {
             .value()
             .trim()
             .to_lowercase();
+        let severity_filter = self.problems_severity_filter;
         let filtered_diagnostics: Vec<&spec::Diagnostic> = spec_diagnostics
             .iter()
             .filter(|diagnostic| {
-                filter_query.is_empty()
-                    || diagnostic.message.to_lowercase().contains(&filter_query)
-                    || diagnostic
-                        .pointer
-                        .as_deref()
-                        .is_some_and(|pointer| pointer.to_lowercase().contains(&filter_query))
+                severity_filter.is_none_or(|sev| diagnostic.severity == sev)
+                    && (filter_query.is_empty()
+                        || diagnostic.message.to_lowercase().contains(&filter_query)
+                        || diagnostic
+                            .pointer
+                            .as_deref()
+                            .is_some_and(|pointer| pointer.to_lowercase().contains(&filter_query)))
             })
             .collect();
         let problem_color = if diagnostics_count == 0 {
@@ -173,7 +175,54 @@ impl Workspace {
                             .gap_1()
                             .when(diagnostics_count > 0, |this| {
                                 this.child(
-                                    div().w(px(220.)).child(
+                                    Button::new("problems-filter-all")
+                                        .label(ui_text(&ui_language, "All"))
+                                        .ghost()
+                                        .xsmall()
+                                        .selected(severity_filter.is_none())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.problems_severity_filter = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .when(error_count > 0, |this| {
+                                    this.child(
+                                        Button::new("problems-filter-errors")
+                                            .label(format!(
+                                                "{} ({error_count})",
+                                                ui_text(&ui_language, "Errors")
+                                            ))
+                                            .ghost()
+                                            .xsmall()
+                                            .selected(severity_filter == Some(spec::Severity::Error))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.problems_severity_filter =
+                                                    Some(spec::Severity::Error);
+                                                cx.notify();
+                                            })),
+                                    )
+                                })
+                                .when(warning_count > 0, |this| {
+                                    this.child(
+                                        Button::new("problems-filter-warnings")
+                                            .label(format!(
+                                                "{} ({warning_count})",
+                                                ui_text(&ui_language, "Warnings")
+                                            ))
+                                            .ghost()
+                                            .xsmall()
+                                            .selected(
+                                                severity_filter == Some(spec::Severity::Warning),
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.problems_severity_filter =
+                                                    Some(spec::Severity::Warning);
+                                                cx.notify();
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    div().w(px(200.)).child(
                                         Input::new(&self.problems_filter)
                                             .small()
                                             .aria_label(ui_text(&ui_language, "Filter problems")),
@@ -300,6 +349,21 @@ impl Workspace {
                         .truncate()
                         .text_sm()
                         .child(message),
+                )
+                .when_some(
+                    diagnostic.pointer.as_ref().filter(|p| !p.is_empty()),
+                    |this, pointer| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .max_w(px(220.))
+                                .truncate()
+                                .font_family(mono_font.clone())
+                                .text_xs()
+                                .text_color(muted_foreground)
+                                .child(pointer.clone()),
+                        )
+                    },
                 )
                 .child(
                     div()

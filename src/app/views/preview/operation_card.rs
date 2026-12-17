@@ -161,71 +161,73 @@ impl Workspace {
                     )
                 })
                 .when(operation.secured, |this| {
+                    let secured_tip = ui_text(
+                        &self.settings.ui_language,
+                        "Secured — authentication required",
+                    );
                     this.child(
-                        Button::new(format!("operation-secured-{document_id}-{index}"))
-                            .icon(assets::IconName::Lock)
-                            .ghost()
-                            .small()
-                            .tooltip(ui_text(
-                                &self.settings.ui_language,
-                                "Secured — authentication required",
-                            ))
-                            .accessibility_label(ui_text(
-                                &self.settings.ui_language,
-                                "Secured — authentication required",
-                            ))
-                            .on_click(|_, _, _| {}),
+                        div()
+                            .id(format!("operation-secured-{document_id}-{index}"))
+                            .flex_none()
+                            .px_1()
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(secured_tip.clone())
+                                    .build(window, cx)
+                            })
+                            .child(
+                                Icon::new(assets::IconName::Lock)
+                                    .xsmall()
+                                    .text_color(muted_foreground),
+                            ),
                     )
                 })
-                .when(operation_hovered && !expanded, |this| {
+                .when(!expanded, |this| {
                     let jump_method = operation.method.clone();
                     let jump_path = operation.path.clone();
                     this.child(
-                        Button::new(format!("jump-source-header-{document_id}-{index}"))
-                            .icon(assets::IconName::FileCode)
-                            .ghost()
-                            .small()
-                            .tooltip(ui_text(&self.settings.ui_language, "Jump to source"))
-                            .accessibility_label(ui_text(&self.settings.ui_language, "Jump to source"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.jump_to_operation_source(
-                                    document_id,
-                                    &jump_method,
-                                    &jump_path,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new(format!("try-it-header-{document_id}-{index}"))
-                            .icon(assets::IconName::Play)
-                            .ghost()
-                            .small()
-                            .tooltip(ui_text(&self.settings.ui_language, "Try it out"))
-                            .accessibility_label(ui_text(&self.settings.ui_language, "Try it out"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_request_tab(document_id, index, window, cx)
-                            })),
+                        h_flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_0p5()
+                            .opacity(if operation_hovered || selected { 1.0 } else { 0.45 })
+                            .child(
+                                Button::new(format!("jump-source-header-{document_id}-{index}"))
+                                    .icon(assets::IconName::FileCode)
+                                    .ghost()
+                                    .small()
+                                    .tooltip(ui_text(&self.settings.ui_language, "Jump to source"))
+                                    .accessibility_label(ui_text(&self.settings.ui_language, "Jump to source"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.jump_to_operation_source(
+                                            document_id,
+                                            &jump_method,
+                                            &jump_path,
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                Button::new(format!("try-it-header-{document_id}-{index}"))
+                                    .icon(assets::IconName::Play)
+                                    .ghost()
+                                    .small()
+                                    .tooltip(ui_text(&self.settings.ui_language, "Try it out"))
+                                    .accessibility_label(ui_text(&self.settings.ui_language, "Try it out"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_request_tab(document_id, index, window, cx)
+                                    })),
+                            ),
                     )
                 })
                 .child(
-                    Icon::new(assets::IconName::ChevronDown)
-                        .small()
-                        .text_color(muted_foreground)
-                        .with_animation(
-                            format!("operation-chevron-{document_id}-{index}-{expanded}"),
-                            Animation::new(motion::BASE)
-                                .with_easing(ease_out_cubic),
-                            move |icon, progress| {
-                                let angle = if expanded {
-                                    std::f32::consts::PI * progress
-                                } else {
-                                    std::f32::consts::PI * (1.0 - progress)
-                                };
-                                icon.rotate(Radians(angle))
-                            },
-                        ),
+                    Icon::new(if expanded {
+                        assets::IconName::ChevronDown
+                    } else {
+                        assets::IconName::ChevronRight
+                    })
+                    .small()
+                    .text_color(muted_foreground),
                 );
 
             let mut details = v_flex().gap_3().p_4().bg(background);
@@ -345,6 +347,7 @@ impl Workspace {
                     selected_request_content_type(operation, &self.selected_content_type);
                 let current_content_type = selected_media_type.clone();
                 let workspace = cx.entity();
+                let empty_media_label = ui_text(&ui_language, "No media types declared");
                 let content_type_selector = Button::new(format!(
                     "request-body-content-type-{document_id}-{index}"
                 ))
@@ -354,7 +357,7 @@ impl Workspace {
                 .w_full()
                 .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                     if media_types.is_empty() {
-                        menu.item(PopupMenuItem::new("No media types declared").disabled(true))
+                        menu.item(PopupMenuItem::new(empty_media_label.clone()).disabled(true))
                     } else {
                         media_types.iter().fold(menu, |menu, media_type| {
                             let workspace = workspace.clone();
@@ -466,8 +469,70 @@ impl Workspace {
                             &ui_language,
                         ));
                     }
+                    if let Some(schema_val) = schema {
+                        let schema_lines = api::schema_lines("body", schema_val, schemas);
+                        if !schema_lines.is_empty() {
+                            section = section
+                                .child(micro_label(
+                                    ui_text(&ui_language, "Schema"),
+                                    muted_foreground,
+                                ))
+                                .child(
+                                    v_flex()
+                                        .w_full()
+                                        .p_2()
+                                        .rounded(cx.theme().radius)
+                                        .border_1()
+                                        .border_color(border)
+                                        .bg(cx.theme().muted)
+                                        .overflow_x_scrollbar()
+                                        .children(schema_lines.into_iter().take(40).map(|line| {
+                                            crate::ui::schema_code_line(line, cx.theme())
+                                        })),
+                                );
+                        }
+                    }
                 }
                 details = details.child(section);
+            }
+
+            if !operation.callbacks.is_empty() {
+                details = details.child(
+                    v_flex()
+                        .gap_1()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(border)
+                        .child(section_label_owned(
+                            ui_text(&self.settings.ui_language, "Callbacks"),
+                            cx.theme().foreground,
+                        ))
+                        .children(operation.callbacks.iter().map(|callback| {
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .rounded(cx.theme().radius)
+                                .bg(cx.theme().muted)
+                                .child(
+                                    Icon::new(assets::IconName::Webhook)
+                                        .xsmall()
+                                        .text_color(cx.theme().magenta),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(callback.clone()),
+                                )
+                        })),
+                );
             }
 
             details = details.child(

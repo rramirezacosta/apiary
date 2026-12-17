@@ -56,6 +56,11 @@ impl Workspace {
         let q = query.trim().to_lowercase();
         let mut items = Vec::new();
 
+        let mut endpoints = Vec::new();
+        let mut schemas = Vec::new();
+        let mut tabs = Vec::new();
+        let mut command_items = Vec::new();
+
         if let Some(document) = self.active() {
             let doc_id = document.id;
             for (index, op) in document.operations.iter().enumerate() {
@@ -64,7 +69,7 @@ impl Workspace {
                     op.method, op.path, op.summary, op.tag, op.operation_id
                 );
                 if fuzzy_matches(&q, &search_text) {
-                    items.push(QuickJumpItem {
+                    endpoints.push(QuickJumpItem {
                         group: "Endpoints",
                         badge: Some(op.method.clone()),
                         title: op.path.clone(),
@@ -86,7 +91,7 @@ impl Workspace {
             if let Some(api_info) = document.api_info.as_ref() {
                 for (name, _) in &api_info.schemas {
                     if fuzzy_matches(&q, name) {
-                        items.push(QuickJumpItem {
+                        schemas.push(QuickJumpItem {
                             group: "Schemas",
                             badge: None,
                             title: name.clone(),
@@ -104,7 +109,7 @@ impl Workspace {
 
         for (index, doc) in self.documents.iter().enumerate() {
             if fuzzy_matches(&q, &doc.title) {
-                items.push(QuickJumpItem {
+                tabs.push(QuickJumpItem {
                     group: "Open tabs",
                     badge: Some(doc.language.to_uppercase()),
                     title: doc.title.clone(),
@@ -120,7 +125,7 @@ impl Workspace {
         for tab in &self.request_tabs {
             let search_text = format!("{} {} {}", tab.method, tab.operation_path, tab.summary);
             if fuzzy_matches(&q, &search_text) {
-                items.push(QuickJumpItem {
+                tabs.push(QuickJumpItem {
                     group: "Open tabs",
                     badge: Some(tab.method.clone()),
                     title: tab.operation_path.clone(),
@@ -144,7 +149,8 @@ impl Workspace {
             ("convert-yaml", "Convert to YAML", None),
             ("convert-swagger2", "Convert Swagger 2.0 to OpenAPI 3.0", None),
             ("bundle-refs", "Bundle external $ref files", None),
-            ("search", "Search document", Some(shortcut_key::SEARCH)),
+            ("search", "Search", Some(shortcut_key::SEARCH)),
+            ("find-replace", "Find and replace", Some(shortcut_key::FIND_REPLACE)),
             ("toggle-preview", "Toggle preview", Some(shortcut_key::TOGGLE_PREVIEW)),
             ("toggle-problems", "Toggle Problems", None),
             ("toggle-follow", "Follow editor cursor", None),
@@ -156,7 +162,7 @@ impl Workspace {
         for (id, label, key) in commands {
             let localized = ui_text(ui_language, label);
             if fuzzy_matches(&q, &localized) || fuzzy_matches(&q, label) {
-                items.push(QuickJumpItem {
+                command_items.push(QuickJumpItem {
                     group: "Commands",
                     badge: None,
                     title: localized,
@@ -167,7 +173,21 @@ impl Workspace {
             }
         }
 
-        items.truncate(40);
+        if q.is_empty() {
+            endpoints.truncate(12);
+            schemas.truncate(8);
+            tabs.truncate(8);
+            command_items.truncate(12);
+        } else {
+            endpoints.truncate(20);
+            schemas.truncate(10);
+            tabs.truncate(8);
+            command_items.truncate(12);
+        }
+        items.extend(endpoints);
+        items.extend(schemas);
+        items.extend(tabs);
+        items.extend(command_items);
         items
     }
 
@@ -224,6 +244,7 @@ impl Workspace {
                 "convert-swagger2" => self.on_convert_swagger2(&ConvertSwagger2, window, cx),
                 "bundle-refs" => self.on_bundle_external_refs(&BundleExternalRefs, window, cx),
                 "search" => self.on_search_document(&SearchDocument, window, cx),
+                "find-replace" => self.on_find_replace(&FindReplace, window, cx),
                 "toggle-preview" => self.on_toggle_preview(&TogglePreview, window, cx),
                 "toggle-problems" => self.on_toggle_problems(&ToggleProblems, window, cx),
                 "toggle-follow" => self.on_toggle_follow_cursor(cx),
@@ -261,6 +282,8 @@ impl Workspace {
         let mono_font = theme.mono_font_family.clone();
 
         let key_items = items.clone();
+        let mut child_indices = Vec::with_capacity(items.len());
+        let mut next_child_idx = 0usize;
         let mut list = v_flex().w_full().gap_0p5();
         if items.is_empty() {
             list = list.child(empty_state(
@@ -283,7 +306,10 @@ impl Workspace {
                             .pb_1()
                             .child(micro_label(ui_text(&ui_language, item.group), muted_foreground)),
                     );
+                    next_child_idx += 1;
                 }
+                child_indices.push(next_child_idx);
+                next_child_idx += 1;
                 let is_selected = index == selected_index;
                 let action = item.action.clone();
                 let badge = item.badge.clone();
@@ -384,11 +410,12 @@ impl Workspace {
                 cx.stop_propagation();
             })
             .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let mut moved = false;
                 match event.keystroke.key.as_str() {
                     "down" => {
                         if !key_items.is_empty() {
                             this.quick_jump_selected = (this.quick_jump_selected + 1) % key_items.len();
-                            cx.notify();
+                            moved = true;
                         }
                         window.prevent_default();
                         cx.stop_propagation();
@@ -400,7 +427,40 @@ impl Workspace {
                             } else {
                                 this.quick_jump_selected - 1
                             };
-                            cx.notify();
+                            moved = true;
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                    "home" => {
+                        if !key_items.is_empty() {
+                            this.quick_jump_selected = 0;
+                            moved = true;
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                    "end" => {
+                        if !key_items.is_empty() {
+                            this.quick_jump_selected = key_items.len() - 1;
+                            moved = true;
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                    "pageup" => {
+                        if !key_items.is_empty() {
+                            this.quick_jump_selected = this.quick_jump_selected.saturating_sub(6);
+                            moved = true;
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                    "pagedown" => {
+                        if !key_items.is_empty() {
+                            this.quick_jump_selected =
+                                (this.quick_jump_selected + 6).min(key_items.len() - 1);
+                            moved = true;
                         }
                         window.prevent_default();
                         cx.stop_propagation();
@@ -420,6 +480,12 @@ impl Workspace {
                     }
                     _ => {}
                 }
+                if moved {
+                    if let Some(&child_idx) = child_indices.get(this.quick_jump_selected) {
+                        this.quick_jump_scroll_handle.scroll_to_item(child_idx);
+                    }
+                    cx.notify();
+                }
             }))
             .child(
                 h_flex()
@@ -433,7 +499,7 @@ impl Workspace {
                     )
                     .child(
                         Button::new("close-quick-jump")
-                            .icon(assets::IconName::Close)
+                            .icon(assets::IconName::X)
                             .ghost()
                             .small()
                             .accessibility_label(ui_text(&ui_language, "Close"))
@@ -446,9 +512,11 @@ impl Workspace {
             )
             .child(
                 div()
+                    .id("quick-jump-results")
                     .flex_1()
                     .min_h_0()
                     .max_h(px(360.))
+                    .track_scroll(&self.quick_jump_scroll_handle)
                     .overflow_y_scrollbar()
                     .child(list),
             )
@@ -472,25 +540,51 @@ impl Workspace {
         let ui_language = self.settings.ui_language.clone();
         let modifier_label = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
         if self.shortcuts_open {
-            let mut rows = SHORTCUT_ROWS
-                .iter()
-                .map(|(label, keys)| {
-                    (
-                        ui_text(&ui_language, label),
-                        format!("{modifier_label}{}", shortcut_display(keys)),
-                    )
-                })
-                .collect::<Vec<_>>();
-            rows.push((ui_text(&ui_language, "Dismiss overlay"), "Esc".to_string()));
+            let muted_foreground = cx.theme().muted_foreground;
+            let border = cx.theme().border;
+            let mut body = v_flex().w_full().gap_2();
+            for (group_idx, (group_name, rows)) in SHORTCUT_GROUPS.iter().enumerate() {
+                if group_idx > 0 {
+                    body = body.child(div().w_full().h(px(1.)).bg(border.opacity(0.6)));
+                }
+                body = body.child(
+                    div()
+                        .pt_1()
+                        .child(micro_label(ui_text(&ui_language, group_name), muted_foreground)),
+                );
+                for (label, keys) in *rows {
+                    let shortcut = format!("{modifier_label}{}", shortcut_display(keys));
+                    body = body.child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .py_0p5()
+                            .child(div().text_sm().child(ui_text(&ui_language, label)))
+                            .child(Kbd::label(shortcut)),
+                    );
+                }
+            }
+            body = body.child(div().w_full().h(px(1.)).bg(border.opacity(0.6))).child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .py_0p5()
+                    .child(div().text_sm().child(ui_text(&ui_language, "Dismiss overlay")))
+                    .child(Kbd::label("Esc")),
+            );
             v_flex()
                 .id("shortcuts-overlay")
+                .track_focus(&self.shortcuts_focus_handle)
                 .w(px(overlay::WIDTH))
                 .max_h(px(overlay::MAX_HEIGHT))
+                .overflow_hidden()
                 .gap_2()
                 .p_3()
                 .rounded(cx.theme().radius_lg)
                 .border_1()
-                .border_color(cx.theme().border)
+                .border_color(border)
                 .bg(cx.theme().background)
                 .shadow_xl()
                 .role(Role::Dialog)
@@ -498,6 +592,14 @@ impl Workspace {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
+                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "escape" | "esc") {
+                        this.shortcuts_open = false;
+                        cx.notify();
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }))
                 .child(
                     h_flex()
                         .items_center()
@@ -510,7 +612,7 @@ impl Workspace {
                         )
                         .child(
                             Button::new("close-shortcuts")
-                                .icon(assets::IconName::Close)
+                                .icon(assets::IconName::X)
                                 .ghost()
                                 .small()
                                 .accessibility_label(ui_text(&ui_language, "Close"))
@@ -521,15 +623,13 @@ impl Workspace {
                                 })),
                         ),
                 )
-                .children(rows.into_iter().map(|(label, shortcut)| {
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .py_1()
-                        .child(div().child(label))
-                        .child(Kbd::label(shortcut))
-                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .child(body),
+                )
                 .into_any_element()
         } else {
             div().into_any_element()
