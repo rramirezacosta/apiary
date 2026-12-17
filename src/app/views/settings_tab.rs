@@ -1,13 +1,104 @@
 //! Settings tab view.
 //!
 //! The page is a shell (header, search, section sidebar) plus one render
-//! function per section. Controls save immediately: switches and pickers on
-//! change, text fields on Enter or blur.
+//! function per section. Controls save immediately: switches, steppers, and
+//! pickers on change, text fields on Enter or blur.
 use super::*;
 use gpui_kit::component::button::DropdownButton;
 
-/// Number of theme previews shown per dark/light group before "Show all".
-const THEME_PREVIEW_LIMIT: usize = 8;
+/// Number of theme previews shown per dark/light group before "Show all"
+/// (2 full rows of 5 cards).
+const THEME_PREVIEW_LIMIT: usize = 10;
+
+/// Checks whether a single setting matches `query` (lowercased, trimmed) in
+/// either English or the active `ui_language`.
+fn setting_matches(
+    query: &str,
+    ui_language: &str,
+    title: &str,
+    description: &str,
+    extra_keywords: &str,
+) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let localized_title = ui_text(ui_language, title).to_lowercase();
+    let localized_desc = ui_text(ui_language, description).to_lowercase();
+    let haystack = format!(
+        "{} {} {} {} {}",
+        title.to_lowercase(),
+        description.to_lowercase(),
+        localized_title,
+        localized_desc,
+        extra_keywords.to_lowercase(),
+    );
+    query
+        .split_whitespace()
+        .all(|word| haystack.contains(word))
+}
+
+/// Reusable `-` / value / `+` stepper + compact numeric text input.
+#[allow(clippy::too_many_arguments)]
+fn numeric_stepper(
+    id_prefix: &'static str,
+    input: &Entity<InputState>,
+    aria_label: String,
+    value_label: String,
+    can_decrement: bool,
+    can_increment: bool,
+    disabled: bool,
+    on_decrement: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_increment: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    theme: &Theme,
+) -> AnyElement {
+    h_flex()
+        .items_center()
+        .gap_1()
+        .when(disabled, |this| this.opacity(0.55))
+        .child(
+            Button::new(format!("{id_prefix}-dec"))
+                .label("−")
+                .outline()
+                .small()
+                .disabled(disabled || !can_decrement)
+                .accessibility_label(format!("Decrease {aria_label}"))
+                .on_click(on_decrement),
+        )
+        .child(
+            div()
+                .min_w(px(64.))
+                .px_2()
+                .py_1()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .text_center()
+                .font_family(theme.mono_font_family.clone())
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(value_label),
+        )
+        .child(
+            Button::new(format!("{id_prefix}-inc"))
+                .label("+")
+                .outline()
+                .small()
+                .disabled(disabled || !can_increment)
+                .accessibility_label(format!("Increase {aria_label}"))
+                .on_click(on_increment),
+        )
+        .child(
+            div().w(px(92.)).child(
+                Input::new(input)
+                    .small()
+                    .disabled(disabled)
+                    .aria_label(aria_label)
+                    .w_full(),
+            ),
+        )
+        .into_any_element()
+}
 
 impl Workspace {
     pub(crate) fn render_settings_tab(
@@ -30,10 +121,10 @@ impl Workspace {
             .collect();
 
         let content: AnyElement = if !search.is_empty() {
-            // Search results: stack every matching card, no sidebar needed.
+            // Search results: stack matching section cards inside a scrollable area.
             let cards: Vec<AnyElement> = matching_sections
                 .iter()
-                .map(|section| self.render_settings_section(*section, cx))
+                .map(|section| self.render_settings_section(*section, &search, cx))
                 .collect();
             if cards.is_empty() {
                 v_flex()
@@ -69,9 +160,21 @@ impl Workspace {
                     )
                     .into_any_element()
             } else {
-                v_flex().w_full().gap_4().children(cards).into_any_element()
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scrollbar()
+                    .child(v_flex().w_full().gap_4().pb_4().children(cards))
+                    .into_any_element()
             }
         } else {
+            let accent = cx.theme().blue;
+            let list_hover = cx.theme().list_hover;
+            let muted = cx.theme().muted;
+            let radius = cx.theme().radius;
+            let muted_fg = cx.theme().muted_foreground;
+            let fg = cx.theme().foreground;
             h_flex()
                 .w_full()
                 .flex_1()
@@ -81,7 +184,7 @@ impl Workspace {
                 .when(narrow, |this| this.flex_col().gap_3())
                 .child(
                     v_flex()
-                        .w(px(180.))
+                        .w(px(196.))
                         .when(narrow, |this| {
                             this.w_full().flex_row().flex_wrap().gap_1()
                         })
@@ -91,18 +194,67 @@ impl Workspace {
                         .children(SettingsSection::all().into_iter().map(|section| {
                             let label = ui_text(&ui_language, section.label());
                             let selected = self.settings_section == section;
-                            Button::new(format!("settings-section-{section:?}"))
-                                .icon(section.icon())
-                                .label(label.clone())
-                                .ghost()
-                                .selected(selected)
-                                .aria_selected(selected)
-                                .when(!narrow, |button| button.w_full())
-                                .accessibility_label(label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.settings_section = section;
-                                    cx.notify();
-                                }))
+                            let modified = self.section_is_modified(section);
+                            let nav_workspace = workspace.clone();
+                            clickable_row(
+                                format!("settings-section-{section:?}"),
+                                label.clone(),
+                                cx.theme(),
+                                Some(list_hover),
+                                move |_window, cx| {
+                                    let _ = nav_workspace.update(cx, |this, cx| {
+                                        this.settings_section = section;
+                                        if this
+                                            .settings_feedback
+                                            .as_ref()
+                                            .is_some_and(|fb| !fb.is_error)
+                                        {
+                                            this.settings_feedback = None;
+                                        }
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .when(!narrow, |row| row.w_full())
+                            .justify_between()
+                            .gap_2()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded(radius)
+                            .aria_selected(selected)
+                            .when(selected, |this| this.bg(muted))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(section.icon())
+                                            .flex_none()
+                                            .small()
+                                            .text_color(if selected { accent } else { muted_fg }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(if selected {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if selected { fg } else { muted_fg })
+                                            .child(label),
+                                    ),
+                            )
+                            .when(modified, |this| {
+                                this.child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(6.))
+                                        .h(px(6.))
+                                        .rounded_full()
+                                        .bg(accent),
+                                )
+                            })
                         })),
                 )
                 .child(
@@ -112,7 +264,7 @@ impl Workspace {
                         .h_full()
                         .when(narrow, |this| this.w_full())
                         .overflow_y_scrollbar()
-                        .child(self.render_settings_section(self.settings_section, cx)),
+                        .child(self.render_settings_section(self.settings_section, "", cx)),
                 )
                 .into_any_element()
         };
@@ -180,11 +332,62 @@ impl Workspace {
                             ),
                     )
                     .when_some(settings_feedback, |this, feedback| {
-                        this.child(if feedback.is_error {
-                            Alert::error("settings-feedback", feedback.message).w_full()
+                        let accent_color = if feedback.is_error {
+                            theme.red
                         } else {
-                            Alert::success("settings-feedback", feedback.message).w_full()
-                        })
+                            theme.green
+                        };
+                        let icon = if feedback.is_error {
+                            assets::IconName::CircleAlert
+                        } else {
+                            assets::IconName::CircleCheck
+                        };
+                        this.child(
+                            h_flex()
+                                .id("settings-feedback")
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .px_3()
+                                .py_2()
+                                .rounded(theme.radius)
+                                .border_1()
+                                .border_color(accent_color.opacity(0.45))
+                                .bg(accent_color.opacity(opacity::BADGE_FILL))
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Icon::new(icon)
+                                                .flex_none()
+                                                .small()
+                                                .text_color(accent_color),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_sm()
+                                                .child(feedback.message),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("dismiss-settings-feedback")
+                                        .icon(assets::IconName::X)
+                                        .ghost()
+                                        .small()
+                                        .tooltip(ui_text(&ui_language, "Dismiss"))
+                                        .accessibility_label(ui_text(&ui_language, "Dismiss"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.settings_feedback = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
                     })
                     .child(content),
             )
@@ -194,18 +397,20 @@ impl Workspace {
     fn render_settings_section(
         &mut self,
         section: SettingsSection,
+        search: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match section {
-            SettingsSection::Appearance => self.render_appearance_settings(cx),
-            SettingsSection::Interface => self.render_interface_settings(cx),
-            SettingsSection::Editor => self.render_editor_settings(cx),
-            SettingsSection::Requests => self.render_request_settings(cx),
-            SettingsSection::Advanced => self.render_advanced_settings(cx),
+            SettingsSection::Appearance => self.render_appearance_settings(search, cx),
+            SettingsSection::Interface => self.render_interface_settings(search, cx),
+            SettingsSection::Editor => self.render_editor_settings(search, cx),
+            SettingsSection::Requests => self.render_request_settings(search, cx),
+            SettingsSection::Advanced => self.render_advanced_settings(search, cx),
         }
     }
 
-    /// Section header row: title, subtitle and a restore-defaults action.
+    /// Section header row: title, subtitle and a restore-defaults action
+    /// (disabled when already at defaults).
     fn settings_card_header(
         &self,
         theme: &Theme,
@@ -216,6 +421,8 @@ impl Workspace {
     ) -> AnyElement {
         let ui_language = &self.settings.ui_language;
         let workspace = workspace.clone();
+        let modified = self.section_is_modified(section);
+        let show_restore = section != SettingsSection::Advanced;
         h_flex()
             .w_full()
             .items_start()
@@ -226,25 +433,83 @@ impl Workspace {
                 ui_text(ui_language, title),
                 ui_text(ui_language, subtitle),
             ))
+            .when(show_restore, |this| {
+                this.child(
+                    Button::new(format!("settings-restore-{section:?}"))
+                        .label(ui_text(ui_language, "Restore defaults"))
+                        .ghost()
+                        .small()
+                        .disabled(!modified)
+                        .tooltip(ui_text(
+                            ui_language,
+                            if modified {
+                                "Restore section defaults"
+                            } else {
+                                "Already using defaults"
+                            },
+                        ))
+                        .accessibility_label(ui_text(ui_language, "Restore section defaults"))
+                        .on_click(move |_, window, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.restore_settings_defaults(section, window, cx);
+                            });
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Reusable live tree-sitter editor preview shared by Appearance and Editor.
+    fn render_live_editor_preview(&self, theme: &Theme, ui_language: &str) -> AnyElement {
+        let font_size = self.settings.editor_font_size as f32;
+        let line_height =
+            font_size * self.settings.editor_line_spacing_percent as f32 / 100.;
+        let preview_height = (line_height * 8.0 + 20.0).clamp(150., 280.);
+        v_flex()
+            .w_full()
+            .gap_1()
+            .pt_1()
             .child(
-                Button::new(format!("settings-restore-{section:?}"))
-                    .label(ui_text(ui_language, "Restore defaults"))
-                    .ghost()
-                    .small()
-                    .accessibility_label(ui_text(ui_language, "Restore section defaults"))
-                    .on_click(move |_, window, cx| {
-                        let _ = workspace.update(cx, |this, cx| {
-                            this.restore_settings_defaults(section, window, cx);
-                        });
-                    }),
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child(ui_text(ui_language, "Live preview")),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(preview_height))
+                    .rounded(theme.radius)
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        Editor::new(&self.settings_preview_editor)
+                            .bordered(false)
+                            .readonly(true)
+                            .text_size(px(font_size))
+                            .line_height(px(line_height))
+                            .aria_label(ui_text(ui_language, "Editor live preview"))
+                            .size_full(),
+                    ),
             )
             .into_any_element()
     }
 
-    fn render_appearance_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_appearance_settings(
+        &mut self,
+        search: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
-        let theme = cx.theme();
         let workspace = cx.entity();
+        let highlight = self.editor_highlight_theme(cx);
+        let preview_style = super::editor_pane::editor_input_style(cx, false, &highlight);
+        self.settings_preview_editor.update(cx, |state, _| {
+            state.set_editor_style(preview_style);
+        });
+        let theme = cx.theme();
         let current_preset = ThemePreset::from_id(&self.settings.theme_preset)
             .unwrap_or(ThemePreset::VscodeDark);
         let filter = self
@@ -254,7 +519,25 @@ impl Workspace {
             .trim()
             .to_lowercase();
         let show_all = self.settings_theme_show_all;
+        let mode_filter = self.settings_theme_mode_filter;
 
+        let show_interface_theme = setting_matches(
+            search,
+            &ui_language,
+            "Interface theme",
+            "Choose the interface theme and code editor theme.",
+            "theme appearance color colors dark light preset",
+        );
+        let show_editor_theme = setting_matches(
+            search,
+            &ui_language,
+            "Editor theme",
+            "Theme used by code editors only",
+            "editor theme syntax highlight code color",
+        );
+        let show_all_rows = !show_interface_theme && !show_editor_theme;
+
+        let total_themes = ThemePreset::all().len();
         let theme_group = |dark: bool, workspace: &Entity<Workspace>| {
             let mut presets: Vec<ThemePreset> = ThemePreset::all()
                 .into_iter()
@@ -266,16 +549,26 @@ impl Workspace {
                 })
                 .collect();
             let total = presets.len();
-            if !show_all && filter.is_empty() {
+            if !show_all && filter.is_empty() && presets.len() > THEME_PREVIEW_LIMIT {
+                // Keep the selected preset visible even if it falls past the limit.
+                let selected_index = presets.iter().position(|preset| *preset == current_preset);
                 presets.truncate(THEME_PREVIEW_LIMIT);
+                if let Some(ix) = selected_index
+                    && ix >= THEME_PREVIEW_LIMIT
+                {
+                    presets[THEME_PREVIEW_LIMIT - 1] = current_preset;
+                }
             }
             v_flex()
                 .w_full()
                 .gap_2()
                 .child(micro_label(
-                    ui_text(
-                        &ui_language,
-                        if dark { "Dark themes" } else { "Light themes" },
+                    format!(
+                        "{} · {total}",
+                        ui_text(
+                            &ui_language,
+                            if dark { "Dark themes" } else { "Light themes" },
+                        )
                     ),
                     theme.muted_foreground,
                 ))
@@ -305,80 +598,139 @@ impl Workspace {
                 .into_any_element()
         };
 
-        let dark_themes = theme_group(true, &workspace);
-        let light_themes = theme_group(false, &workspace);
+        let show_dark = mode_filter != Some(false);
+        let show_light = mode_filter != Some(true);
+        let dark_themes = show_dark.then(|| theme_group(true, &workspace));
+        let light_themes = show_light.then(|| theme_group(false, &workspace));
         let editor_theme_control = self.editor_theme_control(&workspace);
-        let editor_theme_preview = self.editor_theme_preview(cx);
+        let editor_theme_preview = self.render_live_editor_preview(theme, &ui_language);
         let interface_theme = current_preset.label().to_string();
         let editor_theme_label = ThemePreset::from_id(&self.settings.editor_theme_preset)
             .map(|preset| preset.label().to_string())
             .unwrap_or_else(|| ui_text(&ui_language, "Follows interface theme"));
 
-        panel_card(theme)
-            .w_full()
-            .gap_3()
-            .p_4()
-            .child(self.settings_card_header(
+        let mut card = panel_card(theme).w_full().gap_3().p_4().child(
+            self.settings_card_header(
                 theme,
                 SettingsSection::Appearance,
                 "Appearance",
-                "Choose the interface theme, the editor theme and the language.",
+                "Choose the interface theme and code editor theme.",
                 &workspace,
-            ))
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(ui_text_with(
-                                &ui_language,
-                                "Interface theme · {theme}",
-                                &[("{theme}", &interface_theme)],
-                            )),
-                    )
-                    .child(
-                        Input::new(&self.settings_theme_filter)
-                            .aria_label(ui_text(&ui_language, "Filter themes"))
-                            .w(px(220.)),
-                    )
-                    .child(
-                        Button::new("settings-toggle-all-themes")
-                            .label(ui_text(
-                                &ui_language,
-                                if show_all { "Show fewer" } else { "Show all" },
-                            ))
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings_theme_show_all = !this.settings_theme_show_all;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(dark_themes)
-            .child(light_themes)
-            .child(div().w_full().h(px(1.)).bg(theme.border))
-            .child(settings_row(
-                theme,
-                ui_text(&ui_language, "Editor theme"),
-                Some(ui_text_with(
-                    &ui_language,
-                    "Theme used by code editors only · {theme}",
-                    &[("{theme}", &editor_theme_label)],
-                )),
-                editor_theme_control,
-            ))
-            .child(editor_theme_preview)
-            .into_any_element()
+            ),
+        );
+
+        if show_interface_theme || show_all_rows {
+            card = card
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(ui_text_with(
+                                    &ui_language,
+                                    "Interface theme · {theme}",
+                                    &[("{theme}", &interface_theme)],
+                                )),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("theme-mode-all")
+                                        .label(ui_text(&ui_language, "All"))
+                                        .ghost()
+                                        .small()
+                                        .selected(mode_filter.is_none())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.settings_theme_mode_filter = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("theme-mode-dark")
+                                        .label(ui_text(&ui_language, "Dark"))
+                                        .ghost()
+                                        .small()
+                                        .selected(mode_filter == Some(true))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.settings_theme_mode_filter = Some(true);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("theme-mode-light")
+                                        .label(ui_text(&ui_language, "Light"))
+                                        .ghost()
+                                        .small()
+                                        .selected(mode_filter == Some(false))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.settings_theme_mode_filter = Some(false);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Input::new(&self.settings_theme_filter)
+                                        .small()
+                                        .aria_label(ui_text(&ui_language, "Filter themes"))
+                                        .w(px(170.)),
+                                )
+                                .child(
+                                    Button::new("settings-toggle-all-themes")
+                                        .label(if show_all {
+                                            ui_text(&ui_language, "Show fewer")
+                                        } else {
+                                            format!(
+                                                "{} ({total_themes})",
+                                                ui_text(&ui_language, "Show all")
+                                            )
+                                        })
+                                        .ghost()
+                                        .small()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.settings_theme_show_all =
+                                                !this.settings_theme_show_all;
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
+                .when_some(dark_themes, |this, group| this.child(group))
+                .when_some(light_themes, |this, group| this.child(group));
+        }
+
+        if show_editor_theme || show_all_rows {
+            if show_interface_theme || show_all_rows {
+                card = card.child(div().w_full().h(px(1.)).bg(theme.border));
+            }
+            card = card
+                .child(settings_row(
+                    theme,
+                    ui_text(&ui_language, "Editor theme"),
+                    Some(ui_text_with(
+                        &ui_language,
+                        "Theme used by code editors only · {theme}",
+                        &[("{theme}", &editor_theme_label)],
+                    )),
+                    editor_theme_control,
+                ))
+                .child(editor_theme_preview);
+        }
+
+        card.into_any_element()
     }
 
-    fn render_interface_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_interface_settings(
+        &mut self,
+        search: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
         let workspace = cx.entity();
         let language_control = self.language_control(&workspace);
@@ -390,21 +742,46 @@ impl Workspace {
                 .to_string()
         };
         let show_preview = self.settings.show_preview;
+        let follow_cursor = self.settings.follow_cursor;
         let preview_workspace = workspace.clone();
+        let follow_workspace = workspace.clone();
         let theme = cx.theme();
 
-        panel_card(theme)
-            .w_full()
-            .gap_3()
-            .p_4()
-            .child(self.settings_card_header(
+        let show_lang = setting_matches(
+            search,
+            &ui_language,
+            "Interface language",
+            "Choose the language used by the interface",
+            "language locale i18n translation",
+        );
+        let show_preview_row = setting_matches(
+            search,
+            &ui_language,
+            "Show preview pane",
+            "Open the documentation preview beside the editor.",
+            "preview split pane layout",
+        );
+        let show_follow_row = setting_matches(
+            search,
+            &ui_language,
+            "Follow editor cursor",
+            "Sync the preview pane to the operation or schema under the cursor by default.",
+            "follow cursor sync scroll preview",
+        );
+        let show_all_rows = !show_lang && !show_preview_row && !show_follow_row;
+
+        let mut card = panel_card(theme).w_full().gap_3().p_4().child(
+            self.settings_card_header(
                 theme,
                 SettingsSection::Interface,
                 "Interface",
                 "Language and workspace layout.",
                 &workspace,
-            ))
-            .child(settings_row(
+            ),
+        );
+
+        if show_lang || show_all_rows {
+            card = card.child(settings_row(
                 theme,
                 ui_text(&ui_language, "Interface language"),
                 Some(ui_text_with(
@@ -413,36 +790,66 @@ impl Workspace {
                     &[("{language}", &language_label)],
                 )),
                 language_control,
-            ))
-            .child(div().w_full().h(px(1.)).bg(theme.border))
-            .child(settings_row(
-                theme,
-                ui_text(&ui_language, "Show preview pane"),
-                Some(ui_text(
-                    &ui_language,
-                    "Open the documentation preview beside the editor.",
-                )),
-                Switch::new("settings-toggle-preview")
-                    .checked(show_preview)
-                    .accessibility_label(ui_text(&ui_language, "Show preview pane"))
-                    .on_change(move |_, window, cx| {
-                        let _ = preview_workspace.update(cx, |this, cx| {
-                            this.on_toggle_preview(&TogglePreview, window, cx);
-                        });
-                    }),
-            ))
-            .into_any_element()
+            ));
+        }
+
+        if show_preview_row || show_follow_row || show_all_rows {
+            if show_lang || show_all_rows {
+                card = card.child(div().w_full().h(px(1.)).bg(theme.border));
+            }
+            if show_preview_row || show_all_rows {
+                card = card.child(settings_row(
+                    theme,
+                    ui_text(&ui_language, "Show preview pane"),
+                    Some(ui_text(
+                        &ui_language,
+                        "Open the documentation preview beside the editor.",
+                    )),
+                    Switch::new("settings-toggle-preview")
+                        .checked(show_preview)
+                        .accessibility_label(ui_text(&ui_language, "Show preview pane"))
+                        .on_change(move |_, window, cx| {
+                            let _ = preview_workspace.update(cx, |this, cx| {
+                                this.on_toggle_preview(&TogglePreview, window, cx);
+                            });
+                        }),
+                ));
+            }
+            if show_follow_row || show_all_rows {
+                card = card.child(settings_row(
+                    theme,
+                    ui_text(&ui_language, "Follow editor cursor"),
+                    Some(ui_text(
+                        &ui_language,
+                        "Sync the preview pane to the operation or schema under the cursor by default.",
+                    )),
+                    Switch::new("settings-toggle-follow-cursor")
+                        .checked(follow_cursor)
+                        .accessibility_label(ui_text(&ui_language, "Follow editor cursor"))
+                        .on_change(move |_, _, cx| {
+                            let _ = follow_workspace.update(cx, |this, cx| {
+                                this.on_toggle_follow_cursor(cx);
+                            });
+                        }),
+                ));
+            }
+        }
+
+        card.into_any_element()
     }
 
-    fn render_editor_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_editor_settings(&mut self, search: &str, cx: &mut Context<Self>) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
         let vim_mode = self.settings.vim_mode;
         let vim_owns_ctrl = self.settings.vim_owns_ctrl_keys;
+        let vim_timeout_ms = self.settings.vim_timeout_ms;
         let show_line_numbers = self.settings.show_line_numbers;
-        let vim_workspace = cx.entity();
-        let vim_ctrl_workspace = vim_workspace.clone();
-        let line_numbers_workspace = vim_workspace.clone();
-        let workspace = vim_workspace.clone();
+        let word_wrap = self.settings.word_wrap;
+        let indent_size = self.settings.indent_size;
+        let font_size = self.settings.editor_font_size;
+        let line_spacing = self.settings.editor_line_spacing_percent;
+
+        let workspace = cx.entity();
         let highlight = self.editor_highlight_theme(cx);
         let preview_style = super::editor_pane::editor_input_style(cx, false, &highlight);
         self.settings_preview_editor.update(cx, |state, _| {
@@ -450,50 +857,62 @@ impl Workspace {
         });
         let theme = cx.theme();
 
-        panel_card(theme)
-            .w_full()
-            .gap_3()
-            .p_4()
-            .child(self.settings_card_header(
+        let show_line_num_row = setting_matches(
+            search,
+            &ui_language,
+            "Show line numbers",
+            "Show line numbers in document and request-body editors.",
+            "gutter line numbers",
+        );
+        let show_wrap_row = setting_matches(
+            search,
+            &ui_language,
+            "Word wrap",
+            "Wrap long lines inside code editors instead of scrolling horizontally.",
+            "soft wrap word wrap lines",
+        );
+        let show_indent_row = setting_matches(
+            search,
+            &ui_language,
+            "Indent size",
+            "Spaces per indentation level for editing and formatting.",
+            "indent tab size spaces 2 4 formatting",
+        );
+        let show_vim_block = setting_matches(
+            search,
+            &ui_language,
+            "Vim mode",
+            "Use Vim-style normal and insert modes in the editor.",
+            "vim ctrl keys ambiguous mapping timeout modal",
+        );
+        let show_typo_block = setting_matches(
+            search,
+            &ui_language,
+            "Typography",
+            "Editor font size and line spacing",
+            "font size line spacing height typography px",
+        );
+        let show_all_rows = !show_line_num_row
+            && !show_wrap_row
+            && !show_indent_row
+            && !show_vim_block
+            && !show_typo_block;
+
+        let mut card = panel_card(theme).w_full().gap_3().p_4().child(
+            self.settings_card_header(
                 theme,
                 SettingsSection::Editor,
                 "Editor",
                 "Display options, Vim behavior and typography.",
                 &workspace,
-            ))
-            .child(settings_row(
-                theme,
-                ui_text(&ui_language, "Vim mode"),
-                Some(ui_text(
-                    &ui_language,
-                    "Use Vim-style normal and insert modes in the editor.",
-                )),
-                Switch::new("settings-toggle-vim")
-                    .checked(vim_mode)
-                    .accessibility_label(ui_text(&ui_language, "Vim mode"))
-                    .on_change(move |_, window, cx| {
-                        let _ = vim_workspace.update(cx, |this, cx| {
-                            this.on_toggle_vim_mode(window, cx);
-                        });
-                    }),
-            ))
-            .child(settings_row(
-                theme,
-                ui_text(&ui_language, "Vim owns Ctrl keys"),
-                Some(ui_text(
-                    &ui_language,
-                    "In insert mode, Ctrl chords like Ctrl-w and Ctrl-r reach Vim; clipboard and undo chords stay with the editor.",
-                )),
-                Switch::new("settings-toggle-vim-ctrl")
-                    .checked(vim_owns_ctrl)
-                    .accessibility_label(ui_text(&ui_language, "Vim owns Ctrl keys"))
-                    .on_change(move |_, _, cx| {
-                        let _ = vim_ctrl_workspace.update(cx, |this, cx| {
-                            this.on_toggle_vim_ctrl_keys(cx);
-                        });
-                    }),
-            ))
-            .child(settings_row(
+            ),
+        );
+
+        let has_display_rows =
+            show_line_num_row || show_wrap_row || show_indent_row || show_all_rows;
+        if show_line_num_row || show_all_rows {
+            let ws = workspace.clone();
+            card = card.child(settings_row(
                 theme,
                 ui_text(&ui_language, "Show line numbers"),
                 Some(ui_text(
@@ -504,220 +923,619 @@ impl Workspace {
                     .checked(show_line_numbers)
                     .accessibility_label(ui_text(&ui_language, "Show line numbers"))
                     .on_change(move |_, window, cx| {
-                        let _ = line_numbers_workspace.update(cx, |this, cx| {
+                        let _ = ws.update(cx, |this, cx| {
                             this.on_toggle_line_numbers(window, cx);
                         });
                     }),
-            ))
-            .child(div().w_full().h(px(1.)).bg(theme.border))
-            .child(
+            ));
+        }
+        if show_wrap_row || show_all_rows {
+            let ws = workspace.clone();
+            card = card.child(settings_row(
+                theme,
+                ui_text(&ui_language, "Word wrap"),
+                Some(ui_text(
+                    &ui_language,
+                    "Wrap long lines inside code editors instead of scrolling horizontally.",
+                )),
+                Switch::new("settings-toggle-word-wrap")
+                    .checked(word_wrap)
+                    .accessibility_label(ui_text(&ui_language, "Word wrap"))
+                    .on_change(move |_, window, cx| {
+                        let _ = ws.update(cx, |this, cx| {
+                            this.on_toggle_word_wrap(window, cx);
+                        });
+                    }),
+            ));
+        }
+        if show_indent_row || show_all_rows {
+            let ws_2 = workspace.clone();
+            let ws_4 = workspace.clone();
+            card = card.child(settings_row(
+                theme,
+                ui_text(&ui_language, "Indent size"),
+                Some(ui_text(
+                    &ui_language,
+                    "Spaces per indentation level for editing and formatting.",
+                )),
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new("settings-indent-2")
+                            .label(ui_text(&ui_language, "2 spaces"))
+                            .outline()
+                            .small()
+                            .selected(indent_size == 2)
+                            .aria_selected(indent_size == 2)
+                            .on_click(move |_, _, cx| {
+                                let _ = ws_2.update(cx, |this, cx| {
+                                    this.on_set_indent_size(2, cx);
+                                });
+                            }),
+                    )
+                    .child(
+                        Button::new("settings-indent-4")
+                            .label(ui_text(&ui_language, "4 spaces"))
+                            .outline()
+                            .small()
+                            .selected(indent_size == 4)
+                            .aria_selected(indent_size == 4)
+                            .on_click(move |_, _, cx| {
+                                let _ = ws_4.update(cx, |this, cx| {
+                                    this.on_set_indent_size(4, cx);
+                                });
+                            }),
+                    ),
+            ));
+        }
+
+        if show_vim_block || show_all_rows {
+            if has_display_rows {
+                card = card.child(div().w_full().h(px(1.)).bg(theme.border));
+            }
+            let vim_ws = workspace.clone();
+            let ctrl_ws = workspace.clone();
+            let vim_dec_ws = workspace.clone();
+            let vim_inc_ws = workspace.clone();
+            card = card
+                .child(micro_label(ui_text(&ui_language, "Vim"), theme.muted_foreground))
+                .child(settings_row(
+                    theme,
+                    ui_text(&ui_language, "Vim mode"),
+                    Some(ui_text(
+                        &ui_language,
+                        "Use Vim-style normal and insert modes in the editor.",
+                    )),
+                    Switch::new("settings-toggle-vim")
+                        .checked(vim_mode)
+                        .accessibility_label(ui_text(&ui_language, "Vim mode"))
+                        .on_change(move |_, window, cx| {
+                            let _ = vim_ws.update(cx, |this, cx| {
+                                this.on_toggle_vim_mode(window, cx);
+                            });
+                        }),
+                ))
+                .child(
+                    settings_row(
+                        theme,
+                        ui_text(&ui_language, "Vim owns Ctrl keys"),
+                        Some(ui_text(
+                            &ui_language,
+                            "In insert mode, Ctrl chords like Ctrl-w and Ctrl-r reach Vim; clipboard and undo chords stay with the editor.",
+                        )),
+                        Switch::new("settings-toggle-vim-ctrl")
+                            .checked(vim_owns_ctrl)
+                            .disabled(!vim_mode)
+                            .accessibility_label(ui_text(&ui_language, "Vim owns Ctrl keys"))
+                            .on_change(move |_, _, cx| {
+                                let _ = ctrl_ws.update(cx, |this, cx| {
+                                    this.on_toggle_vim_ctrl_keys(cx);
+                                });
+                            }),
+                    )
+                    .when(!vim_mode, |this| this.opacity(0.55)),
+                )
+                .child(
+                    settings_row(
+                        theme,
+                        ui_text(&ui_language, "Ambiguous mapping timeout"),
+                        Some(ui_text(
+                            &ui_language,
+                            "How long Vim waits for the rest of a mapping (100–5000 ms).",
+                        )),
+                        numeric_stepper(
+                            "vim-timeout",
+                            &self.vim_timeout_input,
+                            ui_text(&ui_language, "Ambiguous mapping timeout"),
+                            format!("{vim_timeout_ms} ms"),
+                            vim_timeout_ms > 100,
+                            vim_timeout_ms < 5000,
+                            !vim_mode,
+                            move |_, window, cx| {
+                                let _ = vim_dec_ws.update(cx, |this, cx| {
+                                    let next = this.settings.vim_timeout_ms.saturating_sub(100);
+                                    this.set_vim_timeout(next, window, cx);
+                                });
+                            },
+                            move |_, window, cx| {
+                                let _ = vim_inc_ws.update(cx, |this, cx| {
+                                    let next = this.settings.vim_timeout_ms.saturating_add(100);
+                                    this.set_vim_timeout(next, window, cx);
+                                });
+                            },
+                            theme,
+                        ),
+                    )
+                    .when(!vim_mode, |this| this.opacity(0.55)),
+                );
+        }
+
+        if show_typo_block || show_all_rows {
+            if has_display_rows || show_vim_block || show_all_rows {
+                card = card.child(div().w_full().h(px(1.)).bg(theme.border));
+            }
+            let font_dec_ws = workspace.clone();
+            let font_inc_ws = workspace.clone();
+            let spacing_dec_ws = workspace.clone();
+            let spacing_inc_ws = workspace.clone();
+            let live_preview = self.render_live_editor_preview(theme, &ui_language);
+            card = card.child(
                 v_flex()
                     .w_full()
-                    .gap_2()
+                    .gap_3()
+                    .child(micro_label(
+                        ui_text(&ui_language, "Typography"),
+                        theme.muted_foreground,
+                    ))
                     .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted_foreground)
-                            .child(ui_text(&ui_language, "Typography")),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_start()
-                            .gap_3()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(ui_text(&ui_language, "Editor font size")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(ui_text(
-                                                &ui_language,
-                                                "Font size in pixels (10–24). Press Enter or leave the field to apply.",
-                                            )),
-                                    )
-                                    .child(
-                                        Input::new(&self.editor_font_size_input)
-                                            .aria_label(ui_text(&ui_language, "Editor font size"))
-                                            .w_full(),
-                                    ),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(ui_text(&ui_language, "Line spacing")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(ui_text(
-                                                &ui_language,
-                                                "Line height as a percentage of the font size (100–200).",
-                                            )),
-                                    )
-                                    .child(
-                                        Input::new(&self.editor_line_spacing_input)
-                                            .aria_label(ui_text(&ui_language, "Line spacing"))
-                                            .w_full(),
-                                    ),
-                            ),
-                    )
-                    .child({
-                        let font_size = self.settings.editor_font_size as f32;
-                        let line_height =
-                            font_size * self.settings.editor_line_spacing_percent as f32 / 100.;
-                        let preview_height = (line_height * 8.0 + 20.0).clamp(150., 280.);
                         v_flex()
                             .w_full()
-                            .gap_1()
-                            .pt_1()
+                            .gap_1p5()
+                            .child(settings_row(
+                                theme,
+                                ui_text(&ui_language, "Editor font size"),
+                                Some(ui_text(
+                                    &ui_language,
+                                    "Font size in pixels (10–24).",
+                                )),
+                                numeric_stepper(
+                                    "editor-font-size",
+                                    &self.editor_font_size_input,
+                                    ui_text(&ui_language, "Editor font size"),
+                                    format!("{font_size} px"),
+                                    font_size > EDITOR_FONT_SIZE_MIN,
+                                    font_size < EDITOR_FONT_SIZE_MAX,
+                                    false,
+                                    move |_, window, cx| {
+                                        let _ = font_dec_ws.update(cx, |this, cx| {
+                                            this.set_editor_font_size(
+                                                this.settings.editor_font_size.saturating_sub(1),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                    move |_, window, cx| {
+                                        let _ = font_inc_ws.update(cx, |this, cx| {
+                                            this.set_editor_font_size(
+                                                this.settings.editor_font_size.saturating_add(1),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                    theme,
+                                ),
+                            ))
                             .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.muted_foreground)
-                                    .child(ui_text(&ui_language, "Live preview")),
-                            )
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .children([12u8, 14, 16, 18].into_iter().map(|preset| {
+                                        let ws = workspace.clone();
+                                        Button::new(format!("font-preset-{preset}"))
+                                            .label(format!("{preset} px"))
+                                            .ghost()
+                                            .small()
+                                            .selected(font_size == preset)
+                                            .on_click(move |_, window, cx| {
+                                                let _ = ws.update(cx, |this, cx| {
+                                                    this.set_editor_font_size(preset, window, cx);
+                                                });
+                                            })
+                                    })),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap_1p5()
+                            .child(settings_row(
+                                theme,
+                                ui_text(&ui_language, "Line spacing"),
+                                Some(ui_text(
+                                    &ui_language,
+                                    "Line height as a percentage of the font size (100–200).",
+                                )),
+                                numeric_stepper(
+                                    "editor-line-spacing",
+                                    &self.editor_line_spacing_input,
+                                    ui_text(&ui_language, "Line spacing"),
+                                    format!("{line_spacing}%"),
+                                    line_spacing > EDITOR_LINE_SPACING_MIN,
+                                    line_spacing < EDITOR_LINE_SPACING_MAX,
+                                    false,
+                                    move |_, window, cx| {
+                                        let _ = spacing_dec_ws.update(cx, |this, cx| {
+                                            this.set_editor_line_spacing(
+                                                this.settings
+                                                    .editor_line_spacing_percent
+                                                    .saturating_sub(10),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                    move |_, window, cx| {
+                                        let _ = spacing_inc_ws.update(cx, |this, cx| {
+                                            this.set_editor_line_spacing(
+                                                this.settings
+                                                    .editor_line_spacing_percent
+                                                    .saturating_add(10),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                    theme,
+                                ),
+                            ))
                             .child(
-                                div()
-                                    .w_full()
-                                    .h(px(preview_height))
-                                    .rounded(theme.radius)
-                                    .overflow_hidden()
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .child(
-                                        Editor::new(&self.settings_preview_editor)
-                                            .bordered(false)
-                                            .readonly(true)
-                                            .text_size(px(font_size))
-                                            .line_height(px(line_height))
-                                            .aria_label(ui_text(&ui_language, "Editor live preview"))
-                                            .size_full(),
-                                    ),
-                            )
-                    }),
-            )
-            .into_any_element()
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .children([120u8, 150, 175].into_iter().map(|preset| {
+                                        let ws = workspace.clone();
+                                        Button::new(format!("spacing-preset-{preset}"))
+                                            .label(format!("{preset}%"))
+                                            .ghost()
+                                            .small()
+                                            .selected(line_spacing == preset)
+                                            .on_click(move |_, window, cx| {
+                                                let _ = ws.update(cx, |this, cx| {
+                                                    this.set_editor_line_spacing(
+                                                        preset, window, cx,
+                                                    );
+                                                });
+                                            })
+                                    })),
+                            ),
+                    )
+                    .child(live_preview),
+            );
+        }
+
+        card.into_any_element()
     }
 
-    fn render_request_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_request_settings(
+        &mut self,
+        search: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
         let workspace = cx.entity();
+        let validation_limit_mb = self.settings.validation_limit_mb;
+        let timeout_seconds = self.settings.request_timeout_seconds;
         let theme = cx.theme();
 
-        panel_card(theme)
-            .w_full()
-            .gap_3()
-            .p_4()
-            .child(self.settings_card_header(
+        let show_limit = setting_matches(
+            search,
+            &ui_language,
+            "Validation size limit",
+            "Larger documents skip automatic validation. Choose 1–100 MiB.",
+            "validation size limit mib large spec",
+        );
+        let show_timeout = setting_matches(
+            search,
+            &ui_language,
+            "Request timeout",
+            "Maximum time to wait for an API response. Choose 1–300 seconds.",
+            "http request timeout seconds network",
+        );
+        let show_all_rows = !show_limit && !show_timeout;
+
+        let mut card = panel_card(theme).w_full().gap_3().p_4().child(
+            self.settings_card_header(
                 theme,
                 SettingsSection::Requests,
                 "Request behavior",
                 "Validation and timeout defaults for API requests.",
                 &workspace,
-            ))
-            .child(settings_row(
+            ),
+        );
+
+        if show_limit || show_all_rows {
+            let dec_ws = workspace.clone();
+            let inc_ws = workspace.clone();
+            card = card.child(settings_row(
                 theme,
                 ui_text(&ui_language, "Validation size limit"),
                 Some(ui_text(
                     &ui_language,
-                    "Larger documents skip automatic validation. Choose 1–100 MiB; leave blank to keep the current value.",
+                    "Larger documents skip automatic validation (1–100 MiB).",
                 )),
-                Input::new(&self.validation_limit_input)
-                    .aria_label(ui_text(&ui_language, "Validation size limit"))
-                    .w(px(140.)),
-            ))
-            .child(settings_row(
+                numeric_stepper(
+                    "validation-limit",
+                    &self.validation_limit_input,
+                    ui_text(&ui_language, "Validation size limit"),
+                    format!("{validation_limit_mb} MiB"),
+                    validation_limit_mb > 1,
+                    validation_limit_mb < 100,
+                    false,
+                    move |_, window, cx| {
+                        let _ = dec_ws.update(cx, |this, cx| {
+                            let step = if this.settings.validation_limit_mb <= 5 { 1 } else { 5 };
+                            this.set_validation_limit(
+                                this.settings.validation_limit_mb.saturating_sub(step),
+                                window,
+                                cx,
+                            );
+                        });
+                    },
+                    move |_, window, cx| {
+                        let _ = inc_ws.update(cx, |this, cx| {
+                            let step = if this.settings.validation_limit_mb < 5 { 1 } else { 5 };
+                            this.set_validation_limit(
+                                this.settings.validation_limit_mb.saturating_add(step),
+                                window,
+                                cx,
+                            );
+                        });
+                    },
+                    theme,
+                ),
+            ));
+        }
+
+        if show_timeout || show_all_rows {
+            let dec_ws = workspace.clone();
+            let inc_ws = workspace.clone();
+            card = card.child(settings_row(
                 theme,
                 ui_text(&ui_language, "Request timeout"),
                 Some(ui_text(
                     &ui_language,
-                    "Maximum time to wait for an API response. Choose 1–300 seconds; leave blank to keep the current value.",
+                    "Maximum time to wait for an API response (1–300 seconds).",
                 )),
-                Input::new(&self.timeout_input)
-                    .aria_label(ui_text(&ui_language, "Request timeout"))
-                    .w(px(140.)),
-            ))
-            .into_any_element()
+                numeric_stepper(
+                    "request-timeout",
+                    &self.timeout_input,
+                    ui_text(&ui_language, "Request timeout"),
+                    format!("{timeout_seconds} s"),
+                    timeout_seconds > 1,
+                    timeout_seconds < 300,
+                    false,
+                    move |_, window, cx| {
+                        let _ = dec_ws.update(cx, |this, cx| {
+                            let step = if this.settings.request_timeout_seconds <= 5 { 1 } else { 5 };
+                            this.set_request_timeout(
+                                this.settings.request_timeout_seconds.saturating_sub(step),
+                                window,
+                                cx,
+                            );
+                        });
+                    },
+                    move |_, window, cx| {
+                        let _ = inc_ws.update(cx, |this, cx| {
+                            let step = if this.settings.request_timeout_seconds < 5 { 1 } else { 5 };
+                            this.set_request_timeout(
+                                this.settings.request_timeout_seconds.saturating_add(step),
+                                window,
+                                cx,
+                            );
+                        });
+                    },
+                    theme,
+                ),
+            ));
+        }
+
+        card.into_any_element()
     }
 
-    fn render_advanced_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_advanced_settings(
+        &mut self,
+        search: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
         let workspace = cx.entity();
         let theme = cx.theme();
-        let settings_path = settings_path()
+        let settings_file_path = settings_path();
+        let settings_path_display = settings_file_path
+            .as_ref()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| ui_text(&ui_language, "Unknown"));
-        let vimrc_path = directories::UserDirs::new()
-            .map(|dirs| dirs.home_dir().join(".vimcorerc").display().to_string())
+        let vimrc_file_path = directories::UserDirs::new()
+            .map(|dirs| dirs.home_dir().join(".vimcorerc"));
+        let vimrc_path_display = vimrc_file_path
+            .as_ref()
+            .map(|path| path.display().to_string())
             .unwrap_or_else(|| "~/.vimcorerc".to_string());
+        let recent_count = self.settings.recent_files.len();
+        let history_count = self.request_history.len();
 
-        panel_card(theme)
-            .w_full()
-            .gap_3()
-            .p_4()
-            .child(self.settings_card_header(
+        let show_files = setting_matches(
+            search,
+            &ui_language,
+            "Settings file",
+            "Config file locations and diagnostics.",
+            "settings.json vimrc vimcorerc config path open",
+        );
+        let show_privacy = setting_matches(
+            search,
+            &ui_language,
+            "Data & privacy",
+            "Clear recent files and request history.",
+            "recent files request history clear privacy data",
+        );
+        let show_reset = setting_matches(
+            search,
+            &ui_language,
+            "Restore all settings",
+            "Restoring a section resets its settings to their defaults.",
+            "reset defaults restore all",
+        );
+        let show_all_rows = !show_files && !show_privacy && !show_reset;
+
+        let mut card = panel_card(theme).w_full().gap_3().p_4().child(
+            self.settings_card_header(
                 theme,
                 SettingsSection::Advanced,
                 "Advanced",
-                "Config file locations and diagnostics.",
+                "Config file locations, data, and reset controls.",
                 &workspace,
-            ))
-            .child(settings_row(
-                theme,
-                ui_text(&ui_language, "Settings file"),
-                Some(settings_path.clone()),
-                Button::new("settings-copy-path")
-                    .label(ui_text(&ui_language, "Copy path"))
-                    .ghost()
-                    .small()
-                    .on_click({
-                        let settings_path = settings_path.clone();
-                        move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(settings_path.clone()));
-                        }
-                    }),
-            ))
-            .child(settings_row(
-                theme,
-                ui_text(&ui_language, "Vim configuration"),
-                Some(vimrc_path),
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(ui_text(&ui_language, "Reloaded when the file changes")),
-            ))
-            .child(settings_row(
-                theme,
-                ui_text(&ui_language, "Ambiguous mapping timeout"),
-                Some(ui_text(
-                    &ui_language,
-                    "How long Vim waits for the rest of a mapping (100–5000 ms). Press Enter or leave the field to apply.",
-                )),
-                Input::new(&self.vim_timeout_input)
-                    .aria_label(ui_text(&ui_language, "Ambiguous mapping timeout"))
-                    .w(px(140.)),
-            ))
-            .child(div().w_full().h(px(1.)).bg(theme.border))
-            .child(
+            ),
+        );
+
+        if show_files || show_all_rows {
+            card = card
+                .child(settings_row(
+                    theme,
+                    ui_text(&ui_language, "Settings file"),
+                    Some(settings_path_display.clone()),
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .when_some(settings_file_path.clone(), |this, path| {
+                            let open_ws = workspace.clone();
+                            this.child(
+                                Button::new("settings-open-file")
+                                    .label(ui_text(&ui_language, "Open"))
+                                    .ghost()
+                                    .small()
+                                    .on_click(move |_, window, cx| {
+                                        let _ = open_ws.update(cx, |this, cx| {
+                                            this.open_config_file(path.clone(), window, cx);
+                                        });
+                                    }),
+                            )
+                        })
+                        .child(
+                            Button::new("settings-copy-path")
+                                .label(ui_text(&ui_language, "Copy path"))
+                                .ghost()
+                                .small()
+                                .on_click({
+                                    let settings_path_display = settings_path_display.clone();
+                                    move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            settings_path_display.clone(),
+                                        ));
+                                    }
+                                }),
+                        ),
+                ))
+                .child(settings_row(
+                    theme,
+                    ui_text(&ui_language, "Vim configuration"),
+                    Some(format!(
+                        "{vimrc_path_display} · {}",
+                        ui_text(&ui_language, "Reloaded when the file changes")
+                    )),
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .when_some(vimrc_file_path.clone(), |this, path| {
+                            let open_ws = workspace.clone();
+                            this.child(
+                                Button::new("vimrc-open-file")
+                                    .label(ui_text(&ui_language, "Open"))
+                                    .ghost()
+                                    .small()
+                                    .on_click(move |_, window, cx| {
+                                        let _ = open_ws.update(cx, |this, cx| {
+                                            this.open_config_file(path.clone(), window, cx);
+                                        });
+                                    }),
+                            )
+                        })
+                        .child(
+                            Button::new("vimrc-copy-path")
+                                .label(ui_text(&ui_language, "Copy path"))
+                                .ghost()
+                                .small()
+                                .on_click({
+                                    let vimrc_path_display = vimrc_path_display.clone();
+                                    move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            vimrc_path_display.clone(),
+                                        ));
+                                    }
+                                }),
+                        ),
+                ));
+        }
+
+        if show_privacy || show_all_rows {
+            if show_files || show_all_rows {
+                card = card.child(div().w_full().h(px(1.)).bg(theme.border));
+            }
+            let recent_ws = workspace.clone();
+            let history_ws = workspace.clone();
+            card = card
+                .child(micro_label(
+                    ui_text(&ui_language, "Data & privacy"),
+                    theme.muted_foreground,
+                ))
+                .child(settings_row(
+                    theme,
+                    ui_text(&ui_language, "Recent documents"),
+                    Some(ui_text_with(
+                        &ui_language,
+                        "{count} saved entries",
+                        &[("{count}", &recent_count.to_string())],
+                    )),
+                    Button::new("settings-clear-recent")
+                        .label(ui_text(&ui_language, "Clear"))
+                        .outline()
+                        .small()
+                        .disabled(recent_count == 0)
+                        .on_click(move |_, _, cx| {
+                            let _ = recent_ws.update(cx, |this, cx| {
+                                this.clear_recent_files(cx);
+                            });
+                        }),
+                ))
+                .child(settings_row(
+                    theme,
+                    ui_text(&ui_language, "Request history"),
+                    Some(ui_text_with(
+                        &ui_language,
+                        "{count} saved entries",
+                        &[("{count}", &history_count.to_string())],
+                    )),
+                    Button::new("settings-clear-history")
+                        .label(ui_text(&ui_language, "Clear"))
+                        .outline()
+                        .small()
+                        .disabled(history_count == 0)
+                        .on_click(move |_, _, cx| {
+                            let _ = history_ws.update(cx, |this, cx| {
+                                this.clear_request_history(cx);
+                            });
+                        }),
+                ));
+        }
+
+        if show_reset || show_all_rows {
+            if show_files || show_privacy || show_all_rows {
+                card = card.child(div().w_full().h(px(1.)).bg(theme.border));
+            }
+            let reset_ws = workspace.clone();
+            card = card.child(
                 h_flex()
                     .w_full()
                     .items_center()
@@ -730,23 +1548,24 @@ impl Workspace {
                             .text_color(theme.muted_foreground)
                             .child(ui_text(
                                 &ui_language,
-                                "Restoring a section resets its settings to their defaults.",
+                                "Reset every section back to its original defaults.",
                             )),
                     )
                     .child(
                         Button::new("settings-restore-all")
                             .label(ui_text(&ui_language, "Restore all settings"))
+                            .danger()
                             .small()
                             .on_click(move |_, window, cx| {
-                                let _ = workspace.update(cx, |this, cx| {
-                                    for section in SettingsSection::all() {
-                                        this.restore_settings_defaults(section, window, cx);
-                                    }
+                                let _ = reset_ws.update(cx, |this, cx| {
+                                    this.confirm_restore_all_settings(window, cx);
                                 });
                             }),
                     ),
-            )
-            .into_any_element()
+            );
+        }
+
+        card.into_any_element()
     }
 
     /// Language picker: a dropdown listing every registered locale by its
@@ -795,7 +1614,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Editor theme picker: "match interface" plus every preset.
+    /// Editor theme picker: "match interface" plus presets grouped by dark / light.
     fn editor_theme_control(&self, workspace: &Entity<Workspace>) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
         let current = self.settings.editor_theme_preset.clone();
@@ -825,7 +1644,23 @@ impl Workspace {
                         }),
                 );
                 menu = menu.separator();
-                for preset in ThemePreset::all() {
+                menu = menu.label(ui_text(&ui_language, "Dark themes"));
+                for preset in ThemePreset::all().into_iter().filter(|p| p.is_dark()) {
+                    let workspace = workspace.clone();
+                    let selected = preset.id() == current;
+                    menu = menu.item(
+                        PopupMenuItem::new(preset.label())
+                            .checked(selected)
+                            .on_click(move |_, _, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.on_select_editor_theme(Some(preset), cx)
+                                });
+                            }),
+                    );
+                }
+                menu = menu.separator();
+                menu = menu.label(ui_text(&ui_language, "Light themes"));
+                for preset in ThemePreset::all().into_iter().filter(|p| !p.is_dark()) {
                     let workspace = workspace.clone();
                     let selected = preset.id() == current;
                     menu = menu.item(
@@ -842,67 +1677,10 @@ impl Workspace {
             })
             .into_any_element()
     }
-
-    /// Small live code sample rendered with the chosen editor theme.
-    fn editor_theme_preview(&self, cx: &App) -> AnyElement {
-        let highlight = self.editor_highlight_theme(cx);
-        let style = &highlight.style;
-        let background = style
-            .editor_background
-            .unwrap_or_else(|| cx.theme().input_background());
-        let foreground = style.editor_foreground.unwrap_or(cx.theme().foreground);
-        let token = |name: &str, fallback: Hsla| {
-            style
-                .syntax
-                .style(name)
-                .and_then(|style| style.color)
-                .unwrap_or(fallback)
-        };
-        let comment = token("comment", cx.theme().muted_foreground);
-        let keyword = token("keyword", cx.theme().blue);
-        let string = token("string", cx.theme().green);
-        let property = token("property", foreground);
-        let line = |number: usize, spans: Vec<(&'static str, Hsla)>| {
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(
-                    div()
-                        .w(px(18.))
-                        .text_right()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(number.to_string()),
-                )
-                .child(h_flex().gap_1().children(spans.into_iter().map(|(text, color)| {
-                    div().text_color(color).child(text)
-                })))
-        };
-        v_flex()
-            .w_full()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(background)
-            .px_2()
-            .py_1p5()
-            .text_xs()
-            .font_family(cx.theme().mono_font_family.clone())
-            .child(line(1, vec![("# Pet Store API", comment)]))
-            .child(line(
-                2,
-                vec![("openapi", property), (": ", foreground), ("3.1.0", string)],
-            ))
-            .child(line(3, vec![("paths", property), (": {}", foreground)]))
-            .child(line(
-                4,
-                vec![("  /pets", string), (":", foreground), (" get", keyword)],
-            ))
-            .into_any_element()
-    }
 }
 
 impl SettingsSection {
-    fn all() -> [Self; 5] {
+    pub(crate) fn all() -> [Self; 5] {
         [
             Self::Appearance,
             Self::Interface,
@@ -931,31 +1709,120 @@ impl SettingsSection {
             Self::Advanced => assets::IconName::Cog,
         }
     }
-
-    /// English keywords that the settings search matches in addition to the
-    /// localized title.
-    fn keywords(self) -> &'static str {
-        match self {
-            Self::Appearance => {
-                "theme appearance color colors dark light editor theme language font"
-            }
-            Self::Interface => "language locale interface preview layout pane",
-            Self::Editor => "editor font size line spacing vim ctrl line numbers typography",
-            Self::Requests => "request validation limit timeout http save",
-            Self::Advanced => "advanced config settings file vimrc path defaults restore diagnostics",
-        }
-    }
 }
 
 fn section_matches(section: SettingsSection, query: &str, ui_language: &str) -> bool {
     if query.is_empty() {
         return true;
     }
-    let title = ui_text(ui_language, section.label()).to_lowercase();
-    let haystack = format!("{} {}", title, section.keywords());
-    // Every word must appear somewhere: "editor theme" matches Appearance
-    // through its keywords even though the title does not contain it.
-    query
-        .split_whitespace()
-        .all(|word| haystack.contains(word))
+    if setting_matches(query, ui_language, section.label(), "", "") {
+        return true;
+    }
+    match section {
+        SettingsSection::Appearance => {
+            setting_matches(
+                query,
+                ui_language,
+                "Interface theme",
+                "Choose the interface theme and code editor theme.",
+                "theme appearance color colors dark light preset",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Editor theme",
+                "Theme used by code editors only",
+                "editor theme syntax highlight code color",
+            )
+        }
+        SettingsSection::Interface => {
+            setting_matches(
+                query,
+                ui_language,
+                "Interface language",
+                "Choose the language used by the interface",
+                "language locale i18n translation",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Show preview pane",
+                "Open the documentation preview beside the editor.",
+                "preview split pane layout",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Follow editor cursor",
+                "Sync the preview pane to the operation or schema under the cursor by default.",
+                "follow cursor sync scroll preview",
+            )
+        }
+        SettingsSection::Editor => {
+            setting_matches(
+                query,
+                ui_language,
+                "Show line numbers",
+                "Show line numbers in document and request-body editors.",
+                "gutter line numbers",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Word wrap",
+                "Wrap long lines inside code editors instead of scrolling horizontally.",
+                "soft wrap word wrap lines",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Indent size",
+                "Spaces per indentation level for editing and formatting.",
+                "indent tab size spaces 2 4 formatting",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Vim mode",
+                "Use Vim-style normal and insert modes in the editor.",
+                "vim ctrl keys ambiguous mapping timeout modal",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Typography",
+                "Editor font size and line spacing",
+                "font size line spacing height typography px",
+            )
+        }
+        SettingsSection::Requests => {
+            setting_matches(
+                query,
+                ui_language,
+                "Validation size limit",
+                "Larger documents skip automatic validation. Choose 1–100 MiB.",
+                "validation size limit mib large spec",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Request timeout",
+                "Maximum time to wait for an API response. Choose 1–300 seconds.",
+                "http request timeout seconds network",
+            )
+        }
+        SettingsSection::Advanced => {
+            setting_matches(
+                query,
+                ui_language,
+                "Settings file",
+                "Config file locations and diagnostics.",
+                "settings.json vimrc vimcorerc config path open",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Data & privacy",
+                "Clear recent files and request history.",
+                "recent files request history clear privacy data",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Restore all settings",
+                "Restoring a section resets its settings to their defaults.",
+                "reset defaults restore all",
+            )
+        }
+    }
 }

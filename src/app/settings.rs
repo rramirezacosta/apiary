@@ -13,6 +13,11 @@ fn default_vim_timeout() -> u64 {
     1000
 }
 
+/// Serde default for editor indentation width (spaces).
+fn default_indent_size() -> u8 {
+    2
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct AppSettings {    pub dark_theme: bool,
@@ -28,10 +33,15 @@ pub(crate) struct AppSettings {    pub dark_theme: bool,
     #[serde(default = "default_vim_timeout")]
     pub vim_timeout_ms: u64,
     pub show_line_numbers: bool,
+    #[serde(default = "default_true")]
+    pub word_wrap: bool,
+    #[serde(default = "default_indent_size")]
+    pub indent_size: u8,
     pub editor_font_size: u8,
     pub editor_line_spacing_percent: u8,
     pub ui_language: String,
     pub show_preview: bool,
+    pub follow_cursor: bool,
     pub recent_files: Vec<PathBuf>,
     pub open_files: Vec<PathBuf>,
     pub active_file: Option<PathBuf>,
@@ -51,10 +61,13 @@ impl Default for AppSettings {
             vim_owns_ctrl_keys: true,
             vim_timeout_ms: VIM_TIMEOUT.as_millis() as u64,
             show_line_numbers: true,
+            word_wrap: true,
+            indent_size: 2,
             editor_font_size: 14,
             editor_line_spacing_percent: 150,
             ui_language: "en".to_string(),
             show_preview: true,
+            follow_cursor: false,
             recent_files: Vec::new(),
             open_files: Vec::new(),
             active_file: None,
@@ -103,6 +116,7 @@ pub(super) fn normalize_settings(mut settings: AppSettings) -> AppSettings {
     settings.editor_line_spacing_percent = settings
         .editor_line_spacing_percent
         .clamp(EDITOR_LINE_SPACING_MIN, EDITOR_LINE_SPACING_MAX);
+    settings.indent_size = if settings.indent_size >= 4 { 4 } else { 2 };
     settings.problems_panel_height = settings.problems_panel_height.clamp(110., 480.);
     if !crate::i18n::languages()
         .iter()
@@ -493,6 +507,417 @@ impl Workspace {
             cx.refresh_windows();
         }
 
+        /// Refresh numeric setting input placeholders to reflect current values.
+        pub(super) fn sync_settings_input_placeholders(
+            &mut self,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let seconds_suffix = ui_text(&self.settings.ui_language, "seconds");
+            let font_ph = format!("{} px", self.settings.editor_font_size);
+            let spacing_ph = format!("{}%", self.settings.editor_line_spacing_percent);
+            let limit_ph = format!("{} MiB", self.settings.validation_limit_mb);
+            let timeout_ph = format!("{} {seconds_suffix}", self.settings.request_timeout_seconds);
+            let vim_ph = format!("{} ms", self.settings.vim_timeout_ms);
+            self.editor_font_size_input.update(cx, |s, cx| {
+                s.set_value(String::new(), window, cx);
+                s.set_placeholder(font_ph, window, cx);
+            });
+            self.editor_line_spacing_input.update(cx, |s, cx| {
+                s.set_value(String::new(), window, cx);
+                s.set_placeholder(spacing_ph, window, cx);
+            });
+            self.validation_limit_input.update(cx, |s, cx| {
+                s.set_value(String::new(), window, cx);
+                s.set_placeholder(limit_ph, window, cx);
+            });
+            self.timeout_input.update(cx, |s, cx| {
+                s.set_value(String::new(), window, cx);
+                s.set_placeholder(timeout_ph, window, cx);
+            });
+            self.vim_timeout_input.update(cx, |s, cx| {
+                s.set_value(String::new(), window, cx);
+                s.set_placeholder(vim_ph, window, cx);
+            });
+        }
+
+        pub(super) fn set_editor_font_size(
+            &mut self,
+            size: u8,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let clamped = size.clamp(EDITOR_FONT_SIZE_MIN, EDITOR_FONT_SIZE_MAX);
+            if clamped == self.settings.editor_font_size {
+                return;
+            }
+            self.settings.editor_font_size = clamped;
+            save_settings(&self.settings);
+            self.editor_font_size_input.update(cx, |s, cx| {
+                s.set_value(String::new(), window, cx);
+                s.set_placeholder(format!("{clamped} px"), window, cx);
+            });
+            let message = ui_text_with(
+                &self.settings.ui_language,
+                "Editor typography saved · {size}px · {spacing}%",
+                &[
+                    ("{size}", &clamped.to_string()),
+                    ("{spacing}", &self.settings.editor_line_spacing_percent.to_string()),
+                ],
+            );
+            self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
+            self.status = message;
+            cx.notify();
+            cx.refresh_windows();
+        }
+
+        pub(super) fn set_editor_line_spacing(
+            &mut self,
+            percent: u8,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let clamped = percent.clamp(EDITOR_LINE_SPACING_MIN, EDITOR_LINE_SPACING_MAX);
+            if clamped == self.settings.editor_line_spacing_percent {
+                return;
+            }
+            self.settings.editor_line_spacing_percent = clamped;
+            save_settings(&self.settings);
+            self.editor_line_spacing_input.update(cx, |s, cx| {
+                s.set_value(String::new(), window, cx);
+                s.set_placeholder(format!("{clamped}%"), window, cx);
+            });
+            let message = ui_text_with(
+                &self.settings.ui_language,
+                "Editor typography saved · {size}px · {spacing}%",
+                &[
+                    ("{size}", &self.settings.editor_font_size.to_string()),
+                    ("{spacing}", &clamped.to_string()),
+                ],
+            );
+            self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
+            self.status = message;
+            cx.notify();
+            cx.refresh_windows();
+        }
+
+        pub(super) fn set_validation_limit(
+            &mut self,
+            limit_mb: usize,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let clamped = limit_mb.clamp(1, 100);
+            if clamped == self.settings.validation_limit_mb {
+                return;
+            }
+            self.settings.validation_limit_mb = clamped;
+            save_settings(&self.settings);
+            self.validation_limit_input.update(cx, |s, cx| {
+                s.set_value(String::new(), window, cx);
+                s.set_placeholder(format!("{clamped} MiB"), window, cx);
+            });
+            let message = ui_text_with(
+                &self.settings.ui_language,
+                "Limits saved · validation {limit} MiB · timeout {timeout}s",
+                &[
+                    ("{limit}", &clamped.to_string()),
+                    ("{timeout}", &self.settings.request_timeout_seconds.to_string()),
+                ],
+            );
+            self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
+            self.status = message;
+            if let Some(document_id) = self.active().map(|document| document.id) {
+                self.schedule_validation(document_id, false, cx);
+            }
+            cx.notify();
+            cx.refresh_windows();
+        }
+
+        pub(super) fn set_request_timeout(
+            &mut self,
+            seconds: u64,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let clamped = seconds.clamp(1, 300);
+            if clamped == self.settings.request_timeout_seconds {
+                return;
+            }
+            self.settings.request_timeout_seconds = clamped;
+            save_settings(&self.settings);
+            let seconds_suffix = ui_text(&self.settings.ui_language, "seconds");
+            self.timeout_input.update(cx, |s, cx| {
+                s.set_value(String::new(), window, cx);
+                s.set_placeholder(format!("{clamped} {seconds_suffix}"), window, cx);
+            });
+            match reqwest::Client::builder()
+                .timeout(Duration::from_secs(clamped))
+                .build()
+            {
+                Ok(client) => {
+                    self.http_client = client;
+                    let message = ui_text_with(
+                        &self.settings.ui_language,
+                        "Limits saved · validation {limit} MiB · timeout {timeout}s",
+                        &[
+                            ("{limit}", &self.settings.validation_limit_mb.to_string()),
+                            ("{timeout}", &clamped.to_string()),
+                        ],
+                    );
+                    self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
+                    self.status = message;
+                }
+                Err(error) => {
+                    let message = ui_text_with(
+                        &self.settings.ui_language,
+                        "Could not update HTTP client: {error}",
+                        &[("{error}", &error.to_string())],
+                    );
+                    self.settings_feedback = Some(SettingsFeedback::error(message.clone()));
+                    self.status = message;
+                }
+            }
+            cx.notify();
+            cx.refresh_windows();
+        }
+
+        pub(super) fn set_vim_timeout(
+            &mut self,
+            ms: u64,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let clamped = ms.clamp(100, 5000);
+            if clamped == self.settings.vim_timeout_ms {
+                return;
+            }
+            self.settings.vim_timeout_ms = clamped;
+            save_settings(&self.settings);
+            self.vim_timeout_input.update(cx, |s, cx| {
+                s.set_value(String::new(), window, cx);
+                s.set_placeholder(format!("{clamped} ms"), window, cx);
+            });
+            let message = ui_text_with(
+                &self.settings.ui_language,
+                "Mapping timeout saved · {ms} ms",
+                &[("{ms}", &clamped.to_string())],
+            );
+            self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
+            self.status = message;
+            cx.notify();
+            cx.refresh_windows();
+        }
+
+        pub(super) fn on_toggle_follow_cursor(&mut self, cx: &mut Context<Self>) {
+            self.follow_cursor = !self.follow_cursor;
+            self.settings.follow_cursor = self.follow_cursor;
+            self.last_followed_line = None;
+            save_settings(&self.settings);
+            self.status = ui_text(
+                &self.settings.ui_language,
+                if self.follow_cursor {
+                    "Preview now follows editor cursor"
+                } else {
+                    "Preview no longer follows editor cursor"
+                },
+            );
+            cx.notify();
+        }
+
+        pub(super) fn on_toggle_word_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            self.settings.word_wrap = !self.settings.word_wrap;
+            let wrap = self.settings.word_wrap;
+            self.body_input.update(cx, |state, cx| {
+                state.set_soft_wrap(wrap, window, cx);
+            });
+            self.settings_preview_editor.update(cx, |state, cx| {
+                state.set_soft_wrap(wrap, window, cx);
+            });
+            for document in &mut self.documents {
+                document.editor.update(cx, |state, cx| {
+                    state.set_soft_wrap(wrap, window, cx);
+                });
+            }
+            for tab in &mut self.request_tabs {
+                tab.body_input.update(cx, |state, cx| {
+                    state.set_soft_wrap(wrap, window, cx);
+                });
+            }
+            save_settings(&self.settings);
+            self.status = ui_text(
+                &self.settings.ui_language,
+                if wrap {
+                    "Word wrap enabled"
+                } else {
+                    "Word wrap disabled"
+                },
+            );
+            cx.notify();
+            cx.refresh_windows();
+        }
+
+        pub(super) fn on_set_indent_size(&mut self, size: u8, cx: &mut Context<Self>) {
+            let normalized = if size >= 4 { 4 } else { 2 };
+            if normalized == self.settings.indent_size {
+                return;
+            }
+            self.settings.indent_size = normalized;
+            let tab = TabSize {
+                tab_size: normalized as usize,
+                hard_tabs: false,
+            };
+            self.body_input.update(cx, |state, cx| state.set_tab_size(tab, cx));
+            self.settings_preview_editor
+                .update(cx, |state, cx| state.set_tab_size(tab, cx));
+            for document in &mut self.documents {
+                document.editor.update(cx, |state, cx| state.set_tab_size(tab, cx));
+            }
+            for tab_item in &mut self.request_tabs {
+                tab_item
+                    .body_input
+                    .update(cx, |state, cx| state.set_tab_size(tab, cx));
+            }
+            save_settings(&self.settings);
+            self.status = ui_text_with(
+                &self.settings.ui_language,
+                "Indent size set to {spaces} spaces",
+                &[("{spaces}", &normalized.to_string())],
+            );
+            cx.notify();
+            cx.refresh_windows();
+        }
+
+        pub(super) fn open_config_file(
+            &mut self,
+            path: PathBuf,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            if path.exists() {
+                self.settings_tab_active = false;
+                self.active_request_tab = None;
+                self.open_path(&path, window, cx);
+            } else {
+                let title = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("config")
+                    .to_string();
+                let language = language_for_path(&path, "");
+                self.settings_tab_active = false;
+                self.active_request_tab = None;
+                self.add_document(title, Some(path.clone()), String::new(), language, window, cx);
+                self.status = ui_text_with(
+                    &self.settings.ui_language,
+                    "Opened {path}",
+                    &[("{path}", &path.display().to_string())],
+                );
+                cx.notify();
+            }
+        }
+
+        pub(super) fn clear_recent_files(&mut self, cx: &mut Context<Self>) {
+            self.settings.recent_files.clear();
+            save_settings(&self.settings);
+            let message = ui_text(&self.settings.ui_language, "Recent files cleared");
+            self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
+            self.status = message;
+            cx.notify();
+        }
+
+        pub(super) fn clear_request_history(&mut self, cx: &mut Context<Self>) {
+            self.request_history.clear();
+            save_request_history(&self.request_history);
+            let message = ui_text(&self.settings.ui_language, "Request history cleared");
+            self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
+            self.status = message;
+            cx.notify();
+        }
+
+        /// Whether any setting owned by `section` differs from its default.
+        pub(super) fn section_is_modified(&self, section: SettingsSection) -> bool {
+            let defaults = AppSettings::default();
+            match section {
+                SettingsSection::Appearance => {
+                    self.settings.theme_preset != ThemePreset::VscodeLight.id()
+                        && self.settings.theme_preset != ThemePreset::VscodeDark.id()
+                        || !self.settings.editor_theme_preset.is_empty()
+                }
+                SettingsSection::Interface => {
+                    self.settings.ui_language != defaults.ui_language
+                        || self.settings.show_preview != defaults.show_preview
+                        || self.settings.follow_cursor != defaults.follow_cursor
+                }
+                SettingsSection::Editor => {
+                    self.settings.vim_mode != defaults.vim_mode
+                        || self.settings.vim_owns_ctrl_keys != defaults.vim_owns_ctrl_keys
+                        || self.settings.vim_timeout_ms != defaults.vim_timeout_ms
+                        || self.settings.show_line_numbers != defaults.show_line_numbers
+                        || self.settings.word_wrap != defaults.word_wrap
+                        || self.settings.indent_size != defaults.indent_size
+                        || self.settings.editor_font_size != defaults.editor_font_size
+                        || self.settings.editor_line_spacing_percent
+                            != defaults.editor_line_spacing_percent
+                }
+                SettingsSection::Requests => {
+                    self.settings.validation_limit_mb != defaults.validation_limit_mb
+                        || self.settings.request_timeout_seconds != defaults.request_timeout_seconds
+                }
+                SettingsSection::Advanced => false,
+            }
+        }
+
+        pub(super) fn confirm_restore_all_settings(
+            &mut self,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let ui_language = self.settings.ui_language.clone();
+            let workspace = cx.entity();
+            window.open_dialog(cx, move |dialog, _, _| {
+                let workspace = workspace.clone();
+                let cancel_label = ui_text(&ui_language, "Cancel");
+                let confirm_label = ui_text(&ui_language, "Restore all settings");
+                dialog
+                    .title(ui_text(&ui_language, "Restore all settings?"))
+                    .w(px(420.))
+                    .child(div().text_sm().child(ui_text(
+                        &ui_language,
+                        "This resets themes, language, editor options, and request defaults back to their original values.",
+                    )))
+                    .on_ok(move |_, window, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            for section in SettingsSection::all() {
+                                this.restore_settings_defaults(section, window, cx);
+                            }
+                            let msg = ui_text(
+                                &this.settings.ui_language,
+                                "All settings restored to defaults",
+                            );
+                            this.settings_feedback =
+                                Some(SettingsFeedback::success(msg.clone()));
+                            this.status = msg;
+                            cx.notify();
+                        });
+                        true
+                    })
+                    .footer(
+                        DialogFooter::new()
+                            .child(DialogClose::new().trigger(move |button| {
+                                button.label(cancel_label)
+                            }))
+                            .child(
+                                DialogAction::new().child(
+                                    Button::new("confirm-restore-all-settings")
+                                        .danger()
+                                        .label(confirm_label),
+                                ),
+                            ),
+                    )
+            });
+        }
+
         /// Reset the settings owned by one section to their defaults.
         pub(super) fn restore_settings_defaults(
             &mut self,
@@ -504,37 +929,75 @@ impl Workspace {
             match section {
                 SettingsSection::Appearance => {
                     self.settings.theme_preset = ThemePreset::VscodeDark.id().to_string();
-                    self.settings.dark_theme = false;
+                    self.settings.dark_theme = true;
                     self.settings.editor_theme_preset = defaults.editor_theme_preset.clone();
-                    self.settings.ui_language = defaults.ui_language.clone();
                     apply_theme_preset(cx, ThemePreset::VscodeDark);
                 }
                 SettingsSection::Interface => {
+                    self.settings.ui_language = defaults.ui_language.clone();
                     self.settings.show_preview = defaults.show_preview;
+                    self.settings.follow_cursor = defaults.follow_cursor;
+                    self.follow_cursor = defaults.follow_cursor;
+                    self.last_followed_line = None;
                 }
                 SettingsSection::Editor => {
                     self.settings.show_line_numbers = defaults.show_line_numbers;
+                    self.settings.word_wrap = defaults.word_wrap;
+                    self.settings.indent_size = defaults.indent_size;
                     self.settings.editor_font_size = defaults.editor_font_size;
                     self.settings.editor_line_spacing_percent =
                         defaults.editor_line_spacing_percent;
                     self.settings.vim_mode = defaults.vim_mode;
                     self.settings.vim_owns_ctrl_keys = defaults.vim_owns_ctrl_keys;
+                    self.settings.vim_timeout_ms = defaults.vim_timeout_ms;
                     let show_line_numbers = self.settings.show_line_numbers;
+                    let wrap = self.settings.word_wrap;
+                    let tab = TabSize {
+                        tab_size: self.settings.indent_size as usize,
+                        hard_tabs: false,
+                    };
+                    self.body_input.update(cx, |state, cx| {
+                        state.set_line_number(show_line_numbers, window, cx);
+                        state.set_soft_wrap(wrap, window, cx);
+                        state.set_tab_size(tab, cx);
+                    });
+                    self.settings_preview_editor.update(cx, |state, cx| {
+                        state.set_line_number(show_line_numbers, window, cx);
+                        state.set_soft_wrap(wrap, window, cx);
+                        state.set_tab_size(tab, cx);
+                    });
                     for document in &mut self.documents {
                         document.vim_engine.set_number(show_line_numbers);
                         document.editor.update(cx, |state, cx| {
                             state.set_line_number(show_line_numbers, window, cx);
+                            state.set_soft_wrap(wrap, window, cx);
+                            state.set_tab_size(tab, cx);
+                        });
+                    }
+                    for tab_item in &mut self.request_tabs {
+                        tab_item.body_input.update(cx, |state, cx| {
+                            state.set_soft_wrap(wrap, window, cx);
+                            state.set_tab_size(tab, cx);
                         });
                     }
                 }
                 SettingsSection::Requests => {
                     self.settings.validation_limit_mb = defaults.validation_limit_mb;
                     self.settings.request_timeout_seconds = defaults.request_timeout_seconds;
+                    if let Ok(client) = reqwest::Client::builder()
+                        .timeout(Duration::from_secs(defaults.request_timeout_seconds))
+                        .build()
+                    {
+                        self.http_client = client;
+                    }
                 }
                 SettingsSection::Advanced => {}
             }
+            self.sync_settings_input_placeholders(window, cx);
             save_settings(&self.settings);
-            self.status = ui_text(&self.settings.ui_language, "Section restored to defaults");
+            let message = ui_text(&self.settings.ui_language, "Section restored to defaults");
+            self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
+            self.status = message;
             cx.notify();
             cx.refresh_windows();
         }

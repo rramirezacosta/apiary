@@ -1215,3 +1215,23 @@ fn curl_command_escapes_arguments_and_redacts_auth() {
     assert!(cmd.contains("-H 'Content-Type: application/json'"));
     assert!(cmd.contains("--data-raw '{\"name\":\"Milo\"}'"));
 }
+
+#[test]
+fn settings_normalize_indent_size_and_format_json_with_four_spaces() {
+    use super::settings::{normalize_settings, AppSettings};
+    use crate::formats::format_document_contents_with_indent;
+
+    let mut settings = AppSettings::default();
+    assert_eq!(settings.indent_size, 2);
+    assert!(settings.word_wrap);
+    assert!(!settings.follow_cursor);
+
+    settings.indent_size = 3;
+    assert_eq!(normalize_settings(settings.clone()).indent_size, 2);
+    settings.indent_size = 8;
+    assert_eq!(normalize_settings(settings).indent_size, 4);
+
+    let formatted =
+        format_document_contents_with_indent(r#"{"openapi":"3.1.0"}"#, "json", 4).unwrap();
+    assert!(formatted.contains("\n    \"openapi\": \"3.1.0\"\n"));
+}

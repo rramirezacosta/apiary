@@ -68,6 +68,11 @@ impl Workspace {
             let mut state = EditorState::new(window, cx)
                 .language(language)
                 .line_number(self.settings.show_line_numbers)
+                .soft_wrap(self.settings.word_wrap)
+                .tab_size(TabSize {
+                    tab_size: self.settings.indent_size as usize,
+                    hard_tabs: false,
+                })
                 .folding(true)
                 .default_value(contents);
             state.lsp_mut().definition_provider = Some(Rc::new(OpenApiDefinitionProvider));
@@ -1157,7 +1162,10 @@ impl Workspace {
         let language = document.language;
         let editor = document.editor.clone();
         let source = editor.read(cx).value().to_string();
-        match convert_document(&source, language) {
+        let indent_size = self.settings.indent_size;
+        match format_document_contents_with_indent(&source, language, indent_size)
+            .or_else(|| convert_document(&source, language))
+        {
             Some(formatted) => {
                 editor.update(cx, |state, cx| state.replace_all(formatted, window, cx));
                 if let Some(document) = self.documents.get_mut(self.active_document) {

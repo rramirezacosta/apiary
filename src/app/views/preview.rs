@@ -1067,17 +1067,7 @@ impl Workspace {
                                     ))
                                     .accessibility_label(ui_text(&ui_language, "Follow editor cursor"))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.follow_cursor = !this.follow_cursor;
-                                        this.last_followed_line = None;
-                                        this.status = ui_text(
-                                            &this.settings.ui_language,
-                                            if this.follow_cursor {
-                                                "Preview now follows editor cursor"
-                                            } else {
-                                                "Preview no longer follows editor cursor"
-                                            },
-                                        );
-                                        cx.notify();
+                                        this.on_toggle_follow_cursor(cx);
                                     })),
                             ),
                     )

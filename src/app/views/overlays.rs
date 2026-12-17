@@ -147,7 +147,7 @@ impl Workspace {
             ("toggle-problems", "Toggle Problems", None),
             ("toggle-follow", "Follow editor cursor", None),
             ("toggle-vim", "Vim mode", None),
-            ("settings", "Settings", None),
+            ("settings", "Settings", Some(shortcut_key::SETTINGS)),
             ("shortcuts", "Keyboard shortcuts", None),
             ("sample", "Load Pet Store sample", None),
         ];
@@ -222,18 +222,7 @@ impl Workspace {
                 "search" => self.on_search_document(&SearchDocument, window, cx),
                 "toggle-preview" => self.on_toggle_preview(&TogglePreview, window, cx),
                 "toggle-problems" => self.on_toggle_problems(&ToggleProblems, window, cx),
-                "toggle-follow" => {
-                    self.follow_cursor = !self.follow_cursor;
-                    self.last_followed_line = None;
-                    self.status = ui_text(
-                        &self.settings.ui_language,
-                        if self.follow_cursor {
-                            "Preview now follows editor cursor"
-                        } else {
-                            "Preview no longer follows editor cursor"
-                        },
-                    );
-                }
+                "toggle-follow" => self.on_toggle_follow_cursor(cx),
                 "toggle-vim" => self.on_toggle_vim_mode(window, cx),
                 "settings" => self.on_show_settings(&ShowSettings, window, cx),
                 "shortcuts" => self.on_show_shortcuts(&ShowShortcuts, window, cx),

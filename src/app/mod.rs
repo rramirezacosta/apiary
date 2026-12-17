@@ -16,7 +16,7 @@ use directories::ProjectDirs;
 use notify::Watcher as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    base::input::{Diagnostic, DiagnosticSeverity, Position},
+    base::input::{Diagnostic, DiagnosticSeverity, Position, TabSize},
     component::{
         alert::Alert,
         button::{Button, ButtonVariants as _},
@@ -50,8 +50,8 @@ use crate::{
     api::{self, ApiInfo, AuthInput, Operation},
     design::{breakpoint, chrome, motion, opacity, overlay, space},
     formats::{
-        convert_document, file_stem, language_for_path, language_from_string,
-        language_from_string_checked,
+        convert_document, file_stem, format_document_contents_with_indent, language_for_path,
+        language_from_string, language_from_string_checked,
     },
     i18n::{ui_text, ui_text_with},
     openapi_lsp::{
@@ -247,10 +247,12 @@ mod shortcut_key {
     pub const SEARCH: &str = "f";
     pub const TOGGLE_PREVIEW: &str = "alt-p";
     pub const QUICK_JUMP: &str = "k";
+    pub const SETTINGS: &str = ",";
 }
 
-const SHORTCUT_ROWS: [(&str, &str); 10] = [
+const SHORTCUT_ROWS: [(&str, &str); 11] = [
     ("Quick jump", shortcut_key::QUICK_JUMP),
+    ("Settings", shortcut_key::SETTINGS),
     ("New document", shortcut_key::NEW_DOCUMENT),
     ("Open file", shortcut_key::OPEN_FILE),
     ("Save", shortcut_key::SAVE),
@@ -537,6 +539,8 @@ pub struct Workspace {
     settings_search_input: Entity<InputState>,
     settings_theme_filter: Entity<InputState>,
     settings_theme_show_all: bool,
+    /// `None` = all themes, `Some(true)` = dark only, `Some(false)` = light only.
+    settings_theme_mode_filter: Option<bool>,
     /// Keeps the settings page reactive to its filter/search inputs and
     /// auto-applies numeric fields on Enter/blur.
     _settings_subscriptions: Vec<Subscription>,
@@ -917,6 +921,7 @@ pub(crate) fn install_application_commands(cx: &mut App) {
         KeyBinding::new(if modifier == "cmd" { "cmd-alt-p" } else { "ctrl-alt-p" }, TogglePreview, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(if modifier == "cmd" { "cmd-k" } else { "ctrl-k" }, OpenQuickJump, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(if modifier == "cmd" { "cmd-shift-p" } else { "ctrl-shift-p" }, OpenQuickJump, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(if modifier == "cmd" { "cmd-," } else { "ctrl-," }, ShowSettings, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("escape", DismissOverlay, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("left", VimVisualLeft, Some("Editor && ApiaryVimVisual")),
         KeyBinding::new("right", VimVisualRight, Some("Editor && ApiaryVimVisual")),
@@ -1044,8 +1049,13 @@ impl Workspace {
             EditorState::new(window, cx)
                 .language("yaml")
                 .line_number(settings.show_line_numbers)
+                .soft_wrap(settings.word_wrap)
+                .tab_size(TabSize {
+                    tab_size: settings.indent_size as usize,
+                    hard_tabs: false,
+                })
                 .folding(false)
-                .default_value("openapi: 3.1.0\ninfo:\n  title: Pet Store\n  version: 1.0.0\npaths:\n  /pets:\n    get:\n      summary: List pets")
+                .default_value("openapi: 3.1.0\ninfo:\n  title: Pet Store\n  version: 1.0.0\n  description: A sample OpenAPI specification for previewing typography, wrapping, and syntax colors.\npaths:\n  /pets:\n    get:\n      summary: List pets")
         });
         // Keep the settings page reactive to its filter inputs, and let the
         // numeric fields save on Enter or when they lose focus.
@@ -1141,6 +1151,7 @@ impl Workspace {
         })
         .detach();
 
+        let initial_follow_cursor = settings.follow_cursor;
         let mut workspace = Self {
             documents: Vec::new(),
             active_document: 0,
@@ -1169,7 +1180,7 @@ impl Workspace {
             preview_scroll_handle: ScrollHandle::new(),
             pending_preview_scroll: None,
             pending_preview_scroll_passes: 0,
-            follow_cursor: false,
+            follow_cursor: initial_follow_cursor,
             last_followed_line: None,
             expanded_api_description: false,
             document_auth_presets: HashMap::new(),
@@ -1189,6 +1200,7 @@ impl Workspace {
             settings_search_input,
             settings_theme_filter,
             settings_theme_show_all: false,
+            settings_theme_mode_filter: None,
             _settings_subscriptions: settings_subscriptions,
             settings_feedback: None,
             settings_tab_open: false,

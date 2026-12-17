@@ -74,10 +74,17 @@ impl Workspace {
             "json"
         };
         let show_line_numbers = self.settings.show_line_numbers;
+        let word_wrap = self.settings.word_wrap;
+        let indent_size = self.settings.indent_size as usize;
         let body_input = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(body_language)
                 .line_number(show_line_numbers)
+                .soft_wrap(word_wrap)
+                .tab_size(TabSize {
+                    tab_size: indent_size,
+                    hard_tabs: false,
+                })
                 .folding(true)
                 .default_value(body_example.clone())
         });
