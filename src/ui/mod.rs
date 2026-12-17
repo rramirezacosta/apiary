@@ -158,22 +158,6 @@ pub(crate) fn settings_row(
         .child(div().flex_none().child(control))
 }
 
-pub(crate) fn settings_segmented_control(
-    theme: &Theme,
-    children: impl IntoIterator<Item = impl IntoElement>,
-) -> Div {
-    h_flex()
-        .flex_none()
-        .items_center()
-        .gap_1()
-        .p_1()
-        .rounded(theme.radius_lg)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .children(children)
-}
-
 pub(crate) fn method_color(method: &str, theme: &Theme) -> Hsla {
     match method {
         "GET" => theme.blue,

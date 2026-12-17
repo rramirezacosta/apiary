@@ -13,13 +13,16 @@ use gpui_kit::component::button::DropdownButton;
 /// caret color is restored. Everything else mirrors the projection
 /// `gpui-component` does for `Input`, so syntax highlighting, diagnostics and
 /// the gutter keep working.
-fn editor_input_style(cx: &App, vim: bool) -> InputEditorStyle {
+pub(super) fn editor_input_style(
+    cx: &App,
+    vim: bool,
+    highlight: &std::sync::Arc<gpui_kit::component::highlighter::HighlightTheme>,
+) -> InputEditorStyle {
     let theme = cx.theme();
     InputEditorStyle {
-        foreground: theme.foreground,
+        foreground: highlight.style.editor_foreground.unwrap_or(theme.foreground),
         muted_foreground: theme.muted_foreground,
-        background: theme
-            .highlight_theme
+        background: highlight
             .style
             .editor_background
             .unwrap_or_else(|| theme.input_background()),
@@ -36,10 +39,19 @@ fn editor_input_style(cx: &App, vim: bool) -> InputEditorStyle {
             info: theme.highlight_theme.style.status.info(cx),
             hint: theme.highlight_theme.style.status.hint(cx),
         },
-        highlight_styles: theme.highlight_theme.clone(),
-        editor_invisible: theme.highlight_theme.style.editor_invisible,
-        editor_active_line: theme.highlight_theme.style.editor_active_line,
-        editor_gutter_background: theme.highlight_theme.style.editor_gutter_background,
+        highlight_styles: highlight.clone(),
+        editor_invisible: highlight
+            .style
+            .editor_invisible
+            .or(theme.highlight_theme.style.editor_invisible),
+        editor_active_line: highlight
+            .style
+            .editor_active_line
+            .or(theme.highlight_theme.style.editor_active_line),
+        editor_gutter_background: highlight
+            .style
+            .editor_gutter_background
+            .or(theme.highlight_theme.style.editor_gutter_background),
         fold_icon_renderer: Some(Rc::new(|_ix, is_folded| {
             Icon::new(if is_folded {
                 assets::IconName::ChevronRight
@@ -94,6 +106,9 @@ impl Workspace {
         let vim_bell = self
             .vim_bell_until
             .is_some_and(|deadline| Instant::now() < deadline);
+        // Code surfaces may use a separate editor theme; the Vim cursor uses
+        // its foreground so it stays visible on either background.
+        let editor_highlight = self.editor_highlight_theme(cx);
         let vim_cursor_layer = vim_summary.and_then(|summary| {
             let state = editor.read(cx);
             let text = state.value().to_string();
@@ -124,12 +139,16 @@ impl Workspace {
             vim_cursor_layer.map(|(cursor_bounds, style, visual, focused, replicas)| {
                 let minimum_block_width = px(self.settings.editor_font_size as f32 * 0.6);
                 let theme = cx.theme();
+                let cursor_ink = editor_highlight
+                    .style
+                    .editor_foreground
+                    .unwrap_or(theme.foreground);
                 let (fill_color, border_color) = if vim_bell {
                     (theme.red.opacity(0.35), theme.red)
                 } else if visual {
                     (theme.blue.opacity(0.22), theme.blue)
                 } else {
-                    (theme.foreground.opacity(0.18), theme.foreground)
+                    (cursor_ink.opacity(0.18), cursor_ink)
                 };
                 canvas(
                     |_, _, _| (),
@@ -263,8 +282,9 @@ impl Workspace {
             .into_any_element();
         // `Editor` projects the theme style while it renders; override it
         // afterwards so Vim mode hides the native caret (it paints the only
-        // cursor) and leaving Vim mode restores it.
-        let style = editor_input_style(cx, self.settings.vim_mode);
+        // cursor) and leaving Vim mode restores it. The highlight theme may
+        // come from the separate editor theme setting.
+        let style = editor_input_style(cx, self.settings.vim_mode, &editor_highlight);
         editor.update(cx, |state, _| state.set_editor_style(style));
         let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
         let preview_visible = is_preview_visible(

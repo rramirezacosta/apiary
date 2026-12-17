@@ -245,10 +245,35 @@ fn parse_response_extracts_status_metrics_headers_and_body() {
 #[test]
 fn unsupported_interface_language_falls_back_to_english() {
     let settings = normalize_settings(AppSettings {
-        ui_language: "fr".to_string(),
+        ui_language: "xx-unknown".to_string(),
         ..AppSettings::default()
     });
     assert_eq!(settings.ui_language, "en");
+    // Registered languages are kept.
+    let settings = normalize_settings(AppSettings {
+        ui_language: "fr".to_string(),
+        ..AppSettings::default()
+    });
+    assert_eq!(settings.ui_language, "fr");
+}
+
+#[test]
+fn editor_theme_setting_follows_or_overrides_the_interface_theme() {
+    // Unknown ids fall back to "follow the interface theme".
+    let settings = normalize_settings(AppSettings {
+        editor_theme_preset: "not-a-theme".to_string(),
+        ..AppSettings::default()
+    });
+    assert_eq!(settings.editor_theme_preset, "");
+    // Known ids are kept.
+    let settings = normalize_settings(AppSettings {
+        editor_theme_preset: "dracula".to_string(),
+        ..AppSettings::default()
+    });
+    assert_eq!(settings.editor_theme_preset, "dracula");
+    // Presets that define editor colors resolve a highlight theme.
+    assert!(ThemePreset::VscodeDark.highlight_theme().is_some());
+    assert!(ThemePreset::Dracula.highlight_theme().is_some());
 }
 
 #[test]

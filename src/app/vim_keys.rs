@@ -773,7 +773,8 @@ impl Workspace {
         }
         self.vim_timeout_generation = self.vim_timeout_generation.wrapping_add(1);
         let generation = self.vim_timeout_generation;
-        let timer = cx.background_executor().timer(VIM_TIMEOUT);
+        let timeout = Duration::from_millis(self.settings.vim_timeout_ms.clamp(100, 5000));
+        let timer = cx.background_executor().timer(timeout);
         cx.spawn(async move |workspace, cx| {
             timer.await;
             let _ = workspace.update(cx, |workspace, cx| {

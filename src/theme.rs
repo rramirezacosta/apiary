@@ -1,7 +1,10 @@
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    component::theme::{Theme, ThemeConfig, ThemeMode},
+    component::{
+        highlighter::HighlightTheme,
+        theme::{Theme, ThemeConfig, ThemeMode},
+    },
     px, App,
 };
 
@@ -415,8 +418,26 @@ impl ThemePreset {
         }
     }
 
-    pub(crate) fn is_dark(self) -> bool {
-        !matches!(
+    /// The editor highlight theme this preset defines on its own, if any.
+    /// Used by the separate code-editor theme setting.
+    pub(crate) fn highlight_theme(self) -> Option<Arc<HighlightTheme>> {
+        let config = self.config();
+        let style = config.highlight.clone()?;
+        // `HighlightTheme` is non-exhaustive: clone the matching default and
+        // override its fields instead of building it literally.
+        let template = if config.mode.is_dark() {
+            HighlightTheme::default_dark()
+        } else {
+            HighlightTheme::default_light()
+        };
+        let mut highlight = (*template).clone();
+        highlight.name = config.name.to_string();
+        highlight.appearance = config.mode;
+        highlight.style = style;
+        Some(Arc::new(highlight))
+    }
+
+    pub(crate) fn is_dark(self) -> bool {        !matches!(
             self,
             Self::VscodeLight
                 | Self::DraculaAlucard

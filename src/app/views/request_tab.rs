@@ -7,6 +7,15 @@ impl Workspace {
             let Some(tab_id) = self.active_request_tab else {
                 return div().into_any_element();
             };
+            // Code surfaces follow the separate editor theme as well.
+            let highlight = self.editor_highlight_theme(cx);
+            let code_style = super::editor_pane::editor_input_style(cx, false, &highlight);
+            if let Some(tab) = self.request_tabs.iter().find(|tab| tab.id == tab_id) {
+                tab.body_input
+                    .update(cx, |state, _| state.set_editor_style(code_style.clone()));
+                tab.response_input
+                    .update(cx, |state, _| state.set_editor_style(code_style));
+            }
             let (document_id, _method_name, _operation_path, tab_content_type, tab_auth_mode, section, response_section) = {
                 let Some(tab) = self.request_tabs.iter().find(|tab| tab.id == tab_id) else {
                     return div().into_any_element();

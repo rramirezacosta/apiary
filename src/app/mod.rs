@@ -64,7 +64,7 @@ use crate::{
         response_body_preview, response_code_block, response_copy_buttons, response_status_chips,
         schema_code_line, schema_node_has_children, section_label_owned,
         selected_request_content_type, settings_row,
-        settings_section_header, settings_segmented_control, status_chip, status_color, tab_shell,
+        settings_section_header, status_chip, status_color, tab_shell,
         visible_schema_tree_lines, RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
     },
     window_controls::{
@@ -285,6 +285,7 @@ enum SettingsSection {
     Interface,
     Editor,
     Requests,
+    Advanced,
 }
 
 /// What the latest OpenAPI validation for a document concluded. Both the
@@ -491,8 +492,15 @@ pub struct Workspace {
     welcome_screen: bool,
     validation_limit_input: Entity<InputState>,
     timeout_input: Entity<InputState>,
+    vim_timeout_input: Entity<InputState>,
     editor_font_size_input: Entity<InputState>,
     editor_line_spacing_input: Entity<InputState>,
+    settings_search_input: Entity<InputState>,
+    settings_theme_filter: Entity<InputState>,
+    settings_theme_show_all: bool,
+    /// Keeps the settings page reactive to its filter/search inputs and
+    /// auto-applies numeric fields on Enter/blur.
+    _settings_subscriptions: Vec<Subscription>,
     settings_feedback: Option<SettingsFeedback>,
     settings_tab_open: bool,
     settings_tab_active: bool,
@@ -966,6 +974,9 @@ impl Workspace {
                 settings.request_timeout_seconds
             ))
         });
+        let vim_timeout_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(format!("{} ms", settings.vim_timeout_ms))
+        });
         let editor_font_size_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(format!("{} px", settings.editor_font_size))
         });
@@ -973,6 +984,56 @@ impl Workspace {
             InputState::new(window, cx)
                 .placeholder(format!("{}%", settings.editor_line_spacing_percent))
         });
+        let settings_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui_text(&ui_language, "Search settings…"))
+        });
+        let settings_theme_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui_text(&ui_language, "Filter themes…"))
+        });
+        // Keep the settings page reactive to its filter inputs, and let the
+        // numeric fields save on Enter or when they lose focus.
+        let mut settings_subscriptions = Vec::new();
+        for input in [&settings_search_input, &settings_theme_filter] {
+            settings_subscriptions.push(cx.subscribe(
+                input,
+                |_, _, event: &InputEvent, cx| {
+                    if matches!(
+                        event,
+                        InputEvent::Change | InputEvent::PressEnter { .. }
+                    ) {
+                        cx.notify();
+                    }
+                },
+            ));
+        }
+        for input in [&validation_limit_input, &timeout_input] {
+            settings_subscriptions.push(cx.subscribe(
+                input,
+                |this, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        this.apply_limits(cx);
+                    }
+                },
+            ));
+        }
+        settings_subscriptions.push(cx.subscribe(
+            &vim_timeout_input,
+            |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.apply_vim_timeout(cx);
+                }
+            },
+        ));
+        for input in [&editor_font_size_input, &editor_line_spacing_input] {
+            settings_subscriptions.push(cx.subscribe(
+                input,
+                |this, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        this.apply_editor_appearance(cx);
+                    }
+                },
+            ));
+        }
         let workspace_main_state = cx.new(|_| ResizableState::default());
         let workspace_main_observation = cx.observe(&workspace_main_state, |_, _, cx| cx.notify());
         let request_main_state = cx.new(|_| ResizableState::default());
@@ -1043,8 +1104,13 @@ impl Workspace {
             welcome_screen: false,
             validation_limit_input,
             timeout_input,
+            vim_timeout_input,
             editor_font_size_input,
             editor_line_spacing_input,
+            settings_search_input,
+            settings_theme_filter,
+            settings_theme_show_all: false,
+            _settings_subscriptions: settings_subscriptions,
             settings_feedback: None,
             settings_tab_open: false,
             settings_tab_active: false,

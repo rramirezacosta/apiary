@@ -1,4 +1,115 @@
-//! English/Spanish UI string table.
+//! UI string tables.
+//!
+//! English literals live at the call sites and are the lookup keys. Every
+//! other language is a JSON table (`locales/<code>.json`, English key →
+//! translation) embedded at compile time, with English as the fallback for
+//! missing keys. `ui_text_with` fills `{placeholder}` templates.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+/// One registered interface language.
+pub(crate) struct Language {
+    /// BCP-47 code persisted in settings (`en`, `es`, `pt-BR`, ...).
+    pub code: &'static str,
+    /// Name in English, for search and secondary labels.
+    pub english_name: &'static str,
+    /// Name in the language itself, shown in the picker.
+    pub native_name: &'static str,
+    /// Embedded JSON table; `{}` for English (the identity language).
+    table: &'static str,
+}
+
+const LOCALES: &[Language] = &[
+    Language {
+        code: "en",
+        english_name: "English",
+        native_name: "English",
+        table: "{}",
+    },
+    Language {
+        code: "es",
+        english_name: "Spanish",
+        native_name: "Español",
+        table: include_str!("../locales/es.json"),
+    },
+    Language {
+        code: "pt-BR",
+        english_name: "Portuguese (Brazil)",
+        native_name: "Português (Brasil)",
+        table: include_str!("../locales/pt-BR.json"),
+    },
+    Language {
+        code: "fr",
+        english_name: "French",
+        native_name: "Français",
+        table: include_str!("../locales/fr.json"),
+    },
+    Language {
+        code: "de",
+        english_name: "German",
+        native_name: "Deutsch",
+        table: include_str!("../locales/de.json"),
+    },
+    Language {
+        code: "ja",
+        english_name: "Japanese",
+        native_name: "日本語",
+        table: include_str!("../locales/ja.json"),
+    },
+    Language {
+        code: "zh-Hans",
+        english_name: "Chinese (Simplified)",
+        native_name: "简体中文",
+        table: include_str!("../locales/zh-Hans.json"),
+    },
+];
+
+/// Every registered language.
+pub(crate) fn languages() -> &'static [Language] {
+    LOCALES
+}
+
+/// Languages offered in the picker: the registry plus the pseudo locale in
+/// debug builds (it wraps every mapped string for QA sweeps).
+pub(crate) fn selectable_languages() -> Vec<&'static Language> {
+    let mut selectable: Vec<&'static Language> = LOCALES.iter().collect();
+    if cfg!(debug_assertions) {
+        selectable.push(&PSEUDO);
+    }
+    selectable
+}
+
+/// Debug locale: wraps every mapped string so untranslated literals stand
+/// out immediately during a manual sweep or in a snapshot.
+static PSEUDO: Language = Language {
+    code: "pseudo",
+    english_name: "Pseudo locale (debug)",
+    native_name: "⟦Pseudo⟧",
+    table: "{}",
+};
+
+/// The interface language for a persisted code, falling back to English.
+pub(crate) fn language(code: &str) -> &'static Language {
+    LOCALES
+        .iter()
+        .find(|language| language.code == code)
+        .unwrap_or(&LOCALES[0])
+}
+
+fn tables() -> &'static HashMap<&'static str, HashMap<String, String>> {
+    static TABLES: OnceLock<HashMap<&'static str, HashMap<String, String>>> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        LOCALES
+            .iter()
+            .map(|language| {
+                let table: HashMap<String, String> =
+                    serde_json::from_str(language.table).unwrap_or_default();
+                (language.code, table)
+            })
+            .collect()
+    })
+}
 
 pub(crate) fn ui_text(language: &str, english: &str) -> String {
     // Debug locale: wraps every mapped string so untranslated literals stand
@@ -6,408 +117,13 @@ pub(crate) fn ui_text(language: &str, english: &str) -> String {
     if language == "pseudo" {
         return format!("⟦{english}⟧");
     }
-    if language != "es" {
-        return english.to_string();
+    if language != "en"
+        && let Some(table) = tables().get(language)
+        && let Some(translated) = table.get(english)
+    {
+        return translated.clone();
     }
-    match english {
-        "Endpoints" => "Operaciones",
-        "Schemas" => "Esquemas",
-        "History" => "Historial",
-        "Settings" => "Configuración",
-        "Settings tab" => "Pestaña de configuración",
-        "Close settings tab" => "Cerrar pestaña de configuración",
-        "Options" => "Opciones",
-        "Personalize the interface and configure request limits. Theme, Vim mode, line numbers, and language save immediately; typography saves when you choose Apply typography; request limits save when you choose Save settings." => "Personaliza la interfaz y configura los límites de las solicitudes. El tema, el modo Vim, los números de línea y el idioma se guardan al instante; la tipografía se guarda al elegir Aplicar tipografía y los límites al elegir Guardar configuración.",
-        "Personalize the interface and workspace." => "Personaliza la interfaz y el espacio de trabajo.",
-        "Theme and interface language are saved automatically." => "El tema y el idioma de la interfaz se guardan automáticamente.",
-        "Theme" => "Tema",
-        "Dark themes" => "Temas oscuros",
-        "Light themes" => "Temas claros",
-        "Vim mode and line numbers are saved automatically; apply typography changes below." => "El modo Vim y los números de línea se guardan automáticamente; aplica abajo los cambios de tipografía.",
-        "Typography" => "Tipografía",
-        "Saved when you choose Apply typography." => "Se guarda al elegir Aplicar tipografía.",
-        "Saved when you choose Save settings." => "Se guarda al elegir Guardar configuración.",
-        "Appearance" => "Apariencia",
-        "Interface" => "Interfaz",
-        "Theme is saved automatically." => "El tema se guarda automáticamente.",
-        "Interface language is saved automatically." => "El idioma de la interfaz se guarda automáticamente.",
-        "Editor" => "Editor",
-        "Choose editor shortcuts and display options." => "Elige los atajos y las opciones de visualización del editor.",
-        "Choose a workspace theme. This change is saved immediately." => "Elige un tema para el espacio de trabajo. Este cambio se guarda al instante.",
-        "Dark theme" => "Tema oscuro",
-        "Light theme" => "Tema claro",
-        "Vim mode" => "Modo Vim",
-        "Enabled" => "Activado",
-        "Disabled" => "Desactivado",
-        "Use Vim-style normal and insert modes in the editor." => "Usa los modos normal e inserción de Vim en el editor.",
-        "Vim owns Ctrl keys" => "Vim controla las teclas Ctrl",
-        "In insert mode, Ctrl chords like Ctrl-w and Ctrl-r reach Vim; clipboard and undo chords stay with the editor." => "En modo inserción, combinaciones como Ctrl-w y Ctrl-r llegan a Vim; las de portapapeles y deshacer quedan en el editor.",
-        "Vim owns Ctrl keys in insert mode" => "Vim controla las teclas Ctrl en modo inserción",
-        "Editor keeps Ctrl keys in insert mode" => "El editor conserva las teclas Ctrl en modo inserción",
-        "Reloaded Vim configuration" => "Configuración de Vim recargada",
-        "Show line numbers" => "Mostrar números de línea",
-        "Show line numbers in document and request-body editors." => "Muestra los números de línea en los editores de documentos y cuerpos de solicitud.",
-        "Editor font size" => "Tamaño de fuente del editor",
-        "Font size in pixels (10–24)." => "Tamaño de fuente en píxeles (10–24).",
-        "Line spacing" => "Interlineado",
-        "Line height as a percentage of the font size (100–200)." => "Altura de línea como porcentaje del tamaño de fuente (100–200).",
-        "Apply typography" => "Aplicar tipografía",
-        "Show editor pane" => "Mostrar panel del editor",
-        "Show preview pane" => "Mostrar panel de vista previa",
-        "View" => "Vista",
-        "Show full response body" => "Mostrar el cuerpo completo de la respuesta",
-        "Collapse response body" => "Contraer el cuerpo de la respuesta",
-        "Document editor" => "Editor del documento",
-        "Request body editor" => "Editor del cuerpo de solicitud",
-        "Line numbers shown" => "Números de línea activados",
-        "Line numbers hidden" => "Números de línea desactivados",
-        "Interface language" => "Idioma de la interfaz",
-        "Choose the language used by the interface." => "Elige el idioma de la interfaz.",
-        "Request behavior" => "Comportamiento de las solicitudes",
-        "Configure validation and timeout defaults for API requests." => "Configura los valores predeterminados de validación y tiempo de espera para las solicitudes de API.",
-        "Request limits are saved when you apply them." => "Los límites de las solicitudes se guardan al aplicarlos.",
-        "Validation size limit" => "Límite de tamaño de validación",
-        "Larger documents skip automatic validation. Choose 1–100 MiB; leave blank to keep the current value." => "Los documentos grandes omiten la validación automática. Elige entre 1 y 100 MiB; deja el campo vacío para mantener el valor actual.",
-        "Request timeout" => "Tiempo de espera de la solicitud",
-        "Maximum time to wait for an API response. Choose 1–300 seconds; leave blank to keep the current value." => "Tiempo máximo de espera de una respuesta de API. Elige entre 1 y 300 segundos; deja el campo vacío para mantener el valor actual.",
-        "Save settings" => "Guardar configuración",
-        "Open" => "Abrir",
-        "Save" => "Guardar",
-        "Save API document" => "Guardar documento API",
-        "Search" => "Buscar",
-        "Search API document" => "Buscar en documento API",
-        "Cancel" => "Cancelar",
-        "Discard" => "Descartar",
-        "New" => "Nuevo",
-        "Open file…" => "Abrir archivo…",
-        "Open URL…" => "Abrir URL…",
-        "Actions" => "Acciones",
-        "Keyboard shortcuts" => "Atajos de teclado",
-        "New document" => "Nuevo documento",
-        "Open file" => "Abrir archivo",
-        "Open URL" => "Abrir URL",
-        "Save as" => "Guardar como",
-        "Format document" => "Formatear documento",
-        "Format API document" => "Formatear documento API",
-        "Toggle preview" => "Alternar vista previa",
-        "Load Pet Store sample" => "Cargar ejemplo Pet Store",
-        "Focus Editor" => "Enfocar editor",
-        "Focus Preview" => "Enfocar vista previa",
-        "Split View" => "Vista dividida",
-        "Close document" => "Cerrar documento",
-        "Dismiss overlay" => "Cerrar superposición",
-        "Close others" => "Cerrar las demás",
-        "Close to the right" => "Cerrar a la derecha",
-        "Copy" => "Copiar",
-        "Copy file path" => "Copiar ruta del archivo",
-        "Welcome to Apiary" => "Te damos la bienvenida a Apiary",
-        "About Apiary" => "Acerca de Apiary",
-        "Version" => "Versión",
-        "A native OpenAPI editor, validator, documentation explorer, and HTTP client." => "Un editor nativo de OpenAPI con validación, explorador de documentación y cliente HTTP.",
-        "Built with GPUI Kit. No browser runtime required." => "Creado con GPUI Kit. No requiere un navegador web.",
-        "Open recent file" => "Abrir archivo reciente",
-        "Open a specification or start with a sample." => "Abre una especificación o empieza con un ejemplo.",
-        "Open a file" => "Abrir un archivo",
-        "Start with a blank API" => "Empezar con una API en blanco",
-        "Recent documents" => "Documentos recientes",
-        "No recent files yet" => "Todavía no hay archivos recientes",
-        "Tip: drag a file into this window to open it." => "Consejo: arrastra un archivo a esta ventana para abrirlo.",
-        "Format" => "Formatear",
-        "Validate API" => "Validar API",
-        "Validate API including remote references" => "Validar API incluyendo referencias remotas",
-        "Validate with remote references" => "Validar con referencias remotas",
-        "More validation options" => "Más opciones de validación",
-        "More document actions" => "Más acciones del documento",
-        "Undo" => "Deshacer",
-        "Redo" => "Rehacer",
-        "Search options" => "Opciones de búsqueda",
-        "Find and replace" => "Buscar y reemplazar",
-        "Validating…" => "Validando…",
-        "Search endpoints or schemas" => "Buscar operaciones o esquemas",
-        "Convert" => "Convertir",
-        "Choose document format" => "Elegir formato del documento",
-        "Convert document format" => "Convertir formato del documento",
-        "Convert to JSON" => "Convertir a JSON",
-        "Convert to YAML" => "Convertir a YAML",
-        "Check Remote Refs" => "Comprobar referencias remotas",
-        "Switch to Light Theme" => "Cambiar al tema claro",
-        "Switch to Dark Theme" => "Cambiar al tema oscuro",
-        "Hide API preview" => "Ocultar vista previa de la API",
-        "Show API preview" => "Mostrar vista previa de la API",
-        "Minimize" => "Minimizar",
-        "Maximize" => "Maximizar",
-        "Restore" => "Restaurar",
-        "Close window" => "Cerrar ventana",
-        "Minimize window" => "Minimizar ventana",
-        "Restore window" => "Restaurar ventana",
-        "Maximize window" => "Maximizar ventana",
-        "Loaded the Pet Store sample in a new document" => "Se cargó el ejemplo Pet Store en un documento nuevo",
-        "SELECTED" => "SELECCIONADA",
-        "DEPRECATED" => "OBSOLETA",
-        "Hide Preview" => "Ocultar vista previa",
-        "Show Preview" => "Mostrar vista previa",
-        "Preview shown" => "Vista previa mostrada",
-        "Preview hidden" => "Vista previa oculta",
-        "Response" => "Respuesta",
-        "Request in progress" => "Solicitud en curso",
-        "Request needs attention" => "La solicitud requiere atención",
-        "Send Request" => "Enviar solicitud",
-        "Default" => "Predeterminado",
-        "Example" => "Ejemplo",
-        "Waiting for the server response. You can cancel this request here." => "Esperando la respuesta del servidor. Puedes cancelar esta solicitud aquí.",
-        "Cancel Request" => "Cancelar solicitud",
-        "Operation ID" => "ID de operación",
-        "Request canceled" => "Solicitud cancelada",
-        "Request failed" => "Error en la solicitud",
-        "Copy response" => "Copiar respuesta",
-        "Copy response body" => "Copiar cuerpo de la respuesta",
-        "Response headers" => "Encabezados de respuesta",
-        "Response body" => "Cuerpo de la respuesta",
-        "Request snippets · secrets redacted" => "Fragmentos de solicitud · secretos ocultos",
-        "Copy request snippets" => "Copiar fragmentos de solicitud",
-        "Parameters" => "Parámetros",
-        "Hide form" => "Ocultar formulario",
-        "Try it out" => "Probar",
-        "No parameters" => "Sin parámetros",
-        "Request body" => "Cuerpo de la solicitud",
-        "No media types declared" => "No se declararon tipos de contenido",
-        "Responses" => "Respuestas",
-        "No documented responses" => "No hay respuestas documentadas",
-        "No server URL defined in this document" => "Este documento no define una URL de servidor",
-        "Request canceled. This may stop waiting locally, but it does not guarantee that the server stopped processing it." => "Solicitud cancelada. Esto puede detener la espera local, pero no garantiza que el servidor haya dejado de procesarla.",
-        "Enter a server URL; this document does not define a default." => "Introduce una URL de servidor; este documento no define una predeterminada.",
-        "Leave blank to use the documented server, or enter a URL to override it." => "Déjalo vacío para usar el servidor documentado o introduce una URL para reemplazarlo.",
-        "This operation requires a request body. Choose its content type and provide a value." => "Esta operación requiere un cuerpo de solicitud. Elige su tipo de contenido e introduce un valor.",
-        "The request body is optional; leave it empty when it is not needed." => "El cuerpo de la solicitud es opcional; déjalo vacío si no se necesita.",
-        "Server URL" => "URL del servidor",
-        "Parameter values · JSON object" => "Valores de parámetros · objeto JSON",
-        "Authentication · optional" => "Autenticación · opcional",
-        "Use `in.name` keys such as `path.id` or `query.limit`. Required values are marked above; optional values can be omitted." => "Usa claves `in.nombre` como `path.id` o `query.limit`. Los valores obligatorios se indican arriba; puedes omitir los opcionales.",
-        "Choose none, bearer, basic, header, query, or cookie. Credentials stay in memory and are excluded from request history." => "Elige none, bearer, basic, header, query o cookie. Las credenciales solo se mantienen en memoria y no se guardan en el historial.",
-        "Search by path, summary, operation ID, or tag." => "Busca por ruta, resumen, ID de operación o etiqueta.",
-        "Clear search" => "Borrar búsqueda",
-        "Filter by method" => "Filtrar por método",
-        "Deprecated only" => "Solo obsoletas",
-        "Active filters" => "Filtros activos",
-        "ALL" => "TODOS",
-        "documented" => "documentadas",
-        "Clear filters" => "Borrar filtros",
-        "Endpoint filters cleared" => "Filtros de operaciones borrados",
-        "No endpoints documented" => "No hay operaciones documentadas",
-        "Start exploring an API" => "Empieza a explorar una API",
-        "This OpenAPI document has no endpoints. Open another document or load the sample to explore operations." => "Este documento OpenAPI no tiene operaciones. Abre otro documento o carga el ejemplo para explorar operaciones.",
-        "Open an OpenAPI file or URL, or load the sample to see endpoints and schemas." => "Abre un archivo o URL OpenAPI, o carga el ejemplo para ver operaciones y esquemas.",
-        "Load sample" => "Cargar ejemplo",
-        "No endpoints match these filters" => "Ninguna operación coincide con estos filtros",
-        "Try a broader search or method, or use Clear filters above to see every endpoint." => "Prueba una búsqueda o método más amplio, o borra los filtros para ver todas las operaciones.",
-        "Go to definition" => "Ir a la definición",
-        "All clear" => "Todo correcto",
-        "issue" => "problema",
-        "issues" => "problemas",
-        "Close" => "Cerrar",
-        "No validation problems." => "No hay problemas de validación.",
-        "This file changed on disk. Reloading will discard local edits." => "Este archivo cambió en el disco. Al recargarlo se descartarán los cambios locales.",
-        "Reload from Disk" => "Recargar desde el disco",
-        "Keep Editing" => "Seguir editando",
-        "Connection details" => "Detalles de conexión",
-        "Servers" => "Servidores",
-        "No API description provided." => "No se proporcionó una descripción de la API.",
-        "Security · credentials are never saved" => "Seguridad · las credenciales nunca se guardan",
-        "Ready" => "Listo",
-        "Preview" => "Vista previa",
-        "Problems" => "Problemas",
-        "About" => "Acerca de",
-        "all methods" => "todos los métodos",
-        "total · read-only definitions" => "en total · definiciones de solo lectura",
-        "Showing" => "Mostrando",
-        "of" => "de",
-        "matching schemas" => "esquemas coincidentes",
-        "Search schema names to find definitions and references." => "Busca nombres de esquemas para encontrar definiciones y referencias.",
-        "filter to reveal any schema" => "filtra para mostrar los esquemas",
-        "No reusable schemas defined" => "No hay esquemas reutilizables definidos",
-        "No schemas match this search" => "Ningún esquema coincide con esta búsqueda",
-        "This document does not define any reusable schemas." => "Este documento no define esquemas reutilizables.",
-        "Try a different schema name or clear the search to see all definitions." => "Prueba otro nombre de esquema o borra la búsqueda para ver todas las definiciones.",
-        "Check the schema name or clear the search to see all definitions." => "Comprueba el nombre del esquema o borra la búsqueda para ver todas las definiciones.",
-        "Clear schema search" => "Borrar búsqueda de esquemas",
-        "Show more schemas" => "Mostrar más esquemas",
-        "This API does not define any schemas." => "Esta API no define esquemas.",
-        "Schemas unavailable" => "Esquemas no disponibles",
-        "Schemas are available when this document is recognized as OpenAPI." => "Los esquemas están disponibles cuando se reconoce el documento como OpenAPI.",
-        "Try a broader search or method to see more endpoints." => "Prueba una búsqueda o un método más amplios para ver más operaciones.",
-        "Recent requests" => "Solicitudes recientes",
-        "History reopens the operation, not input values or credentials; review the request before sending." => "El historial vuelve a abrir la operación, no los valores ni las credenciales; revisa la solicitud antes de enviarla.",
-        "No requests yet" => "Aún no hay solicitudes",
-        "Send a request from an endpoint to see it here." => "Envía una solicitud desde una operación para verla aquí.",
-        "No requests yet. Send a request from an endpoint to see it here." => "Aún no hay solicitudes. Envía una solicitud desde una operación para verla aquí.",
-        "Restored" => "Restaurada",
-        "review inputs before sending" => "revisa los datos antes de enviar",
-        "The saved operation is no longer in this document" => "La operación guardada ya no está en este documento",
-        "No authentication" => "Sin autenticación",
-        "Bearer token" => "Token Bearer",
-        "Basic auth" => "Autenticación básica",
-        "API key · header" => "Clave API · encabezado",
-        "API key · query" => "Clave API · consulta",
-        "API key · cookie" => "Clave API · cookie",
-        "Authentication type" => "Tipo de autenticación",
-        "Authentication" => "Autenticación",
-        "Choose how this request is authenticated." => "Elige cómo se autenticará esta solicitud.",
-        "No credentials will be sent with this request." => "No se enviarán credenciales con esta solicitud.",
-        "Credentials stay only in memory and are excluded from request history." => "Las credenciales solo se guardan en memoria y no se incluyen en el historial.",
-        "Credential" => "Credencial",
-        "Credential value (memory only)" => "Valor de la credencial (solo en memoria)",
-        "Bearer token (memory only)" => "Token Bearer (solo en memoria)",
-        "username:password (memory only)" => "usuario:contraseña (solo en memoria)",
-        "API-key value (memory only)" => "Valor de la clave API (solo en memoria)",
-        "API-key name" => "Nombre de la clave API",
-        "Header name" => "Nombre del encabezado",
-        "Query parameter name" => "Nombre del parámetro de consulta",
-        "Cookie name" => "Nombre de la cookie",
-        "Choose none, bearer, basic, header, query, or cookie authentication." => "Elige la autenticación: ninguna, Bearer, básica, encabezado, consulta o cookie.",
-        "Check the authentication fields" => "Revisa los campos de autenticación",
-        "Check the highlighted request fields" => "Revisa los campos de la solicitud señalados",
-        "Select a valid OpenAPI operation first" => "Selecciona primero una operación OpenAPI válida",
-        "Validation limit must be a whole number from 1 to 100 MiB." => "El límite de validación debe ser un número entero entre 1 y 100 MiB.",
-        "Request timeout must be a whole number from 1 to 300 seconds." => "El tiempo de espera debe ser un número entero entre 1 y 300 segundos.",
-        "Font size and line spacing must be whole numbers." => "El tamaño de fuente y el interlineado deben ser números enteros.",
-        "Theme, language, Vim mode, and line numbers save automatically; typography and request limits save when applied." => "El tema, el idioma, el modo Vim y los números de línea se guardan automáticamente; la tipografía y los límites se guardan al aplicarlos.",
-        "ERROR" => "ERROR",
-        "Ln" => "Línea",
-        "Col" => "Col.",
-        "Focused validation problem at line" => "Problema de validación enfocado en la línea",
-        "selected" => "seleccionados",
-        "Params" => "Parámetros",
-        "Body" => "Cuerpo",
-        "Headers" => "Encabezados",
-        "Auth" => "Autenticación",
-        "Vars" => "Variables",
-        "Timeline" => "Cronología",
-        "Send" => "Enviar",
-        "Request URL" => "URL de la solicitud",
-        "Copy URL" => "Copiar URL",
-        "No response yet" => "Aún no hay respuesta",
-        "Set values on the left, then press Send to call this endpoint." => "Configura los valores a la izquierda y pulsa Enviar para llamar a esta operación.",
-        "Add parameter" => "Añadir parámetro",
-        "Add header" => "Añadir encabezado",
-        "Custom query parameter" => "Parámetro de consulta personalizado",
-        "Custom headers" => "Encabezados personalizados",
-        "Documented headers" => "Encabezados documentados",
-        "Remove parameter" => "Quitar parámetro",
-        "Remove header" => "Quitar encabezado",
-        "Include parameter" => "Incluir parámetro",
-        "Include header" => "Incluir encabezado",
-        "Close request tab" => "Cerrar pestaña de solicitud",
-        "Request tab" => "Pestaña de solicitud",
-        "Base URL" => "URL base",
-        "Variables" => "Variables",
-        "The URL bar combines this base URL, the operation path, and the enabled parameters." => "La barra de URL combina esta URL base, la ruta de la operación y los parámetros activados.",
-        "Documented servers" => "Servidores documentados",
-        "Selected server is used when the field above is empty." => "Se usa el servidor seleccionado cuando el campo anterior está vacío.",
-        "No request body defined for this operation." => "Esta operación no define un cuerpo de solicitud.",
-        "No response headers." => "Sin encabezados de respuesta.",
-        "No documented headers." => "No hay encabezados documentados.",
-        "No custom headers yet." => "Aún no hay encabezados personalizados.",
-        "No response yet. Send the request to see its timeline." => "Aún no hay respuesta. Envía la solicitud para ver su cronología.",
-        "Waiting for the server response…" => "Esperando la respuesta del servidor…",
-        "Started" => "Iniciada",
-        "Completed" => "Completada",
-        "Failed" => "Falló",
-        "Canceled" => "Cancelada",
-        "Duration" => "Duración",
-        "Size" => "Tamaño",
-        "Status" => "Estado",
-        "New parameters were added to the specification after this tab was opened. Close and reopen the tab to edit them." => "Se añadieron parámetros a la especificación después de abrir esta pestaña. Ciérrala y vuelve a abrirla para editarlos.",
-        "This operation is no longer in the document. Close this tab and reopen Try it out." => "Esta operación ya no está en el documento. Cierra esta pestaña y vuelve a abrir Probar.",
-        "Opened request tab for" => "Pestaña de solicitud abierta para",
-        "Saved" => "Guardado",
-        "No unsaved changes" => "Sin cambios pendientes",
-        "Not validated yet" => "Aún sin validar",
-        "OpenAPI problem(s) found" => "problema(s) de OpenAPI",
-        "OpenAPI document is valid" => "El documento OpenAPI es válido",
-        "Skipped" => "Omitida",
-        "Validation failed to run" => "La validación no pudo ejecutarse",
-        "Document exceeds the validation size limit; automatic validation skipped" => "El documento supera el límite de tamaño de validación; se omitió la validación automática",
-        "Hide Problems panel" => "Ocultar panel de problemas",
-        "Show Problems panel" => "Mostrar panel de problemas",
-        "Toggle tag" => "Alternar etiqueta",
-        "Toggle connection details" => "Alternar detalles de conexión",
-        "Include" => "Incluir",
-        "Parameter name" => "Nombre del parámetro",
-        "Name" => "Nombre",
-        "Value" => "Valor",
-        "value" => "valor",
-        "required" => "obligatorio",
-        "Theme: {name}" => "Tema: {name}",
-        "{servers} servers · {schemes} schemes" => "{servers} servidores · {schemes} esquemas",
-        "Unsaved Changes" => "Cambios sin guardar",
-        "Save changes to {title} before closing the window?" => "¿Guardar los cambios de {title} antes de cerrar la ventana?",
-        "Save changes to {title} before closing?" => "¿Guardar los cambios de {title} antes de cerrar?",
-        "Enter a URL to open" => "Introduce una URL para abrir",
-        "Server URL override" => "Reemplazo de la URL del servidor",
-        "Filter endpoints…" => "Filtrar operaciones…",
-        "seconds" => "segundos",
-        "Vim insert mode, activate to toggle Vim mode" => "Modo inserción de Vim, activa para alternar el modo Vim",
-        "Vim visual mode, activate to toggle Vim mode" => "Modo visual de Vim, activa para alternar el modo Vim",
-        "Vim normal mode, activate to toggle Vim mode" => "Modo normal de Vim, activa para alternar el modo Vim",
-        "Could not watch {directory}: {error}" => "No se pudo vigilar {directory}: {error}",
-        "{title} changed on disk; choose whether to reload" => "{title} cambió en el disco; elige si quieres recargarlo",
-        "Could not reload {path}: {error}" => "No se pudo recargar {path}: {error}",
-        "Reloaded {path}" => "Recargado {path}",
-        "OpenAPI validation found {count} problem(s)" => "La validación de OpenAPI encontró {count} problema(s)",
-        "Opened {method} {path} from its schema reference" => "Se abrió {method} {path} desde su referencia de esquema",
-        "Opened schema definition for {target}" => "Se abrió la definición de esquema {target}",
-        "Could not open {path}: {error}" => "No se pudo abrir {path}: {error}",
-        "Opened {path}" => "Se abrió {path}",
-        "Saved {path}" => "Guardado {path}",
-        "Could not save {path}: {error}" => "No se pudo guardar {path}: {error}",
-        "Cannot export invalid {language} as {target}" => "No se puede exportar {language} no válido como {target}",
-        "Exported {path}" => "Se exportó {path}",
-        "Could not export file: {error}" => "No se pudo exportar el archivo: {error}",
-        "Cannot convert invalid {language} to {target}" => "No se puede convertir {language} no válido a {target}",
-        "Converted document to {language}" => "Documento convertido a {language}",
-        "Formatted document" => "Documento formateado",
-        "Cannot format invalid {language}" => "No se puede formatear {language} no válido",
-        "Fetching {url}…" => "Obteniendo {url}…",
-        "Opened {url}" => "Se abrió {url}",
-        "Could not open URL: {error}" => "No se pudo abrir la URL: {error}",
-        "Limits saved · validation {limit} MiB · timeout {timeout}s" => "Límites guardados · validación {limit} MiB · tiempo de espera {timeout}s",
-        "Could not update HTTP client: {error}" => "No se pudo actualizar el cliente HTTP: {error}",
-        "Editor typography saved · {size}px · {spacing}%" => "Tipografía del editor guardada · {size}px · {spacing}%",
-        "Sending {method} {url}…" => "Enviando {method} {url}…",
-        "Request completed with HTTP {status}" => "Solicitud completada con HTTP {status}",
-        "Request failed: {error}" => "La solicitud falló: {error}",
-        "Waiting for server response…" => "Esperando la respuesta del servidor…",
-        "Keeping local contents for {title}" => "Conservando el contenido local de {title}",
-        "Search: {query}" => "Búsqueda: {query}",
-        "Method: {method}" => "Método: {method}",
-        "{shown} of {total} endpoints match" => "{shown} de {total} operaciones coinciden",
-        "Showing {count} endpoints" => "Mostrando {count} operaciones",
-        "ERROR · Ln {line}, Col {column}: {message}" => "ERROR · Línea {line}, Col. {column}: {message}",
-        "Select {title}" => "Seleccionar {title}",
-        "Select {title}, unsaved changes" => "Seleccionar {title}, cambios sin guardar",
-        "Close {title}" => "Cerrar {title}",
-        "Close {title}, unsaved changes" => "Cerrar {title}, cambios sin guardar",
-        "Copied {path}" => "Se copió {path}",
-        "This document has no file path" => "Este documento no tiene ruta de archivo",
-        "Document actions" => "Acciones del documento",
-        "External docs" => "Documentación externa",
-        "Contact" => "Contacto",
-        "License" => "Licencia",
-        "Open authorization URL" => "Abrir URL de autorización",
-        "OAuth2 access tokens are sent as Bearer tokens: paste one in Try it out · Auth." => "Los tokens de acceso OAuth2 se envían como tokens Bearer: pega uno en Probar · Autenticación.",
-        "Collapse all" => "Contraer todo",
-        "Expand all" => "Expandir todo",
-        "{action} schema {name}{focused}" => "{action} esquema {name}{focused}",
-        "{action} schema {name}" => "{action} esquema {name}",
-        "Expand" => "Expandir",
-        "Collapse" => "Contraer",
-        ", focused" => ", enfocado",
-        "Used by {method} {path}" => "Usado por {method} {path}",
-        "Show {count} more schemas" => "Mostrar {count} esquemas más",
-        "Show {count} more endpoints" => "Mostrar {count} operaciones más",
-        text => text,
-    }
-    .to_string()
+    english.to_string()
 }
 
 /// Looks up a parameterized template and fills its `{placeholders}`.
@@ -423,4 +139,117 @@ pub(crate) fn ui_text_with(
         text = text.replace(key, value);
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LOCALES, language, ui_text};
+    use std::collections::{HashMap, HashSet};
+
+    /// Locale JSON as an ordered pair list, so duplicate keys are visible
+    /// (a plain `HashMap` parse would silently collapse them).
+    fn pairs(json: &str) -> Vec<(String, String)> {
+        struct Pairs(Vec<(String, String)>);
+        impl<'de> serde::Deserialize<'de> for Pairs {
+            fn deserialize<D: serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Self, D::Error> {
+                struct Visitor;
+                impl<'de> serde::de::Visitor<'de> for Visitor {
+                    type Value = Pairs;
+                    fn expecting(
+                        &self,
+                        formatter: &mut std::fmt::Formatter,
+                    ) -> std::fmt::Result {
+                        formatter.write_str("a string table")
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        let mut entries = Vec::new();
+                        while let Some((key, value)) =
+                            map.next_entry::<String, String>()?
+                        {
+                            entries.push((key, value));
+                        }
+                        Ok(Pairs(entries))
+                    }
+                }
+                deserializer.deserialize_map(Visitor)
+            }
+        }
+        serde_json::from_str::<Pairs>(json).expect("valid locale JSON").0
+    }
+
+    fn placeholders(text: &str) -> HashSet<&str> {
+        let mut found = HashSet::new();
+        let mut rest = text;
+        while let Some(start) = rest.find('{') {
+            let after = &rest[start..];
+            let Some(end) = after.find('}') else { break };
+            found.insert(&after[..=end]);
+            rest = &after[end..];
+        }
+        found
+    }
+
+    #[test]
+    fn locale_tables_are_valid_and_unique() {
+        for entry in LOCALES {
+            let pairs = pairs(entry.table);
+            let keys: HashSet<&String> = pairs.iter().map(|(key, _)| key).collect();
+            assert_eq!(keys.len(), pairs.len(), "{}: duplicate keys", entry.code);
+        }
+    }
+
+    #[test]
+    fn translations_preserve_template_placeholders() {
+        let english = pairs(LOCALES[0].table);
+        assert!(english.is_empty());
+        for entry in &LOCALES[1..] {
+            for (key, value) in pairs(entry.table) {
+                assert_eq!(
+                    placeholders(&key),
+                    placeholders(&value),
+                    "{}: placeholders differ for {key:?}",
+                    entry.code
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_language_translates_the_core_strings() {
+        const CORE: &[&str] = &[
+            "Settings",
+            "Appearance",
+            "Interface",
+            "Editor",
+            "Theme",
+            "Vim mode",
+            "Save settings",
+            "Cancel",
+        ];
+        for entry in &LOCALES[1..] {
+            let table: HashMap<String, String> =
+                serde_json::from_str(entry.table).unwrap_or_default();
+            for key in CORE {
+                assert!(
+                    table.contains_key(*key),
+                    "{}: missing core string {key:?}",
+                    entry.code
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_languages_fall_back_to_english() {
+        assert_eq!(ui_text("en", "Settings"), "Settings");
+        assert_eq!(ui_text("xx", "Settings"), "Settings");
+        assert_eq!(language("xx").code, "en");
+        assert_eq!(ui_text("es", "Settings"), "Configuración");
+        assert_eq!(ui_text("pseudo", "Settings"), "⟦Settings⟧");
+    }
 }
