@@ -2,6 +2,7 @@
 Name=Apiary
 Comment=Native OpenAPI editor and API explorer
 Exec=apiary %F
+Icon=apiary
 Terminal=false
 Type=Application
 Categories=Development;

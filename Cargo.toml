@@ -10,6 +10,12 @@ identifier = "com.apiary.apiary"
 category = "Developer Tool"
 short_description = "Native OpenAPI editor and API explorer"
 long_description = "A native desktop editor, validator, documentation explorer, and HTTP client for OpenAPI specifications."
+icon = [
+    "build/icons/app.icns",
+    "build/icons/app.ico",
+    "build/icons/app_256.png",
+    "build/icons/app_512.png",
+]
 deb_depends = [
     "libasound2",
     "libfontconfig1",
@@ -60,7 +66,12 @@ yaml-spanned = "0.0.3"
 url = "2"
 base64 = "0.22"
 lsp-types = "0.97"
+unicode-width = "0.2"
 vimcore = "=0.6.0"
+
+[build-dependencies]
+# Embeds the application icon into the Windows executable.
+winresource = "0.1"
 
 [dev-dependencies]
 # Enables GPUI's headless test platform and wgpu renderer so UI snapshot

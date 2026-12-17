@@ -3,6 +3,8 @@ Name "Apiary"
 OutFile "target\release\bundle\nsis\Apiary-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Apiary"
 RequestExecutionLevel user
+Icon "build\icons\app.ico"
+UninstallIcon "build\icons\app.ico"
 
 Section "Install"
   SetOutPath "$INSTDIR"
