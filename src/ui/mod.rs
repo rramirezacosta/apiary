@@ -1,6 +1,9 @@
 //! Shared UI builders used across the workspace views.
 
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    sync::{Arc, LazyLock},
+};
 
 use gpui_kit::{
     component::{
@@ -25,6 +28,17 @@ use crate::{
 
 /// Longest response body shown before the "show full response" toggle.
 pub(crate) const RESPONSE_BODY_PREVIEW_CHAR_LIMIT: usize = 3000;
+
+/// Embedded 256×256 Apiary application logo, decoded once and reused across views.
+pub(crate) fn app_logo_image() -> Arc<Image> {
+    static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../../build/icons/app_256.png").to_vec(),
+        ))
+    });
+    Arc::clone(&LOGO)
+}
 pub(crate) fn tab_shell(active: bool, theme: &Theme) -> Div {
     h_flex()
         .h_full()

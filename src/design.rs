@@ -87,3 +87,13 @@ pub(crate) mod overlay {
     /// Height at which the overlay content starts scrolling.
     pub const MAX_HEIGHT: f32 = 620.;
 }
+
+/// Welcome screen layout dimensions, in logical pixels.
+pub(crate) mod welcome {
+    /// Logical square size of the embedded Apiary app logo.
+    pub const LOGO_SIZE: f32 = 80.;
+    /// Maximum width of the centered welcome content column.
+    pub const MAX_WIDTH: f32 = 720.;
+    /// Below this window width, the secondary action cards stack vertically.
+    pub const COMPACT_WIDTH: f32 = 680.;
+}

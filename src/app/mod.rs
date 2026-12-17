@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     api::{self, ApiInfo, AuthInput, Operation},
-    design::{breakpoint, chrome, motion, opacity, overlay, space},
+    design::{breakpoint, chrome, motion, opacity, overlay, space, text as type_scale, welcome as welcome_layout},
     formats::{
         bundle_document_contents, convert_document, convert_swagger2_document, file_stem,
         format_document_contents_with_indent, has_yaml_comments, language_for_path,
@@ -68,13 +68,12 @@ use crate::{
     spec::{self, Format, SpecDocument},
     theme::{ThemePreset, apply_theme_preset},
     ui::{
-        code_block, empty_state, example_code_block, method_badge, method_color, micro_label,
-        page_title, panel_card, parameter_row, request_body_media_types, required_badge,
-        response_body_preview, response_code_block, response_copy_buttons, response_status_chips,
-        schema_node_has_children, section_label_owned,
-        selected_request_content_type, settings_row,
-        settings_section_header, status_chip, status_color, tab_shell,
-        visible_schema_tree_lines, RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
+        app_logo_image, code_block, empty_state, example_code_block, method_badge, method_color,
+        micro_label, page_title, panel_card, parameter_row, request_body_media_types,
+        required_badge, response_body_preview, response_code_block, response_copy_buttons,
+        response_status_chips, schema_node_has_children, section_label_owned,
+        selected_request_content_type, settings_row, settings_section_header, status_chip,
+        status_color, tab_shell, visible_schema_tree_lines, RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
     },
     window_controls::{
         WindowControl, WindowControlsLayout, WindowControlsPosition, system_window_controls_layout,

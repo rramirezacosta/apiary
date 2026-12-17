@@ -421,7 +421,7 @@ impl Workspace {
                 }
             };
         if self.welcome_screen {
-            self.render_welcome_screen(cx)
+            self.render_welcome_screen(window, cx)
         } else {
             let save_label = if save_state == SaveButtonState::Saved {
                 ui_text(&ui_language, "Saved")
