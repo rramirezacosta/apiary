@@ -411,6 +411,30 @@ impl Workspace {
                     .child(validate_control)
                     .child(search_control);
             }
+            let preview_action = ui_text(
+                &ui_language,
+                if preview_visible {
+                    "Hide API preview"
+                } else {
+                    "Show API preview"
+                },
+            );
+            let preview_toggle = toolbar_button(
+                "editor-toggle-preview",
+                if preview_visible {
+                    assets::IconName::PanelRightClose
+                } else {
+                    assets::IconName::PanelRightOpen
+                },
+                preview_action.clone(),
+                show_labels,
+                preview_action.clone(),
+                preview_action.clone(),
+                cx.listener(|this, _, window, cx| {
+                    this.on_toggle_preview(&TogglePreview, window, cx);
+                }),
+            )
+            .tooltip_with_action(preview_action, &TogglePreview, Some(WORKSPACE_CONTEXT));
             v_flex()
                 .size_full()
                 .child(
@@ -430,7 +454,9 @@ impl Workspace {
                         .bg(cx.theme().muted)
                         .role(Role::Toolbar)
                         .aria_label(ui_text(&ui_language, "Document actions"))
-                        .child(controls),
+                        .child(controls)
+                        .child(div().flex_1().min_w_0())
+                        .child(preview_toggle),
                 )
                 .child(
                     div()

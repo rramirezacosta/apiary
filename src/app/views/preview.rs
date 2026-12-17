@@ -866,7 +866,6 @@ impl Workspace {
     pub(crate) fn render_preview_pane(
         &mut self,
         document_id: u64,
-        narrow_window: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let document = self
@@ -937,20 +936,6 @@ impl Workspace {
                     }))
             }));
 
-        let preview_visible = is_preview_visible(
-            self.pane_layout,
-            self.settings.show_preview,
-            self.welcome_screen,
-            narrow_window,
-        );
-        let preview_action = ui_text(
-            &ui_language,
-            if preview_visible {
-                "Hide API preview"
-            } else {
-                "Show API preview"
-            },
-        );
         let mut preview = v_flex()
             .size_full()
             .min_h_0()
@@ -1007,24 +992,7 @@ impl Workspace {
                                         ),
                                 )
                             })
-                            .child(div().flex_1())
-                            .when(!narrow_window, |this| {
-                                this.child(
-                                    Button::new("toggle-preview-divider")
-                                        .icon(assets::IconName::PanelRightClose)
-                                        .ghost()
-                                        .small()
-                                        .accessibility_label(preview_action.clone())
-                                        .tooltip_with_action(
-                                            preview_action.clone(),
-                                            &TogglePreview,
-                                            Some(WORKSPACE_CONTEXT),
-                                        )
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.on_toggle_preview(&TogglePreview, window, cx);
-                                        })),
-                                )
-                            }),
+                            .child(div().flex_1()),
                     )
                     .child(div().text_sm().text_color(muted_foreground).child(spec_version)),
             )

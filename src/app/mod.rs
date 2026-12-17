@@ -1635,7 +1635,7 @@ impl Render for Workspace {
         let ui_language = self.settings.ui_language.clone();
         let window_corners = window_corner_radii(window, cx);
         let tab_bar = self.render_title_bar(window, cx);
-        let preview = self.render_preview_pane(document_id, narrow_window, cx);
+        let preview = self.render_preview_pane(document_id, cx);
 
         let workspace = cx.entity();
         let diagnostics_panel = self.render_problems_panel(&spec_diagnostics, cx);
