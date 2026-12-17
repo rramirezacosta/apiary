@@ -175,6 +175,110 @@ fn find_definition_key(document: &str, segments: &[String]) -> Option<(usize, us
     found
 }
 
+/// Resolves a sequence of OpenAPI keys (e.g. `["paths", "/pets", "get"]` or
+/// `["components", "schemas", "Pet"]`) to a 0-based `(line, column)` location
+/// in a YAML or JSON document.
+pub(crate) fn find_line_for_pointer(document: &str, segments: &[&str]) -> Option<(usize, usize)> {
+    let owned: Vec<String> = segments.iter().map(|segment| (*segment).to_string()).collect();
+    let (start_offset, _) = find_definition_key(document, &owned)?;
+    let prefix = &document[..start_offset.min(document.len())];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count();
+    let line_start = prefix.rfind('\n').map_or(0, |index| index + 1);
+    let column = prefix[line_start..].chars().count();
+    Some((line, column))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OpenApiSymbolAtLine {
+    Operation { path: String, method: String },
+    Schema { name: String },
+}
+
+/// Finds the OpenAPI operation or schema enclosing a 0-based line number in a
+/// YAML or pretty-printed JSON document.
+pub(crate) fn find_symbol_at_line(
+    document: &str,
+    target_line: usize,
+) -> Option<OpenApiSymbolAtLine> {
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    for (line_index, raw_line) in document.lines().enumerate() {
+        if line_index > target_line {
+            break;
+        }
+        let body = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let trimmed = body.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "{" || trimmed == "}" || trimmed == "}," {
+            continue;
+        }
+        let indent = body.len() - body.trim_start().len();
+        if let Some(key) = extract_key_from_line(body) {
+            while stack
+                .last()
+                .is_some_and(|(last_indent, _)| *last_indent >= indent)
+            {
+                stack.pop();
+            }
+            stack.push((indent, key));
+        }
+    }
+
+    if stack.len() >= 3 && stack[0].1 == "paths" {
+        let path = stack[1].1.clone();
+        let method_lower = stack[2].1.to_ascii_lowercase();
+        if matches!(
+            method_lower.as_str(),
+            "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
+        ) {
+            return Some(OpenApiSymbolAtLine::Operation {
+                path,
+                method: method_lower.to_ascii_uppercase(),
+            });
+        }
+    }
+    if stack.len() >= 3 && stack[0].1 == "components" && stack[1].1 == "schemas" {
+        return Some(OpenApiSymbolAtLine::Schema {
+            name: stack[2].1.clone(),
+        });
+    }
+    None
+}
+
+fn extract_key_from_line(line: &str) -> Option<String> {
+    let rest = line.trim_start();
+    if rest.starts_with('-') {
+        return None;
+    }
+    for quote in ['"', '\''] {
+        if let Some(after_open) = rest.strip_prefix(quote) {
+            let mut key = String::new();
+            let mut chars = after_open.chars().peekable();
+            while let Some(ch) = chars.next() {
+                if ch == '\\' && quote == '"' {
+                    if let Some(escaped) = chars.next() {
+                        key.push(escaped);
+                    }
+                    continue;
+                }
+                if ch == quote {
+                    let remainder: String = chars.collect();
+                    if remainder.trim_start().starts_with(':') {
+                        return Some(key);
+                    }
+                    return None;
+                }
+                key.push(ch);
+            }
+            return None;
+        }
+    }
+    let colon = rest.find(':')?;
+    let key = rest[..colon].trim_end();
+    if key.is_empty() || key.contains(' ') {
+        return None;
+    }
+    Some(key.to_string())
+}
+
 fn key_span_in_line(line: &str, key: &str) -> Option<(usize, usize)> {
     let indent = line.len() - line.trim_start().len();
     let rest = &line[indent..];
@@ -196,4 +300,53 @@ fn key_span_in_line(line: &str, key: &str) -> Option<(usize, usize)> {
         return Some((indent, indent + key.len()));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{find_line_for_pointer, find_symbol_at_line, OpenApiSymbolAtLine};
+
+    const SAMPLE: &str = "\
+openapi: 3.1.0
+paths:
+  /pets:
+    get:
+      summary: List pets
+      parameters:
+        - name: limit
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        id:
+          type: integer
+";
+
+    #[test]
+    fn resolves_operation_and_schema_lines() {
+        assert_eq!(find_line_for_pointer(SAMPLE, &["paths", "/pets", "get"]), Some((3, 4)));
+        assert_eq!(
+            find_line_for_pointer(SAMPLE, &["components", "schemas", "Pet"]),
+            Some((9, 4))
+        );
+    }
+
+    #[test]
+    fn resolves_symbol_at_cursor_line() {
+        assert_eq!(
+            find_symbol_at_line(SAMPLE, 5),
+            Some(OpenApiSymbolAtLine::Operation {
+                path: "/pets".to_string(),
+                method: "GET".to_string(),
+            })
+        );
+        assert_eq!(
+            find_symbol_at_line(SAMPLE, 12),
+            Some(OpenApiSymbolAtLine::Schema {
+                name: "Pet".to_string(),
+            })
+        );
+        assert_eq!(find_symbol_at_line(SAMPLE, 0), None);
+    }
 }
