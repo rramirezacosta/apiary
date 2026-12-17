@@ -149,7 +149,9 @@ actions!(apiary, [
     ConvertToYaml,
     CloseDocument,
     FormatDocument,
+    ValidateDocument,
     ValidateRemoteRefs,
+    SearchDocument,
     TogglePreview,
     ToggleProblems,
     ToggleTheme,
@@ -844,6 +846,9 @@ pub(crate) fn install_application_commands(cx: &mut App) {
         KeyBinding::new(if modifier == "cmd" { "cmd-s" } else { "ctrl-s" }, SaveDocument, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(if modifier == "cmd" { "cmd-shift-s" } else { "ctrl-shift-s" }, SaveDocumentAs, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(if modifier == "cmd" { "cmd-w" } else { "ctrl-w" }, CloseDocument, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(if modifier == "cmd" { "cmd-alt-f" } else { "ctrl-alt-f" }, FormatDocument, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(if modifier == "cmd" { "cmd-alt-v" } else { "ctrl-alt-v" }, ValidateDocument, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(if modifier == "cmd" { "cmd-f" } else { "ctrl-f" }, SearchDocument, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(if modifier == "cmd" { "cmd-alt-p" } else { "ctrl-alt-p" }, TogglePreview, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(if modifier == "cmd" { "cmd-shift-p" } else { "ctrl-shift-p" }, ShowCommandPalette, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("escape", DismissOverlay, Some(WORKSPACE_CONTEXT)),
@@ -869,11 +874,12 @@ pub(crate) fn install_application_commands(cx: &mut App) {
             MenuItem::action("Undo", Undo),
             MenuItem::action("Redo", Redo),
             MenuItem::action("Format", FormatDocument),
+            MenuItem::action("Find", SearchDocument),
         ]),
-        Menu::new("Spec").items([MenuItem::action(
-            "Validate with remote references…",
-            ValidateRemoteRefs,
-        )]),
+        Menu::new("Spec").items([
+            MenuItem::action("Validate", ValidateDocument),
+            MenuItem::action("Validate with remote references…", ValidateRemoteRefs),
+        ]),
         Menu::new("View").items([
             MenuItem::action("Toggle Preview", TogglePreview),
             MenuItem::action("Focus Editor", FocusEditorPane),
@@ -1093,6 +1099,7 @@ impl Workspace {
                 workspace.active_document = index;
             }
         }
+
         workspace
     }
 
@@ -1138,6 +1145,28 @@ impl Workspace {
 
     fn on_format(&mut self, _: &FormatDocument, window: &mut Window, cx: &mut Context<Self>) {
         self.format_active(window, cx);
+    }
+
+    fn on_validate_document(
+        &mut self,
+        _: &ValidateDocument,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.validate_active(false, cx);
+    }
+
+    fn on_search_document(
+        &mut self,
+        _: &SearchDocument,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(editor) = self.active().map(|document| document.editor.clone()) {
+            editor.update(cx, |state, cx| {
+                state.open_search(false, cx);
+            });
+        }
     }
 
     fn on_validate_remote_refs(
@@ -1489,7 +1518,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_convert_yaml))
             .on_action(cx.listener(Self::on_close))
             .on_action(cx.listener(Self::on_format))
+            .on_action(cx.listener(Self::on_validate_document))
             .on_action(cx.listener(Self::on_validate_remote_refs))
+            .on_action(cx.listener(Self::on_search_document))
             .on_action(cx.listener(Self::on_toggle_preview))
             .on_action(cx.listener(Self::on_toggle_problems))
             .on_action(cx.listener(Self::on_load_sample))
