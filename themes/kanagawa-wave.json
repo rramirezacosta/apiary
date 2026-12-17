@@ -23,7 +23,7 @@
     "tab.active.background": "#1f1f28", "tab.active.foreground": "#dcd7ba", "tab.background": "#1a1a22", "tab.foreground": "#a6a69c", "tab_bar.background": "#1a1a22",
     "table.active.background": "#7e9cd855", "table.active.border": "#7e9cd8", "table.background": "#1f1f28", "table.head.background": "#2a2a37", "table.head.foreground": "#a6a69c", "table.hover.background": "#2a2a37", "table.row.border": "#54546d",
     "title_bar.background": "#1a1a22", "title_bar.border": "#54546d", "warning.active.background": "#e6c384", "warning.background": "#e6c384", "warning.foreground": "#1f1f28", "warning.hover.background": "#e6c384", "window.border": "#54546d",
-    "base.blue": "#7e9cd8", "base.blue.light": "#7fb4ca", "base.cyan": "#7fb4ca", "base.cyan.light": "#7fb4ca", "base.green": "#98bb6c", "base.green.light": "#98bb6c", "base.magenta": "#957fb8", "base.magenta.light": "#957fb8", "base.red": "#e82424", "base.red.light": "#ff5d62", "base.yellow": "#e6c384", "base.yellow.light": "#e6c384"
+    "base.blue": "#7e9cd8", "base.blue.light": "#7fb4ca", "base.cyan": "#7fb4ca", "base.cyan.light": "#7fb4ca", "base.green": "#98bb6c", "base.green.light": "#98bb6c", "base.magenta": "#a492c2", "base.magenta.light": "#957fb8", "base.red": "#f07171", "base.red.light": "#ff5d62", "base.yellow": "#e6c384", "base.yellow.light": "#e6c384"
   },
   "highlight": {
     "editor.background": "#1f1f28", "editor.foreground": "#dcd7ba", "editor.active_line.background": "#2a2a37", "editor.invisible": "#72716966", "editor.line_number": "#727169", "editor.active_line_number": "#dcd7ba",
