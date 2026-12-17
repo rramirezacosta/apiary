@@ -9,14 +9,15 @@ use super::vim_engine::{self, VimModeSummary, VimVisualKind};
 use gpui_kit::base::input::InputHitArea;
 
 #[derive(Clone, Copy)]
-enum VimVisualArrow {
+enum VimArrow {
     Left,
     Right,
     Up,
     Down,
 }
 
-impl VimVisualArrow {
+impl VimArrow {
+    /// Named key for modes that own the arrow itself (the `:`/`/` prompt).
     fn key(self) -> &'static str {
         match self {
             Self::Left => "left",
@@ -24,6 +25,28 @@ impl VimVisualArrow {
             Self::Up => "up",
             Self::Down => "down",
         }
+    }
+
+    /// The `hjkl` spelling of the same motion, so Normal/Visual arrows follow
+    /// the user's mappings, counts and operators exactly like a typed motion.
+    fn motion_key(self) -> &'static str {
+        match self {
+            Self::Left => "h",
+            Self::Right => "l",
+            Self::Up => "k",
+            Self::Down => "j",
+        }
+    }
+}
+
+/// Key spelling to feed the engine for an arrow. The command line owns its
+/// arrows (they move the prompt cursor); every other non-insert mode spells
+/// them as `hjkl` so they behave exactly like the typed motion.
+fn arrow_key_for_mode(arrow: VimArrow, command_line: bool) -> &'static str {
+    if command_line {
+        arrow.key()
+    } else {
+        arrow.motion_key()
     }
 }
 
@@ -48,6 +71,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !self.settings.vim_mode {
+            return;
+        }
+        // Leave keys alone when an inline child (such as the Find & Replace
+        // search bar) owns keyboard focus rather than the code editor itself.
+        if window.focused(cx).is_some() && !self.vim_editor_focused(window, cx) {
             return;
         }
         // Let the platform IME own keys while it is composing: the engine
@@ -92,60 +120,198 @@ impl Workspace {
             .is_some_and(|document| document.editor.read(cx).is_composing())
     }
 
-    pub(super) fn on_vim_visual_left(
+    /// True when the active document's code editor itself owns keyboard focus
+    /// (as opposed to an inline child like the Find & Replace search bar).
+    fn vim_editor_focused(&self, window: &Window, cx: &App) -> bool {
+        self.active()
+            .is_some_and(|document| document.editor.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    // Plain arrows and editing/navigation keys that `gpui-base`'s `Input`
+    // keymap binds are captured before the host editor can run its own action
+    // handlers (which would otherwise consume Enter/Backspace/etc. before
+    // `capture_key_down` runs). In Normal/Visual arrows are spelled as `hjkl`
+    // so mappings, counts and operators behave exactly as if typed; the
+    // command line keeps named keys for its own prompt; insert and replace
+    // stay native, and the engine resyncs on the next key.
+
+    pub(super) fn on_vim_arrow_left(
         &mut self,
-        _: &VimVisualLeft,
+        _: &MoveLeft,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.on_vim_visual_arrow(VimVisualArrow::Left, window, cx);
+        self.on_vim_arrow(VimArrow::Left, window, cx);
     }
 
-    pub(super) fn on_vim_visual_right(
+    pub(super) fn on_vim_arrow_right(
         &mut self,
-        _: &VimVisualRight,
+        _: &MoveRight,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.on_vim_visual_arrow(VimVisualArrow::Right, window, cx);
+        self.on_vim_arrow(VimArrow::Right, window, cx);
     }
 
-    pub(super) fn on_vim_visual_up(
+    pub(super) fn on_vim_arrow_up(
         &mut self,
-        _: &VimVisualUp,
+        _: &MoveUp,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.on_vim_visual_arrow(VimVisualArrow::Up, window, cx);
+        self.on_vim_arrow(VimArrow::Up, window, cx);
     }
 
-    pub(super) fn on_vim_visual_down(
+    pub(super) fn on_vim_arrow_down(
         &mut self,
-        _: &VimVisualDown,
+        _: &MoveDown,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.on_vim_visual_arrow(VimVisualArrow::Down, window, cx);
+        self.on_vim_arrow(VimArrow::Down, window, cx);
     }
 
-    fn on_vim_visual_arrow(
+    fn on_vim_arrow(&mut self, arrow: VimArrow, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.settings.vim_mode
+            || self.vim_ime_composing(cx)
+            || !self.vim_editor_focused(window, cx)
+        {
+            return;
+        }
+        let Some(document) = self.active() else {
+            return;
+        };
+        let summary = document.vim_engine.summary();
+        if summary.insert || summary.replace {
+            // Insert/replace arrows are plain caret movement: leave them to
+            // the host editor.
+            return;
+        }
+        let key = arrow_key_for_mode(arrow, summary.command_line.is_some());
+        let keystroke = Keystroke {
+            key: key.to_string(),
+            ..Default::default()
+        };
+        self.vimcore_key_down(&keystroke, window, cx);
+        // The host binding that produced this action must not also move the
+        // native caret: the engine is the only cursor owner in Vim mode.
+        cx.stop_propagation();
+    }
+
+    pub(super) fn on_vim_enter(
         &mut self,
-        arrow: VimVisualArrow,
+        action: &Enter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if action.secondary {
+            return;
+        }
+        self.on_vim_named_action("enter", false, window, cx);
+    }
+
+    pub(super) fn on_vim_backspace(
+        &mut self,
+        _: &Backspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_vim_named_action("backspace", false, window, cx);
+    }
+
+    pub(super) fn on_vim_delete(
+        &mut self,
+        _: &Delete,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_vim_named_action("delete", false, window, cx);
+    }
+
+    pub(super) fn on_vim_home(
+        &mut self,
+        _: &MoveHome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_vim_named_action("home", false, window, cx);
+    }
+
+    pub(super) fn on_vim_end(
+        &mut self,
+        _: &MoveEnd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_vim_named_action("end", false, window, cx);
+    }
+
+    pub(super) fn on_vim_page_up(
+        &mut self,
+        _: &MovePageUp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_vim_named_action("pageup", false, window, cx);
+    }
+
+    pub(super) fn on_vim_page_down(
+        &mut self,
+        _: &MovePageDown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_vim_named_action("pagedown", false, window, cx);
+    }
+
+    pub(super) fn on_vim_tab(
+        &mut self,
+        _: &IndentInline,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_vim_named_action("tab", false, window, cx);
+    }
+
+    pub(super) fn on_vim_shift_tab(
+        &mut self,
+        _: &OutdentInline,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_vim_named_action("tab", true, window, cx);
+    }
+
+    fn on_vim_named_action(
+        &mut self,
+        key: &'static str,
+        shift: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.settings.vim_mode
-            || !self
-                .active()
-                .is_some_and(|document| document.vim_engine.summary().visual)
+            || self.vim_ime_composing(cx)
+            || !self.vim_editor_focused(window, cx)
         {
             return;
         }
+        let Some(document) = self.active() else {
+            return;
+        };
+        let summary = document.vim_engine.summary();
+        if summary.insert || summary.replace {
+            return;
+        }
         let keystroke = Keystroke {
-            key: arrow.key().to_string(),
+            key: key.to_string(),
+            modifiers: Modifiers {
+                shift,
+                ..Default::default()
+            },
             ..Default::default()
         };
         self.vimcore_key_down(&keystroke, window, cx);
+        cx.stop_propagation();
     }
 
     /// Mouse clicks in normal/visual modes are Vim motions: sync or extend
@@ -506,10 +672,11 @@ impl Workspace {
 
         // Ex host commands run last: `:q` may drop the document this key was
         // aimed at.
+        let mut save_ok = true;
         if outcome.effects.save_requests > 0 {
-            self.save_active(window, cx);
+            save_ok = self.save_active(window, cx);
         }
-        if outcome.effects.close_requests > 0 {
+        if outcome.effects.close_requests > 0 && save_ok {
             self.close_active(window, cx);
         }
         if let Some(forward) = outcome.effects.buffer_cycle {
@@ -1200,7 +1367,7 @@ impl VimUndoState {
 #[cfg(test)]
 mod tests {
     use super::{
-        Keystroke, VimEditorSelection, VimUndoState, VimVisualArrow, editor_selection_after_vim_key,
+        Keystroke, VimArrow, VimEditorSelection, VimUndoState, editor_selection_after_vim_key,
         scroll_target,
     };
     use crate::app::vim_engine::{ScrollAnchor, SharedGlobals, VimEngine, keystroke_to_key};
@@ -1249,7 +1416,7 @@ mod tests {
         engine: &mut VimEngine,
         text: &mut String,
         cursor: &mut usize,
-        arrow: VimVisualArrow,
+        arrow: VimArrow,
     ) -> Option<std::ops::Range<usize>> {
         feed(engine, text, cursor, arrow.key())
     }
@@ -1360,6 +1527,20 @@ mod tests {
     }
 
     #[test]
+    fn arrows_spell_hjkl_outside_the_command_line() {
+        use super::{VimArrow, arrow_key_for_mode};
+        for (arrow, motion, named) in [
+            (VimArrow::Left, "h", "left"),
+            (VimArrow::Down, "j", "down"),
+            (VimArrow::Up, "k", "up"),
+            (VimArrow::Right, "l", "right"),
+        ] {
+            assert_eq!(arrow_key_for_mode(arrow, false), motion);
+            assert_eq!(arrow_key_for_mode(arrow, true), named);
+        }
+    }
+
+    #[test]
     fn visual_selection_tracks_arrow_key_movement() {
         let globals = SharedGlobals::default();
         let mut engine = VimEngine::new(&globals);
@@ -1368,29 +1549,29 @@ mod tests {
 
         assert_eq!(feed(&mut engine, &mut text, &mut cursor, "v"), Some(0..1));
         assert_eq!(
-            feed_arrow(&mut engine, &mut text, &mut cursor, VimVisualArrow::Right),
+            feed_arrow(&mut engine, &mut text, &mut cursor, VimArrow::Right),
             Some(0..2)
         );
         assert_eq!(
-            feed_arrow(&mut engine, &mut text, &mut cursor, VimVisualArrow::Down),
+            feed_arrow(&mut engine, &mut text, &mut cursor, VimArrow::Down),
             Some(0..6)
         );
         assert_eq!(
-            feed_arrow(&mut engine, &mut text, &mut cursor, VimVisualArrow::Up),
+            feed_arrow(&mut engine, &mut text, &mut cursor, VimArrow::Up),
             Some(0..2)
         );
         assert_eq!(
-            feed_arrow(&mut engine, &mut text, &mut cursor, VimVisualArrow::Left),
+            feed_arrow(&mut engine, &mut text, &mut cursor, VimArrow::Left),
             Some(0..1)
         );
 
         assert_eq!(feed(&mut engine, &mut text, &mut cursor, "V"), Some(0..4));
         assert_eq!(
-            feed_arrow(&mut engine, &mut text, &mut cursor, VimVisualArrow::Down),
+            feed_arrow(&mut engine, &mut text, &mut cursor, VimArrow::Down),
             Some(0..8)
         );
         assert_eq!(
-            feed_arrow(&mut engine, &mut text, &mut cursor, VimVisualArrow::Up),
+            feed_arrow(&mut engine, &mut text, &mut cursor, VimArrow::Up),
             Some(0..4)
         );
     }

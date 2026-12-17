@@ -169,7 +169,6 @@ impl Workspace {
             .vim_mode
             .then(|| self.active().map(|document| document.vim_engine.summary()))
             .flatten();
-        let vim_visual = vim_summary.as_ref().is_some_and(|summary| summary.visual);
         let vim_bell = self
             .vim_bell_until
             .is_some_and(|deadline| Instant::now() < deadline);
@@ -725,9 +724,21 @@ impl Workspace {
                         .min_h_0()
                         .overflow_y_scrollbar()
                         .capture_key_down(cx.listener(Self::on_editor_key_down))
+                        .capture_action(cx.listener(Self::on_vim_arrow_left))
+                        .capture_action(cx.listener(Self::on_vim_arrow_right))
+                        .capture_action(cx.listener(Self::on_vim_arrow_up))
+                        .capture_action(cx.listener(Self::on_vim_arrow_down))
+                        .capture_action(cx.listener(Self::on_vim_enter))
+                        .capture_action(cx.listener(Self::on_vim_backspace))
+                        .capture_action(cx.listener(Self::on_vim_delete))
+                        .capture_action(cx.listener(Self::on_vim_home))
+                        .capture_action(cx.listener(Self::on_vim_end))
+                        .capture_action(cx.listener(Self::on_vim_page_up))
+                        .capture_action(cx.listener(Self::on_vim_page_down))
+                        .capture_action(cx.listener(Self::on_vim_tab))
+                        .capture_action(cx.listener(Self::on_vim_shift_tab))
                         .capture_any_mouse_down(cx.listener(Self::on_editor_mouse_down))
                         .on_mouse_move(cx.listener(Self::on_editor_mouse_move))
-                        .when(vim_visual, |this| this.key_context(VIM_VISUAL_CONTEXT))
                         .child(
                             div()
                                 .relative()

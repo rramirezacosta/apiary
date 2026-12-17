@@ -689,6 +689,313 @@ fn settings_feedback_distinguishes_success_from_errors() {
     assert!(SettingsFeedback::error("Invalid").is_error);
 }
 
+/// Arrow keys must be owned by the Vim engine, not the host editor's Move*
+/// actions. This dispatches real keystrokes through the window so the keymap
+/// and capture_action path are exercised; feeding `on_editor_key_down`
+/// directly (as the other Vim tests do) cannot catch a routing regression.
+#[test]
+fn vim_arrow_keys_drive_the_engine_instead_of_the_host_caret() {
+    use super::vim_engine::position_to_byte_offset;
+    use super::{Workspace, install_application_commands};
+    use gpui_kit::{assets, px, AppContext as _, Focusable as _, HeadlessAppContext, Keystroke, Size};
+    use std::sync::Arc;
+
+    let text_system = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(assets::AllAssets),
+        || Ok(None),
+    );
+    cx.update(|app| {
+        gpui_kit::init(app);
+        // Same bindings as the real app, so Escape goes through
+        // DismissOverlay exactly as it does in production.
+        install_application_commands(app);
+    });
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let client = reqwest::Client::new();
+    let handle = cx
+        .open_window(Size::new(px(1440.), px(900.)), |window, cx| {
+            let workspace = cx.new(|cx| {
+                Workspace::new(
+                    window,
+                    cx,
+                    runtime.handle().clone(),
+                    client.clone(),
+                    AppSettings::default(),
+                )
+            });
+            workspace.update(cx, |workspace, cx| {
+                workspace.add_document(
+                    "Pet Store".to_string(),
+                    None,
+                    SAMPLE_DOCUMENT.to_string(),
+                    "yaml",
+                    window,
+                    cx,
+                );
+                workspace.settings.vim_mode = true;
+                let editor = workspace.active().expect("document").editor.clone();
+                editor.update(cx, |state, cx| state.focus_handle(cx).focus(window, cx));
+            });
+            workspace
+        })
+        .expect("headless window");
+    cx.run_until_parked();
+
+    let dispatch = |cx: &mut HeadlessAppContext, key: &'static str| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.dispatch_keystroke(Keystroke::parse(key).expect("keystroke"), cx);
+        })
+        .expect("dispatch");
+    };
+    #[derive(Debug)]
+    struct VimSnapshot {
+        /// The engine's cursor byte offset.
+        engine: usize,
+        /// The host caret as a byte offset. In visual mode this is the head
+        /// of the selection, one past the inclusive Vim cursor.
+        host: usize,
+        text: String,
+        insert: bool,
+        visual: bool,
+        /// The range the engine considers selected, and what the editor
+        /// actually has selected.
+        engine_selection: Option<std::ops::Range<usize>>,
+        host_selection: std::ops::Range<usize>,
+        /// The Vim command line and its prompt cursor, while it is open.
+        command_line: Option<String>,
+        command_line_cursor: Option<usize>,
+    }
+    let snapshot = |cx: &mut HeadlessAppContext| {
+        cx.update(|app| {
+            handle
+                .read_with(app, |workspace, cx| {
+                    let document = workspace.active().expect("document");
+                    let editor = document.editor.read(cx);
+                    let text = editor.value().to_string();
+                    let host = position_to_byte_offset(&text, editor.cursor_position());
+                    let summary = document.vim_engine.summary();
+                    VimSnapshot {
+                        engine: summary.cursor_offset,
+                        host,
+                        insert: summary.insert,
+                        visual: summary.visual,
+                        engine_selection: document.vim_engine.visual_range(&text),
+                        host_selection: editor.selected_range(),
+                        command_line: summary.command_line,
+                        command_line_cursor: summary.command_line_cursor,
+                        text,
+                    }
+                })
+                .expect("snapshot")
+        })
+    };
+
+    let initial = snapshot(&mut cx).engine;
+    // Down is `j`: the engine moves and the host caret follows it exactly.
+    dispatch(&mut cx, "down");
+    let after_down = snapshot(&mut cx);
+    assert_eq!(
+        after_down.engine, after_down.host,
+        "engine and host caret must agree after <Down>"
+    );
+    assert_eq!(
+        after_down.text[..after_down.engine].matches('\n').count(),
+        after_down.text[..initial].matches('\n').count() + 1,
+        "<Down> moved exactly one line"
+    );
+    // Up is `k`: back to the start.
+    dispatch(&mut cx, "up");
+    assert_eq!(snapshot(&mut cx).engine, initial, "<Up> returns to the start");
+
+    // Visual mode extends through the engine like `vj`: the editor's
+    // selection is exactly the engine's visual range.
+    dispatch(&mut cx, "v");
+    dispatch(&mut cx, "down");
+    let visual = snapshot(&mut cx);
+    assert!(visual.visual, "<Down> in visual mode keeps the selection alive");
+    assert_eq!(
+        visual.engine_selection,
+        Some(visual.host_selection.clone()),
+        "visual <Down> mirrors the engine range into the editor"
+    );
+    assert!(
+        visual.host_selection.end > visual.host_selection.start,
+        "visual <Down> extended the selection"
+    );
+    dispatch(&mut cx, "escape");
+    assert!(!snapshot(&mut cx).visual, "Escape leaves visual mode");
+
+    // `d<Down>` deletes like `dj`.
+    let before = snapshot(&mut cx).text;
+    dispatch(&mut cx, "d");
+    dispatch(&mut cx, "down");
+    let after = snapshot(&mut cx).text;
+    assert_eq!(
+        before.matches('\n').count() - after.matches('\n').count(),
+        2,
+        "d<Down> is dj"
+    );
+
+    // The command line owns its arrows: they move the prompt cursor and
+    // never touch the buffer.
+    dispatch(&mut cx, ":");
+    for key in ["s", "e", "t", "space", "n", "u"] {
+        dispatch(&mut cx, key);
+    }
+    dispatch(&mut cx, "left");
+    dispatch(&mut cx, "left");
+    let prompt = snapshot(&mut cx);
+    assert_eq!(prompt.command_line.as_deref(), Some(":set nu"));
+    assert_eq!(prompt.command_line_cursor, Some(5), "two <Left> moved the prompt cursor");
+    assert_eq!(prompt.text, after, "command-line arrows never edit the buffer");
+    dispatch(&mut cx, "escape");
+
+    // Insert mode keeps native caret movement and inserts no letter.
+    dispatch(&mut cx, "i");
+    let before = snapshot(&mut cx).text;
+    dispatch(&mut cx, "down");
+    let inserted = snapshot(&mut cx);
+    assert!(inserted.insert, "<Down> in insert stays in insert");
+    assert_eq!(before, inserted.text, "<Down> in insert inserts nothing");
+    assert!(inserted.host > 0, "<Down> in insert still moves the caret");
+}
+
+/// Typing `:w<Enter>` in Vim mode must execute the Ex command through the
+/// real GPUI keymap and save the active document instead of letting the
+/// editor's `Enter` binding insert a newline.
+#[test]
+fn vim_colon_w_saves_current_document() {
+    use super::{Workspace, install_application_commands};
+    use gpui_kit::{assets, px, AppContext as _, Focusable as _, HeadlessAppContext, Keystroke, Size};
+    use std::sync::Arc;
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "apiary-vim-save-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).expect("temp dir");
+    let file_path = temp_dir.join("spec.yaml");
+    let initial = "openapi: 3.1.0\ninfo:\n  title: Original\n  version: 1.0.0\npaths: {}\n";
+    fs::write(&file_path, initial).expect("seed file");
+
+    let text_system = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(assets::AllAssets),
+        || Ok(None),
+    );
+    cx.update(|app| {
+        gpui_kit::init(app);
+        install_application_commands(app);
+    });
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let client = reqwest::Client::new();
+    let open_path = file_path.clone();
+    let handle = cx
+        .open_window(Size::new(px(1440.), px(900.)), |window, cx| {
+            let workspace = cx.new(|cx| {
+                Workspace::new(
+                    window,
+                    cx,
+                    runtime.handle().clone(),
+                    client.clone(),
+                    AppSettings::default(),
+                )
+            });
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_path(&open_path, window, cx);
+                workspace.settings.vim_mode = true;
+                let editor = workspace.active().expect("document").editor.clone();
+                editor.update(cx, |state, cx| state.focus_handle(cx).focus(window, cx));
+            });
+            workspace
+        })
+        .expect("headless window");
+    cx.run_until_parked();
+
+    let dispatch = |cx: &mut HeadlessAppContext, key: &'static str| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.dispatch_keystroke(Keystroke::parse(key).expect("keystroke"), cx);
+        })
+        .expect("dispatch");
+    };
+    let state = |cx: &mut HeadlessAppContext| {
+        cx.update(|app| {
+            handle
+                .read_with(app, |workspace, cx| {
+                    let document = workspace.active().expect("document");
+                    let text = document.editor.read(cx).value().to_string();
+                    let summary = document.vim_engine.summary();
+                    (text, document.dirty, summary.command_line, summary.cursor_offset)
+                })
+                .expect("state")
+        })
+    };
+
+    // Normal-mode Enter moves down a line without inserting a newline.
+    dispatch(&mut cx, "enter");
+    let (after_enter_text, dirty_after_enter, _, cursor_after_enter) = state(&mut cx);
+    assert_eq!(after_enter_text, initial, "Normal-mode Enter must not edit text");
+    assert!(!dirty_after_enter);
+    assert!(cursor_after_enter > 0, "Normal-mode Enter moves to the next line");
+
+    // Edit the buffer in Vim mode so the document becomes dirty.
+    dispatch(&mut cx, "g");
+    dispatch(&mut cx, "g");
+    dispatch(&mut cx, "x");
+    let (edited_text, dirty, _, _) = state(&mut cx);
+    assert_eq!(edited_text, &initial[1..]);
+    assert!(dirty, "editing marks the document dirty");
+
+    // `:w<Enter>` closes the command line, writes the buffer to disk, and
+    // clears the dirty flag without inserting a newline.
+    dispatch(&mut cx, ":");
+    dispatch(&mut cx, "w");
+    assert_eq!(state(&mut cx).2.as_deref(), Some(":w"));
+    dispatch(&mut cx, "enter");
+
+    let (saved_text, dirty_after_save, cmdline_after_save, _) = state(&mut cx);
+    assert_eq!(cmdline_after_save, None, "Enter submits and closes the command line");
+    assert_eq!(saved_text, edited_text, "Enter in cmdline must not insert a newline");
+    assert!(!dirty_after_save, ":w clears the dirty flag");
+    assert_eq!(
+        fs::read_to_string(&file_path).expect("read saved file"),
+        edited_text,
+        ":w writes the edited buffer to disk"
+    );
+
+    // Backspace edits the command line rather than the buffer (`:q<BS>w<Enter>`).
+    dispatch(&mut cx, "x");
+    let (edited_again, dirty_again, _, _) = state(&mut cx);
+    assert!(dirty_again);
+    dispatch(&mut cx, ":");
+    dispatch(&mut cx, "q");
+    dispatch(&mut cx, "backspace");
+    dispatch(&mut cx, "w");
+    assert_eq!(state(&mut cx).2.as_deref(), Some(":w"));
+    dispatch(&mut cx, "enter");
+
+    let (saved_again, dirty_final, cmdline_final, _) = state(&mut cx);
+    assert_eq!(cmdline_final, None);
+    assert_eq!(saved_again, edited_again);
+    assert!(!dirty_final);
+    assert_eq!(
+        fs::read_to_string(&file_path).expect("read second save"),
+        edited_again
+    );
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
 /// Renders a matrix of workspace states to `target/ui-snapshots` through
 /// GPUI's headless wgpu renderer. Set `APIARY_UI_SNAPSHOTS=1` to run; the
 /// images are then inspected manually or diffed between runs.

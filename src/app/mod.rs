@@ -24,7 +24,11 @@ use gpui_kit::{
         clipboard::Clipboard,
         dialog::{DialogAction, DialogClose, DialogFooter},
         h_flex,
-        input::{Editor, EditorState, Input, InputEvent, InputState, Redo, Undo},
+        input::{
+            Backspace, Delete, Editor, EditorState, Enter, IndentInline, Input, InputEvent,
+            InputState, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp,
+            MoveRight, MoveUp, OutdentInline, Redo, Undo,
+        },
         kbd::Kbd,
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
         resizable::{h_resizable, resizable_panel, ResizableState},
@@ -76,7 +80,6 @@ use crate::{
 };
 
 const WORKSPACE_CONTEXT: &str = "ApiaryWorkspace";
-const VIM_VISUAL_CONTEXT: &str = "ApiaryVimVisual";
 const STARTER_DOCUMENT: &str = "openapi: 3.1.0\ninfo:\n  title: Untitled API\n  version: 1.0.0\npaths: {}\n";
 const SAMPLE_DOCUMENT: &str = "openapi: 3.1.0\ninfo:\n  title: Pet Store\n  version: 1.0.0\n  description: A small API to explore endpoint documentation and schemas.\nservers:\n  - url: https://petstore.example.com\npaths:\n  /pets:\n    get:\n      summary: List pets\n      tags: [Pets]\n      parameters:\n        - name: limit\n          in: query\n          required: false\n          schema:\n            type: integer\n            default: 20\n      responses:\n        '200':\n          description: A page of pets\n          content:\n            application/json:\n              schema:\n                type: array\n                items:\n                  $ref: '#/components/schemas/Pet'\ncomponents:\n  schemas:\n    Pet:\n      type: object\n      required: [id, name]\n      properties:\n        id:\n          type: integer\n        name:\n          type: string\n";
 const TRY_IT_RESPONSE_LIMIT: usize = 1024 * 1024;
@@ -175,10 +178,6 @@ actions!(apiary, [
     FocusEditorPane,
     FocusPreviewPane,
     SplitPanes,
-    VimVisualLeft,
-    VimVisualRight,
-    VimVisualUp,
-    VimVisualDown,
 ]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -923,10 +922,6 @@ pub(crate) fn install_application_commands(cx: &mut App) {
         KeyBinding::new(if modifier == "cmd" { "cmd-shift-p" } else { "ctrl-shift-p" }, OpenQuickJump, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(if modifier == "cmd" { "cmd-," } else { "ctrl-," }, ShowSettings, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("escape", DismissOverlay, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new("left", VimVisualLeft, Some("Editor && ApiaryVimVisual")),
-        KeyBinding::new("right", VimVisualRight, Some("Editor && ApiaryVimVisual")),
-        KeyBinding::new("up", VimVisualUp, Some("Editor && ApiaryVimVisual")),
-        KeyBinding::new("down", VimVisualDown, Some("Editor && ApiaryVimVisual")),
     ]);
 
     cx.set_menus([
@@ -1716,10 +1711,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_focus_editor_pane))
             .on_action(cx.listener(Self::on_focus_preview_pane))
             .on_action(cx.listener(Self::on_split_panes))
-            .on_action(cx.listener(Self::on_vim_visual_left))
-            .on_action(cx.listener(Self::on_vim_visual_right))
-            .on_action(cx.listener(Self::on_vim_visual_up))
-            .on_action(cx.listener(Self::on_vim_visual_down))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 if let Some(path) = paths.paths().first() {
                     this.open_path(path, window, cx);
