@@ -261,6 +261,9 @@ pub(crate) fn theme_preview_card(
                 .gap_1()
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_sm()
                         .when(selected, |this| this.font_weight(FontWeight::SEMIBOLD))
                         .child(preset.label()),
