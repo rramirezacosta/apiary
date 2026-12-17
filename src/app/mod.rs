@@ -47,12 +47,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     api::{self, ApiInfo, AuthInput, Operation},
-    design::{breakpoint, chrome, motion, opacity, space},
+    design::{breakpoint, chrome, motion, opacity, overlay, space},
     formats::{
         convert_document, file_stem, language_for_path, language_from_string,
         language_from_string_checked,
     },
-    i18n::ui_text,
+    i18n::{ui_text, ui_text_with},
     openapi_lsp::{OpenApiDefinitionProvider, OpenApiFormatCodeActionProvider},
     response::parse_response,
     spec::{self, Format, SpecDocument},
@@ -61,7 +61,8 @@ use crate::{
         code_block, empty_state, example_code_block, method_badge, method_color, micro_label,
         page_title, panel_card, parameter_row, request_body_media_types, required_badge,
         response_body_preview, response_code_block, response_copy_buttons, response_status_chips,
-        schema_code_line, section_label_owned, selected_request_content_type, settings_row,
+        schema_code_line, schema_node_has_children, section_label_owned,
+        selected_request_content_type, settings_row,
         settings_section_header, settings_segmented_control, status_chip, status_color, tab_shell,
         visible_schema_tree_lines, RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
     },
@@ -71,11 +72,15 @@ use crate::{
 };
 
 const WORKSPACE_CONTEXT: &str = "ApiaryWorkspace";
+const VIM_VISUAL_CONTEXT: &str = "ApiaryVimVisual";
 const STARTER_DOCUMENT: &str = "openapi: 3.1.0\ninfo:\n  title: Untitled API\n  version: 1.0.0\npaths: {}\n";
 const SAMPLE_DOCUMENT: &str = "openapi: 3.1.0\ninfo:\n  title: Pet Store\n  version: 1.0.0\n  description: A small API to explore endpoint documentation and schemas.\nservers:\n  - url: https://petstore.example.com\npaths:\n  /pets:\n    get:\n      summary: List pets\n      tags: [Pets]\n      parameters:\n        - name: limit\n          in: query\n          required: false\n          schema:\n            type: integer\n            default: 20\n      responses:\n        '200':\n          description: A page of pets\n          content:\n            application/json:\n              schema:\n                type: array\n                items:\n                  $ref: '#/components/schemas/Pet'\ncomponents:\n  schemas:\n    Pet:\n      type: object\n      required: [id, name]\n      properties:\n        id:\n          type: integer\n        name:\n          type: string\n";
 const TRY_IT_RESPONSE_LIMIT: usize = 1024 * 1024;
 const URL_IMPORT_RESPONSE_LIMIT: usize = 5 * 1024 * 1024;
 const SCHEMA_PAGE_SIZE: usize = 100;
+/// Operations rendered per tag group before "show more" when no filter is
+/// active, so very large specs stay responsive.
+const ENDPOINT_PAGE_SIZE: usize = 100;
 const EDITOR_FONT_SIZE_MIN: u8 = 10;
 const EDITOR_FONT_SIZE_MAX: u8 = 24;
 const EDITOR_LINE_SPACING_MIN: u8 = 100;
@@ -164,6 +169,10 @@ actions!(apiary, [
     FocusEditorPane,
     FocusPreviewPane,
     SplitPanes,
+    VimVisualLeft,
+    VimVisualRight,
+    VimVisualUp,
+    VimVisualDown,
 ]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,6 +227,58 @@ fn toggle_preview_layout(
     }
 }
 
+/// Key suffixes after the platform modifier. The binding registration and
+/// every shortcut hint read these, so the keys shown can never drift from
+/// the keys actually bound.
+mod shortcut_key {
+    pub const NEW_DOCUMENT: &str = "n";
+    pub const OPEN_FILE: &str = "o";
+    pub const SAVE: &str = "s";
+    pub const SAVE_AS: &str = "shift-s";
+    pub const CLOSE_DOCUMENT: &str = "w";
+    pub const FORMAT: &str = "alt-f";
+    pub const VALIDATE: &str = "alt-v";
+    pub const SEARCH: &str = "f";
+    pub const TOGGLE_PREVIEW: &str = "alt-p";
+    pub const COMMAND_PALETTE: &str = "shift-p";
+}
+
+/// Human-readable form of a binding suffix: `shift-s` → `Shift+S`.
+fn shortcut_display(keys: &str) -> String {
+    keys.split('-')
+        .map(|part| match part {
+            "shift" => "Shift".to_string(),
+            "alt" => "Alt".to_string(),
+            "ctrl" => "Ctrl".to_string(),
+            "cmd" => "Cmd".to_string(),
+            key => key.to_uppercase(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// Groups shown in the command palette, in display order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PaletteSection {
+    Document,
+    View,
+    Navigation,
+    Help,
+}
+
+impl PaletteSection {
+    const ALL: [Self; 4] = [Self::Document, Self::View, Self::Navigation, Self::Help];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Document => "Document",
+            Self::View => "View",
+            Self::Navigation => "Navigation",
+            Self::Help => "Help",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PaletteCommand {
     NewDocument,
@@ -225,12 +286,20 @@ enum PaletteCommand {
     OpenUrl,
     Save,
     SaveAs,
+    ConvertToJson,
+    ConvertToYaml,
     Format,
+    SearchDocument,
+    FindAndReplace,
+    ValidateDocument,
+    ValidateRemote,
+    CloseDocument,
+    ToggleProblems,
     TogglePreview,
     FocusEditor,
     FocusPreview,
     SplitView,
-    ToggleProblems,
+    ToggleVimMode,
     ToggleTheme,
     Settings,
     LoadSample,
@@ -238,23 +307,58 @@ enum PaletteCommand {
 }
 
 impl PaletteCommand {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 23] = [
         Self::NewDocument,
         Self::OpenFile,
         Self::OpenUrl,
         Self::Save,
         Self::SaveAs,
+        Self::ConvertToJson,
+        Self::ConvertToYaml,
         Self::Format,
+        Self::SearchDocument,
+        Self::FindAndReplace,
+        Self::ValidateDocument,
+        Self::ValidateRemote,
+        Self::CloseDocument,
+        Self::ToggleProblems,
         Self::TogglePreview,
         Self::FocusEditor,
         Self::FocusPreview,
         Self::SplitView,
-        Self::ToggleProblems,
+        Self::ToggleVimMode,
         Self::ToggleTheme,
         Self::Settings,
         Self::LoadSample,
         Self::Shortcuts,
     ];
+
+    fn section(self) -> PaletteSection {
+        match self {
+            Self::NewDocument
+            | Self::OpenFile
+            | Self::OpenUrl
+            | Self::Save
+            | Self::SaveAs
+            | Self::ConvertToJson
+            | Self::ConvertToYaml
+            | Self::Format
+            | Self::SearchDocument
+            | Self::FindAndReplace
+            | Self::ValidateDocument
+            | Self::ValidateRemote
+            | Self::CloseDocument => PaletteSection::Document,
+            Self::ToggleProblems
+            | Self::TogglePreview
+            | Self::FocusEditor
+            | Self::FocusPreview
+            | Self::SplitView
+            | Self::ToggleVimMode
+            | Self::ToggleTheme => PaletteSection::View,
+            Self::Settings | Self::LoadSample => PaletteSection::Navigation,
+            Self::Shortcuts => PaletteSection::Help,
+        }
+    }
 
     fn label(self) -> &'static str {
         match self {
@@ -263,12 +367,20 @@ impl PaletteCommand {
             Self::OpenUrl => "Open URL",
             Self::Save => "Save",
             Self::SaveAs => "Save as",
+            Self::ConvertToJson => "Convert to JSON",
+            Self::ConvertToYaml => "Convert to YAML",
             Self::Format => "Format document",
+            Self::SearchDocument => "Search document",
+            Self::FindAndReplace => "Find and replace",
+            Self::ValidateDocument => "Validate API",
+            Self::ValidateRemote => "Validate with remote references",
+            Self::CloseDocument => "Close document",
+            Self::ToggleProblems => "Toggle problems",
             Self::TogglePreview => "Toggle preview",
             Self::FocusEditor => "Focus editor",
             Self::FocusPreview => "Focus preview",
             Self::SplitView => "Split view",
-            Self::ToggleProblems => "Toggle problems",
+            Self::ToggleVimMode => "Toggle Vim mode",
             Self::ToggleTheme => "Toggle theme",
             Self::Settings => "Settings",
             Self::LoadSample => "Load Pet Store sample",
@@ -278,21 +390,57 @@ impl PaletteCommand {
 
     fn shortcut(self) -> Option<&'static str> {
         match self {
-            Self::NewDocument => Some("N"),
-            Self::OpenFile => Some("O"),
-            Self::Save => Some("S"),
-            Self::SaveAs => Some("Shift+S"),
-            Self::TogglePreview => Some("Alt+P"),
+            Self::NewDocument => Some(shortcut_key::NEW_DOCUMENT),
+            Self::OpenFile => Some(shortcut_key::OPEN_FILE),
+            Self::Save => Some(shortcut_key::SAVE),
+            Self::SaveAs => Some(shortcut_key::SAVE_AS),
+            Self::Format => Some(shortcut_key::FORMAT),
+            Self::SearchDocument => Some(shortcut_key::SEARCH),
+            Self::ValidateDocument => Some(shortcut_key::VALIDATE),
+            Self::CloseDocument => Some(shortcut_key::CLOSE_DOCUMENT),
+            Self::TogglePreview => Some(shortcut_key::TOGGLE_PREVIEW),
             _ => None,
+        }
+    }
+
+    /// Why the command cannot run right now, if it cannot.
+    fn disabled_reason(self, workspace: &Workspace) -> Option<&'static str> {
+        let needs_document = matches!(
+            self,
+            Self::Save
+                | Self::SaveAs
+                | Self::ConvertToJson
+                | Self::ConvertToYaml
+                | Self::Format
+                | Self::SearchDocument
+                | Self::FindAndReplace
+                | Self::ValidateDocument
+                | Self::ValidateRemote
+                | Self::CloseDocument
+        );
+        if needs_document && workspace.welcome_screen {
+            Some("No document is open")
+        } else {
+            None
         }
     }
 }
 
+/// Case-insensitive subsequence match: every query character must appear in
+/// the label in order. Falls back naturally to substring behaviour.
+fn fuzzy_match(query: &str, label: &str) -> bool {
+    let mut haystack = label.chars().flat_map(char::to_lowercase);
+    query
+        .chars()
+        .flat_map(char::to_lowercase)
+        .all(|needle| haystack.any(|hay| hay == needle))
+}
+
 fn matching_palette_commands(query: &str) -> Vec<PaletteCommand> {
-    let query = query.trim().to_lowercase();
+    let query = query.trim();
     PaletteCommand::ALL
         .into_iter()
-        .filter(|command| command.label().to_lowercase().contains(&query))
+        .filter(|command| query.is_empty() || fuzzy_match(query, command.label()))
         .collect()
 }
 
@@ -311,6 +459,32 @@ enum SettingsSection {
     Interface,
     Editor,
     Requests,
+}
+
+/// What the latest OpenAPI validation for a document concluded. Both the
+/// editor toolbar and the status bar render from this, so they can never
+/// disagree or show a stale "valid" check.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ValidationState {
+    /// Never validated since the document was opened.
+    #[default]
+    Idle,
+    /// Debounced analysis is queued or running.
+    Pending,
+    /// The last analysis parsed the document with no problems.
+    Valid,
+    /// The last analysis found problems (parse errors included).
+    Problems,
+    /// The document exceeds the validation size limit, so nothing ran.
+    Skipped,
+    /// The background analysis failed to run.
+    Failed,
+}
+
+impl ValidationState {
+    fn is_pending(self) -> bool {
+        matches!(self, Self::Pending)
+    }
 }
 
 struct Document {
@@ -335,9 +509,11 @@ struct Document {
     collapsed_schemas: HashSet<String>,
     collapsed_schema_nodes: HashSet<String>,
     schema_display_limit: usize,
+    /// Operations rendered in the endpoint list before "show more".
+    endpoint_display_limit: usize,
     validation_generation: u64,
-    /// True while a debounced validation for this document is in flight.
-    validation_pending: bool,
+    /// Latest validation outcome; `Pending` while a debounced run is in flight.
+    validation_state: ValidationState,
     _subscription: Subscription,
     _observation: Subscription,
 }
@@ -476,6 +652,8 @@ pub struct Workspace {
     focused_schema: Option<String>,
     command_palette_input: Entity<InputState>,
     command_palette_open: bool,
+    /// Highlighted row in the command palette, clamped to the match list.
+    palette_selected: usize,
     shortcuts_open: bool,
     pane_layout: PaneLayout,
     welcome_screen: bool,
@@ -852,6 +1030,10 @@ pub(crate) fn install_application_commands(cx: &mut App) {
         KeyBinding::new(if modifier == "cmd" { "cmd-alt-p" } else { "ctrl-alt-p" }, TogglePreview, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(if modifier == "cmd" { "cmd-shift-p" } else { "ctrl-shift-p" }, ShowCommandPalette, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("escape", DismissOverlay, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new("left", VimVisualLeft, Some("Editor && ApiaryVimVisual")),
+        KeyBinding::new("right", VimVisualRight, Some("Editor && ApiaryVimVisual")),
+        KeyBinding::new("up", VimVisualUp, Some("Editor && ApiaryVimVisual")),
+        KeyBinding::new("down", VimVisualDown, Some("Editor && ApiaryVimVisual")),
     ]);
 
     cx.set_menus([
@@ -904,8 +1086,11 @@ impl Workspace {
         settings: AppSettings,
     ) -> Self {
         let window_controls_layout = system_window_controls_layout();
+        let ui_language = settings.ui_language.clone();
         let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://…"));
-        let server_input = cx.new(|cx| InputState::new(window, cx).placeholder("Server URL override"));
+        let server_placeholder = ui_text(&ui_language, "Server URL override");
+        let server_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(server_placeholder));
         let parameter_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(r#"{"path.id":"123","query.limit":10}"#)
         });
@@ -915,22 +1100,32 @@ impl Workspace {
                 .line_number(settings.show_line_numbers)
                 .default_value("")
         });
+        let credential_placeholder = ui_text(&ui_language, "Credential value (memory only)");
         let bearer_input = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
-                .placeholder("Credential value (memory only)");
+                .placeholder(credential_placeholder);
             state.set_masked(true, window, cx);
             state
         });
+        let api_key_name_placeholder = ui_text(&ui_language, "API-key name");
         let auth_name_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("API-key name"));
-        let operation_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search endpoints or schemas"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(api_key_name_placeholder));
+        let endpoints_search_placeholder = ui_text(&ui_language, "Search endpoints or schemas");
+        let operation_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(endpoints_search_placeholder)
+        });
+        let filter_placeholder = ui_text(&ui_language, "Filter endpoints…");
         let endpoint_list_filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter endpoints…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(filter_placeholder));
         let validation_limit_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(format!("{} MiB", settings.validation_limit_mb))
         });
+        let seconds_suffix = ui_text(&ui_language, "seconds");
         let timeout_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(format!("{} seconds", settings.request_timeout_seconds))
+            InputState::new(window, cx).placeholder(format!(
+                "{} {seconds_suffix}",
+                settings.request_timeout_seconds
+            ))
         });
         let editor_font_size_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(format!("{} px", settings.editor_font_size))
@@ -939,8 +1134,9 @@ impl Workspace {
             InputState::new(window, cx)
                 .placeholder(format!("{}%", settings.editor_line_spacing_percent))
         });
+        let palette_placeholder = ui_text(&ui_language, "Search commands…");
         let command_palette_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search commands…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(palette_placeholder));
         let workspace_main_state = cx.new(|_| ResizableState::default());
         let workspace_main_observation = cx.observe(&workspace_main_state, |_, _, cx| cx.notify());
         let request_main_state = cx.new(|_| ResizableState::default());
@@ -994,6 +1190,7 @@ impl Workspace {
             focused_schema: None,
             command_palette_input,
             command_palette_open: false,
+            palette_selected: 0,
             shortcuts_open: false,
             pane_layout: PaneLayout::Split,
             welcome_screen: false,
@@ -1186,6 +1383,7 @@ impl Workspace {
     ) {
         self.shortcuts_open = false;
         self.command_palette_open = true;
+        self.palette_selected = 0;
         self.command_palette_input.update(cx, |input, cx| {
             input.set_value(String::new(), window, cx);
             input.focus(window, cx);
@@ -1255,6 +1453,22 @@ impl Workspace {
                 self.save_as(window, cx);
             }
             PaletteCommand::Format => self.format_active(window, cx),
+            PaletteCommand::ConvertToJson => self.convert_active("json", window, cx),
+            PaletteCommand::ConvertToYaml => self.convert_active("yaml", window, cx),
+            PaletteCommand::SearchDocument => {
+                self.on_search_document(&SearchDocument, window, cx)
+            }
+            PaletteCommand::FindAndReplace => {
+                if let Some(editor) = self.active().map(|document| document.editor.clone()) {
+                    editor.update(cx, |state, cx| {
+                        state.open_search(true, cx);
+                    });
+                }
+            }
+            PaletteCommand::ValidateDocument => self.validate_active(false, cx),
+            PaletteCommand::ValidateRemote => self.validate_active(true, cx),
+            PaletteCommand::CloseDocument => self.close_active(window, cx),
+            PaletteCommand::ToggleVimMode => self.on_toggle_vim_mode(window, cx),
             PaletteCommand::TogglePreview => self.on_toggle_preview(&TogglePreview, window, cx),
             PaletteCommand::FocusEditor => {
                 self.pane_layout = PaneLayout::Editor;
@@ -1533,6 +1747,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_focus_editor_pane))
             .on_action(cx.listener(Self::on_focus_preview_pane))
             .on_action(cx.listener(Self::on_split_panes))
+            .on_action(cx.listener(Self::on_vim_visual_left))
+            .on_action(cx.listener(Self::on_vim_visual_right))
+            .on_action(cx.listener(Self::on_vim_visual_up))
+            .on_action(cx.listener(Self::on_vim_visual_down))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 if let Some(path) = paths.paths().first() {
                     this.open_path(path, window, cx);
@@ -1592,7 +1810,11 @@ impl Render for Workspace {
                                                     document.title.clone()
                                                 });
                                             if let Some(title) = title {
-                                                this.status = format!("Keeping local contents for {title}");
+                                                this.status = ui_text_with(
+                                                    &this.settings.ui_language,
+                                                    "Keeping local contents for {title}",
+                                                    &[("{title}", &title)],
+                                                );
                                             }
                                             cx.notify();
                                         })),

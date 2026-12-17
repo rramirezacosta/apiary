@@ -1,6 +1,7 @@
 //! Editor pane content: document toolbar and editor.
 
 use super::*;
+use crate::app::documents::{save_button_state, SaveButtonState};
 use gpui_kit::component::button::DropdownButton;
 
 /// Focuses the active editor and dispatches an editor action (`Undo`,
@@ -36,6 +37,10 @@ impl Workspace {
             .active()
             .map(|document| document.editor.clone())
             .expect("workspace always has at least one document");
+        let vim_visual = self.settings.vim_mode
+            && self
+                .active()
+                .is_some_and(|document| document.vim_engine.summary().visual);
         let vim_cursor = self
             .settings
             .vim_mode
@@ -105,24 +110,38 @@ impl Workspace {
         let compact_editor_toolbar = toolbar_tier != ToolbarTier::Wide;
         let overflow_editor_toolbar = toolbar_tier == ToolbarTier::Overflow;
         let show_labels = toolbar_tier == ToolbarTier::Wide;
-        let document_dirty = self.active().is_some_and(|document| document.dirty);
-        let validation_pending = self
+        let validation_state = self
             .active()
-            .is_some_and(|document| document.validation_pending);
+            .map(|document| document.validation_state)
+            .unwrap_or_default();
+        let validation_pending = validation_state.is_pending();
         let diagnostics_count = self
             .active()
             .map(|document| document.spec_diagnostics.len())
             .unwrap_or(0);
+        let validation = validation_indicator(
+            validation_state,
+            diagnostics_count,
+            &ui_language,
+            cx.theme(),
+        );
         // `api_info` is only kept when the last analysis parsed the document,
         // so it gates Format without re-parsing on every frame.
         let format_available = self
             .active()
             .is_some_and(|document| document.api_info.is_some());
-        let validate_tooltip = if validation_pending {
-            ui_text(&ui_language, "Validating…")
-        } else {
-            ui_text(&ui_language, "Validate API")
-        };
+        let save_state = self.active().map_or(SaveButtonState::Saved, |document| {
+            let extension_matches = document
+                .path
+                .as_ref()
+                .is_none_or(|path| language_for_path(path, "") == document.language);
+            save_button_state(
+                document.dirty,
+                document.path.is_some(),
+                extension_matches,
+                document.external_change,
+            )
+        });
         let open_search =
             |workspace: &mut Workspace, replace: bool, cx: &mut Context<Workspace>| {
                 if let Some(editor) =
@@ -136,32 +155,40 @@ impl Workspace {
         if self.welcome_screen {
             self.render_welcome_screen(cx)
         } else {
+            let save_label = if save_state == SaveButtonState::Saved {
+                ui_text(&ui_language, "Saved")
+            } else {
+                ui_text(&ui_language, "Save")
+            };
+            let save_tooltip = if save_state == SaveButtonState::Saved {
+                ui_text(&ui_language, "No unsaved changes")
+            } else {
+                ui_text(&ui_language, "Save API document")
+            };
             let save_button = toolbar_button(
                 "editor-save",
-                assets::IconName::Save,
-                ui_text(&ui_language, "Save"),
-                show_labels,
-                ui_text(&ui_language, "Save API document"),
-                ui_text(&ui_language, "Save API document"),
+                if save_state == SaveButtonState::Saved {
+                    assets::IconName::Check
+                } else {
+                    assets::IconName::Save
+                },
+                save_label.clone(),
+                show_labels || save_state == SaveButtonState::Dirty,
+                save_label,
+                save_tooltip.clone(),
                 cx.listener(|this, _, window, cx| {
                     this.save_active(window, cx);
                 }),
             )
-            .disabled(!document_dirty)
-            .tooltip_with_action(
-                ui_text(&ui_language, "Save API document"),
-                &SaveDocument,
-                Some(WORKSPACE_CONTEXT),
-            );
+            .disabled(save_state == SaveButtonState::Saved)
+            .when(save_state == SaveButtonState::Dirty, |button| {
+                button.primary()
+            })
+            .tooltip_with_action(save_tooltip, &SaveDocument, Some(WORKSPACE_CONTEXT));
             let mut controls = h_flex()
                 .items_center()
                 .gap(px(space::XS))
-                .px(px(space::XS))
                 .flex_none()
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border.opacity(opacity::BORDER_SUBTLE))
-                .bg(cx.theme().background)
                 .child(
                     toolbar_button(
                         "editor-undo",
@@ -189,7 +216,30 @@ impl Workspace {
                     ),
                 )
                 .child(toolbar_divider(cx.theme()))
-                .child(save_button);
+                .child(save_button)
+                .child(toolbar_divider(cx.theme()));
+            let problems_open = self.diagnostics_open;
+            let problems_toggle_label = if problems_open {
+                ui_text(&ui_language, "Hide Problems panel")
+            } else {
+                ui_text(&ui_language, "Show Problems panel")
+            };
+            let validate_button = toolbar_button(
+                "editor-validate",
+                validation.icon,
+                ui_text(&ui_language, "Problems"),
+                show_labels,
+                format!("{problems_toggle_label}, {}", validation.tooltip),
+                validation.tooltip.clone(),
+                cx.listener(|this, _, _, cx| {
+                    this.diagnostics_open = !this.diagnostics_open;
+                    cx.notify();
+                }),
+            )
+            .loading(validation_pending)
+            .when(diagnostics_count > 0, |button| {
+                button.child(diagnostics_badge(diagnostics_count, cx.theme()))
+            });
             if overflow_editor_toolbar {
                 // Narrowest tier: keep Save and Search inline, everything
                 // else moves into one overflow menu so the row never wraps.
@@ -213,12 +263,8 @@ impl Workspace {
                     .icon(assets::IconName::Ellipsis)
                     .ghost()
                     .small()
-                    .loading(validation_pending)
                     .accessibility_label(ui_text(&ui_language, "More document actions"))
                     .tooltip(ui_text(&ui_language, "More document actions"))
-                    .when(diagnostics_count > 0, |button| {
-                        button.child(diagnostics_badge(diagnostics_count, cx.theme()))
-                    })
                     .dropdown_menu_with_anchor(Anchor::BottomLeft, {
                         let workspace = workspace_entity.clone();
                         let menu_language = ui_language.clone();
@@ -269,7 +315,10 @@ impl Workspace {
                             )
                         }
                     });
-                controls = controls.child(search_button).child(overflow_button);
+                controls = controls
+                    .child(validate_button)
+                    .child(search_button)
+                    .child(overflow_button);
             } else {
                 let format_button = toolbar_button(
                     "editor-format",
@@ -288,48 +337,26 @@ impl Workspace {
                     &FormatDocument,
                     Some(WORKSPACE_CONTEXT),
                 );
-                let validate_button = toolbar_button(
-                    "editor-validate",
-                    if diagnostics_count == 0 {
-                        assets::IconName::Check
-                    } else {
-                        assets::IconName::TriangleAlert
-                    },
-                    ui_text(&ui_language, "Validate API"),
-                    show_labels,
-                    ui_text(&ui_language, "Validate API"),
-                    validate_tooltip.clone(),
-                    cx.listener(|this, _, _, cx| {
-                        this.validate_active(false, cx);
-                        if this
-                            .active()
-                            .is_some_and(|document| !document.spec_diagnostics.is_empty())
-                        {
-                            this.diagnostics_open = true;
-                        }
-                        cx.notify();
-                    }),
-                )
-                .loading(validation_pending)
-                .tooltip_with_action(
-                    validate_tooltip,
-                    &ValidateDocument,
-                    Some(WORKSPACE_CONTEXT),
-                )
-                .when(diagnostics_count > 0, |button| {
-                    button.child(diagnostics_badge(diagnostics_count, cx.theme()))
-                });
                 let validate_control = DropdownButton::new("editor-validate-menu")
                     .button(validate_button)
                     .dropdown_menu_with_anchor(Anchor::BottomLeft, {
                         let workspace = workspace_entity.clone();
                         let menu_language = ui_language.clone();
                         move |menu, _, _| {
+                            let local_workspace = workspace.clone();
                             let remote_workspace = workspace.clone();
                             menu.accessibility_label(ui_text(
                                 &menu_language,
                                 "More validation options",
                             ))
+                            .item(
+                                PopupMenuItem::new(ui_text(&menu_language, "Validate API"))
+                                    .on_click(move |_, _, app| {
+                                        let _ = local_workspace.update(app, |this, cx| {
+                                            this.validate_active(false, cx);
+                                        });
+                                    }),
+                            )
                             .item(
                                 PopupMenuItem::new(ui_text(
                                     &menu_language,
@@ -388,6 +415,7 @@ impl Workspace {
                 .size_full()
                 .child(
                     h_flex()
+                        .id("document-toolbar")
                         .w_full()
                         .flex_none()
                         .items_center()
@@ -400,6 +428,8 @@ impl Workspace {
                         .border_b_1()
                         .border_color(cx.theme().border)
                         .bg(cx.theme().muted)
+                        .role(Role::Toolbar)
+                        .aria_label(ui_text(&ui_language, "Document actions"))
                         .child(controls),
                 )
                 .child(
@@ -409,6 +439,7 @@ impl Workspace {
                         .min_h_0()
                         .overflow_y_scrollbar()
                         .capture_key_down(cx.listener(Self::on_editor_key_down))
+                        .when(vim_visual, |this| this.key_context(VIM_VISUAL_CONTEXT))
                         .child(
                             div()
                                 .relative()

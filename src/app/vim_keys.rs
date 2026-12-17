@@ -7,6 +7,25 @@
 use super::*;
 use super::vim_engine::{self, VimModeSummary};
 
+#[derive(Clone, Copy)]
+enum VimVisualArrow {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl VimVisualArrow {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Up => "up",
+            Self::Down => "down",
+        }
+    }
+}
+
 impl Workspace {
     pub(super) fn vim_editor_context(
         &self,
@@ -46,6 +65,62 @@ impl Workspace {
             ..Default::default()
         };
         self.vimcore_key_down(&escape, window, cx);
+    }
+
+    pub(super) fn on_vim_visual_left(
+        &mut self,
+        _: &VimVisualLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_vim_visual_arrow(VimVisualArrow::Left, window, cx);
+    }
+
+    pub(super) fn on_vim_visual_right(
+        &mut self,
+        _: &VimVisualRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_vim_visual_arrow(VimVisualArrow::Right, window, cx);
+    }
+
+    pub(super) fn on_vim_visual_up(
+        &mut self,
+        _: &VimVisualUp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_vim_visual_arrow(VimVisualArrow::Up, window, cx);
+    }
+
+    pub(super) fn on_vim_visual_down(
+        &mut self,
+        _: &VimVisualDown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.on_vim_visual_arrow(VimVisualArrow::Down, window, cx);
+    }
+
+    fn on_vim_visual_arrow(
+        &mut self,
+        arrow: VimVisualArrow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.settings.vim_mode
+            || !self
+                .active()
+                .is_some_and(|document| document.vim_engine.summary().visual)
+        {
+            return;
+        }
+        let keystroke = Keystroke {
+            key: arrow.key().to_string(),
+            ..Default::default()
+        };
+        self.vimcore_key_down(&keystroke, window, cx);
     }
 
     /// Feed the key through the engine, then mirror its text, cursor and
@@ -106,6 +181,7 @@ impl Workspace {
             return;
         }
         engine.prepare_key(&text, cursor_offset);
+        let visual_was_active = engine.summary().visual;
         let typed = vim_engine::host_text_for_key(&key);
         let mut outcome = engine.handle_key(&text, key);
         if !outcome.consumed && outcome.summary.insert {
@@ -125,7 +201,7 @@ impl Workspace {
             });
         }
         let mut position = vim_engine::byte_offset_to_position(&outcome.text, outcome.cursor_offset);
-        let visual_range = outcome.visual_range.clone();
+        let visual_range = editor_selection_after_vim_key(visual_was_active, &outcome);
         editor.update(cx, |state, cx| {
             state.set_cursor_position(position, window, cx);
             if let Some(range) = visual_range {
@@ -241,5 +317,148 @@ impl Workspace {
             status.push_str(&summary.showcmd);
         }
         status
+    }
+}
+
+fn editor_selection_after_vim_key(
+    visual_was_active: bool,
+    outcome: &vim_engine::VimKeyOutcome,
+) -> Option<std::ops::Range<usize>> {
+    if outcome.summary.visual {
+        Some(
+            outcome
+                .visual_range
+                .clone()
+                .unwrap_or(outcome.cursor_offset..outcome.cursor_offset),
+        )
+    } else if visual_was_active {
+        Some(outcome.cursor_offset..outcome.cursor_offset)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Keystroke, VimVisualArrow, editor_selection_after_vim_key};
+    use crate::app::vim_engine::{SharedGlobals, VimEngine, keystroke_to_key};
+
+    fn feed(
+        engine: &mut VimEngine,
+        text: &mut String,
+        cursor: &mut usize,
+        key: &str,
+    ) -> Option<std::ops::Range<usize>> {
+        let visual_was_active = engine.summary().visual;
+        engine.prepare_key(text, *cursor);
+        let keystroke = Keystroke {
+            key: key.to_string(),
+            ..Keystroke::default()
+        };
+        let key = keystroke_to_key(&keystroke).unwrap();
+        let outcome = engine.handle_key(text, key);
+        let selection = editor_selection_after_vim_key(visual_was_active, &outcome);
+        *cursor = outcome.cursor_offset;
+        *text = outcome.text;
+        selection
+    }
+
+    fn feed_arrow(
+        engine: &mut VimEngine,
+        text: &mut String,
+        cursor: &mut usize,
+        arrow: VimVisualArrow,
+    ) -> Option<std::ops::Range<usize>> {
+        feed(engine, text, cursor, arrow.key())
+    }
+
+    #[test]
+    fn visual_selection_tracks_characterwise_and_linewise_lifecycle() {
+        let globals = SharedGlobals::default();
+        let mut engine = VimEngine::new(&globals);
+        let mut text = "one\ntwo\nthree".to_string();
+        let mut cursor = 0;
+
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "v"), Some(0..1));
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "l"), Some(0..2));
+        assert_eq!(
+            feed(&mut engine, &mut text, &mut cursor, "escape"),
+            Some(cursor..cursor)
+        );
+
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "V"), Some(0..4));
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "j"), Some(0..8));
+        assert_eq!(
+            feed(&mut engine, &mut text, &mut cursor, "escape"),
+            Some(cursor..cursor)
+        );
+    }
+
+    #[test]
+    fn visual_selection_tracks_arrow_key_movement() {
+        let globals = SharedGlobals::default();
+        let mut engine = VimEngine::new(&globals);
+        let mut text = "one\ntwo\nthree".to_string();
+        let mut cursor = 0;
+
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "v"), Some(0..1));
+        assert_eq!(
+            feed_arrow(&mut engine, &mut text, &mut cursor, VimVisualArrow::Right),
+            Some(0..2)
+        );
+        assert_eq!(
+            feed_arrow(&mut engine, &mut text, &mut cursor, VimVisualArrow::Down),
+            Some(0..6)
+        );
+        assert_eq!(
+            feed_arrow(&mut engine, &mut text, &mut cursor, VimVisualArrow::Up),
+            Some(0..2)
+        );
+        assert_eq!(
+            feed_arrow(&mut engine, &mut text, &mut cursor, VimVisualArrow::Left),
+            Some(0..1)
+        );
+
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "V"), Some(0..4));
+        assert_eq!(
+            feed_arrow(&mut engine, &mut text, &mut cursor, VimVisualArrow::Down),
+            Some(0..8)
+        );
+        assert_eq!(
+            feed_arrow(&mut engine, &mut text, &mut cursor, VimVisualArrow::Up),
+            Some(0..4)
+        );
+    }
+
+    #[test]
+    fn visual_operators_consume_the_range_applied_to_the_editor() {
+        let globals = SharedGlobals::default();
+        let mut engine = VimEngine::new(&globals);
+        let mut text = "abcdef".to_string();
+        let mut cursor = 0;
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "v"), Some(0..1));
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "l"), Some(0..2));
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "d"), Some(0..0));
+        assert_eq!(text, "cdef");
+
+        let mut engine = VimEngine::new(&globals);
+        let mut text = "abc".to_string();
+        let mut cursor = 0;
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "v"), Some(0..1));
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "l"), Some(0..2));
+        let selection = feed(&mut engine, &mut text, &mut cursor, "y");
+        assert_eq!(selection, Some(cursor..cursor));
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "$"), None);
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "p"), None);
+        assert_eq!(text, "abcab");
+
+        let mut engine = VimEngine::new(&globals);
+        let mut text = "abcdef".to_string();
+        let mut cursor = 0;
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "v"), Some(0..1));
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "l"), Some(0..2));
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "l"), Some(0..3));
+        assert_eq!(feed(&mut engine, &mut text, &mut cursor, "c"), Some(0..0));
+        assert_eq!(text, "def");
     }
 }

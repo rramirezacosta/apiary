@@ -184,7 +184,7 @@ impl VimEngine {
 
     fn visual_range(&self, text: &str) -> Option<Range<usize>> {
         let (anchor, cursor, kind) = self.state.visual_selection()?;
-        Some(visual_range_for(text, anchor, cursor, kind))
+        visual_range_for(text, anchor, cursor, kind)
     }
 }
 
@@ -298,15 +298,15 @@ fn single_char_key(key: &str, modifiers: VimModifiers) -> Option<Key> {
 
 /// GPUI key names → the lowercase names vimcore's tables use.
 fn named_key(key: &str) -> Option<&'static str> {
-    Some(match key {
+    Some(match key.to_ascii_lowercase().as_str() {
         "escape" | "esc" => "escape",
         "enter" => "enter",
         "backspace" => "backspace",
         "tab" => "tab",
-        "arrowleft" => "left",
-        "arrowright" => "right",
-        "arrowup" => "up",
-        "arrowdown" => "down",
+        "left" | "arrowleft" => "left",
+        "right" | "arrowright" => "right",
+        "up" | "arrowup" => "up",
+        "down" | "arrowdown" => "down",
         "home" => "home",
         "end" => "end",
         "pageup" => "pageup",
@@ -446,7 +446,9 @@ pub(super) fn visual_range_for(
     anchor: usize,
     cursor: usize,
     kind: VisualKind,
-) -> Range<usize> {
+) -> Option<Range<usize>> {
+    let anchor = floor_char_boundary(text, anchor);
+    let cursor = floor_char_boundary(text, cursor);
     let (start, end) = if anchor <= cursor {
         (anchor, cursor)
     } else {
@@ -454,15 +456,19 @@ pub(super) fn visual_range_for(
     };
     match kind {
         VisualKind::Line => {
-            let start = line_start_of(text, start);
+            let mut start = line_start_of(text, start);
             let end_line_start = line_start_of(text, end);
             let end = text[end_line_start..]
                 .find('\n')
                 .map(|index| end_line_start + index + 1)
                 .unwrap_or(text.len());
-            start..end
+            if start == text.len() && text.ends_with('\n') {
+                start -= 1;
+            }
+            Some(start..end)
         }
-        VisualKind::Char | VisualKind::Block => start..inclusive_end(text, end),
+        VisualKind::Char => Some(start..inclusive_end(text, end)),
+        VisualKind::Block => None,
     }
 }
 
@@ -742,6 +748,23 @@ mod tests {
             keystroke_to_key(&stroke("arrowleft")).unwrap().kind,
             KeyKind::Named("left".into())
         );
+        for direction in ["left", "right", "up", "down"] {
+            assert_eq!(
+                keystroke_to_key(&stroke(direction)).unwrap().kind,
+                KeyKind::Named(direction.into())
+            );
+        }
+        for (key, direction) in [
+            ("ArrowLeft", "left"),
+            ("ArrowRight", "right"),
+            ("ArrowUp", "up"),
+            ("ArrowDown", "down"),
+        ] {
+            assert_eq!(
+                keystroke_to_key(&stroke(key)).unwrap().kind,
+                KeyKind::Named(direction.into())
+            );
+        }
         assert_eq!(
             keystroke_to_key(&stroke("space")).unwrap().kind,
             KeyKind::Char(' ')
@@ -779,9 +802,38 @@ mod tests {
     #[test]
     fn visual_range_is_inclusive_and_linewise_expands() {
         let text = "one\ntwo\nthree";
-        assert_eq!(visual_range_for(text, 0, 1, VisualKind::Char), 0..2);
-        assert_eq!(visual_range_for(text, 1, 0, VisualKind::Char), 0..2);
-        assert_eq!(visual_range_for(text, 0, 4, VisualKind::Line), 0..8);
+        assert_eq!(visual_range_for(text, 0, 1, VisualKind::Char), Some(0..2));
+        assert_eq!(visual_range_for(text, 1, 0, VisualKind::Char), Some(0..2));
+        assert_eq!(visual_range_for(text, 0, 4, VisualKind::Line), Some(0..8));
+        assert_eq!(visual_range_for(text, 4, 0, VisualKind::Line), Some(0..8));
+        assert_eq!(visual_range_for(text, 3, 3, VisualKind::Char), Some(3..4));
+        assert_eq!(visual_range_for(text, 12, 12, VisualKind::Char), Some(12..13));
+    }
+
+    #[test]
+    fn visual_range_normalizes_unicode_character_boundaries() {
+        let text = "aéz";
+        assert_eq!(visual_range_for(text, 1, 1, VisualKind::Char), Some(1..3));
+        assert_eq!(visual_range_for(text, 2, 2, VisualKind::Char), Some(1..3));
+    }
+
+    #[test]
+    fn linewise_visual_range_covers_empty_and_final_lines() {
+        assert_eq!(
+            visual_range_for("one\n\ntwo", 4, 4, VisualKind::Line),
+            Some(4..5)
+        );
+        assert_eq!(
+            visual_range_for("one\ntwo", 4, 4, VisualKind::Line),
+            Some(4..7)
+        );
+        assert_eq!(visual_range_for("one\n", 4, 4, VisualKind::Line), Some(3..4));
+        assert_eq!(visual_range_for("", 0, 0, VisualKind::Line), Some(0..0));
+    }
+
+    #[test]
+    fn blockwise_visual_does_not_produce_a_linear_range() {
+        assert_eq!(visual_range_for("one\ntwo", 0, 5, VisualKind::Block), None);
     }
 
     #[test]
