@@ -999,6 +999,139 @@ fn vim_colon_w_saves_current_document() {
     let _ = fs::remove_dir_all(&temp_dir);
 }
 
+#[test]
+fn title_bar_drag_covers_entire_empty_bar() {
+    use super::{Workspace, install_application_commands};
+    use gpui_kit::{
+        assets, point, px, AppContext as _, HeadlessAppContext, Modifiers, MouseButton,
+        MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Size,
+    };
+    use std::sync::Arc;
+
+    let text_system = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
+    let mut cx = HeadlessAppContext::with_platform(
+        text_system,
+        Arc::new(assets::AllAssets),
+        || Ok(None),
+    );
+    cx.update(|app| {
+        gpui_kit::init(app);
+        install_application_commands(app);
+    });
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let client = reqwest::Client::new();
+    let handle = cx
+        .open_window(Size::new(px(1440.), px(900.)), |window, cx| {
+            cx.new(|cx| {
+                Workspace::new(
+                    window,
+                    cx,
+                    runtime.handle().clone(),
+                    client.clone(),
+                    AppSettings::default(),
+                )
+            })
+        })
+        .expect("headless window");
+    cx.run_until_parked();
+
+    let drag_origin = |cx: &mut HeadlessAppContext| {
+        cx.update(|app| {
+            handle
+                .read_with(app, |workspace, _| workspace.title_bar_drag_origin)
+                .expect("read workspace")
+        })
+    };
+
+    let mouse_down = |cx: &mut HeadlessAppContext, x: f32, y: f32| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(x), px(y)),
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+        })
+        .expect("mouse down");
+    };
+
+    let mouse_move = |cx: &mut HeadlessAppContext, x: f32, y: f32| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(x), px(y)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::none(),
+                }),
+                cx,
+            );
+        })
+        .expect("mouse move");
+    };
+
+    let mouse_up = |cx: &mut HeadlessAppContext, x: f32, y: f32| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(x), px(y)),
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })
+        .expect("mouse up");
+    };
+
+    // Left padding, wide empty tab area, right-side drag spacer, and top/bottom edges
+    // should all arm dragging; small motion (<= 4px) keeps it armed and mouse up clears it.
+    // (`TestWindow::start_window_move` is unimplemented in gpui's test platform, so we stay
+    // within the 4px threshold here.)
+    for (label, x, y) in [
+        ("left padding", 3., 19.),
+        ("empty tab area", 600., 19.),
+        ("right drag spacer", 1200., 19.),
+        ("top edge of title bar", 600., 2.),
+        ("bottom edge of title bar", 600., 35.),
+    ] {
+        mouse_down(&mut cx, x, y);
+        assert_eq!(
+            drag_origin(&mut cx),
+            Some(point(px(x), px(y))),
+            "{label} should arm title bar drag"
+        );
+        mouse_move(&mut cx, x + 2., y);
+        assert_eq!(
+            drag_origin(&mut cx),
+            Some(point(px(x), px(y))),
+            "{label} should stay armed within 4px deadzone"
+        );
+        mouse_up(&mut cx, x + 2., y);
+        assert_eq!(
+            drag_origin(&mut cx),
+            None,
+            "{label} should clear drag origin on mouse up"
+        );
+    }
+
+    // Pressing a title bar button (e.g., close button on the far right) must not arm dragging.
+    mouse_down(&mut cx, 1418., 19.);
+    assert_eq!(
+        drag_origin(&mut cx),
+        None,
+        "clicking a title bar button must not arm window drag"
+    );
+    mouse_up(&mut cx, 1418., 19.);
+}
+
 /// Renders a matrix of workspace states to `target/ui-snapshots` through
 /// GPUI's headless wgpu renderer. Set `APIARY_UI_SNAPSHOTS=1` to run; the
 /// images are then inspected manually or diffed between runs.

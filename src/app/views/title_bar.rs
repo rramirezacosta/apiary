@@ -458,6 +458,7 @@ impl Workspace {
             .flex_1()
             .flex_shrink(1.)
             .min_w_0()
+            .h_full()
             .items_center()
             .gap_1()
             .child(tabs)
@@ -477,38 +478,13 @@ impl Workspace {
                 div()
                     .id("tab-area-drag-region")
                     .h_full()
-                    .flex_1()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, window, _| {
-                            if event.click_count >= 2 {
-                                this.title_bar_drag_origin = None;
-                                window.zoom_window();
-                                return;
-                            }
-                            this.title_bar_drag_origin = Some(event.position);
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| {
-                        if let Some(origin) = this.title_bar_drag_origin
-                            && ((event.position.x - origin.x).abs() > px(4.)
-                                || (event.position.y - origin.y).abs() > px(4.))
-                        {
-                            this.title_bar_drag_origin = None;
-                            window.start_window_move();
-                        }
-                    }))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
-                        this.title_bar_drag_origin = None;
-                    }))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| {
-                        this.title_bar_drag_origin = None;
-                    })),
+                    .flex_1(),
             );
         let controls_on_left = self.window_controls_layout.position == WindowControlsPosition::Left;
         let (left_content, right_content) = if controls_on_left {
             (
                 h_flex()
+                    .h_full()
                     .items_center()
                     .gap_1()
                     .child(window_controls)
@@ -516,19 +492,22 @@ impl Workspace {
                     .flex_1()
                     .min_w_0(),
                 h_flex()
+                    .h_full()
                     .items_center()
                     .gap_1()
-                    .child(actions_menu)
+                    .child(actions_menu),
             )
         } else {
             (
                 h_flex()
+                    .h_full()
                     .items_center()
                     .gap_1()
                     .child(tabs)
                     .flex_1()
                     .min_w_0(),
                 h_flex()
+                    .h_full()
                     .items_center()
                     .gap_1()
                     .child(actions_menu)
@@ -539,34 +518,9 @@ impl Workspace {
             .id("window-titlebar-drag-region")
             .h_full()
             .flex_none()
-            .w(px(chrome::DRAG_REGION))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, _| {
-                    if event.click_count >= 2 {
-                        this.title_bar_drag_origin = None;
-                        window.zoom_window();
-                        return;
-                    }
-                    this.title_bar_drag_origin = Some(event.position);
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| {
-                if let Some(origin) = this.title_bar_drag_origin
-                    && ((event.position.x - origin.x).abs() > px(4.)
-                        || (event.position.y - origin.y).abs() > px(4.))
-                {
-                    this.title_bar_drag_origin = None;
-                    window.start_window_move();
-                }
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
-                this.title_bar_drag_origin = None;
-            }))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| {
-                this.title_bar_drag_origin = None;
-            }));
+            .w(px(chrome::DRAG_REGION));
         let tab_bar = h_flex()
+            .id("window-title-bar")
             .w_full()
             .h(px(chrome::TAB_BAR))
             .items_center()
@@ -578,6 +532,37 @@ impl Workspace {
             .bg(cx.theme().tab_bar)
             .rounded_tl(window_corners.top_left)
             .rounded_tr(window_corners.top_right)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, _| {
+                    if window.default_prevented() {
+                        this.title_bar_drag_origin = None;
+                        return;
+                    }
+                    if event.click_count >= 2 {
+                        this.title_bar_drag_origin = None;
+                        window.zoom_window();
+                        return;
+                    }
+                    this.title_bar_drag_origin = Some(event.position);
+                }),
+            )
+            .on_mouse_down_out(cx.listener(|this, _, _, _| {
+                this.title_bar_drag_origin = None;
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| {
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.title_bar_drag_origin = None;
+                    return;
+                }
+                if let Some(origin) = this.title_bar_drag_origin
+                    && ((event.position.x - origin.x).abs() > px(4.)
+                        || (event.position.y - origin.y).abs() > px(4.))
+                {
+                    this.title_bar_drag_origin = None;
+                    window.start_window_move();
+                }
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
                 this.title_bar_drag_origin = None;
             }))

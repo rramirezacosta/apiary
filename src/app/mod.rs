@@ -2042,7 +2042,17 @@ impl Render for Workspace {
                     this.open_path(path, window, cx);
                 }
             }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if let Some(origin) = this.title_bar_drag_origin {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.title_bar_drag_origin = None;
+                    } else if (event.position.x - origin.x).abs() > px(4.)
+                        || (event.position.y - origin.y).abs() > px(4.)
+                    {
+                        this.title_bar_drag_origin = None;
+                        window.start_window_move();
+                    }
+                }
                 if let Some((origin, start_height)) = this.problems_drag_origin {
                     let delta = (origin.y - event.position.y).as_f32();
                     let next = (start_height + delta).clamp(110., 480.);
@@ -2055,6 +2065,7 @@ impl Render for Workspace {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| {
+                    this.title_bar_drag_origin = None;
                     if this.problems_drag_origin.take().is_some() {
                         save_settings(&this.settings);
                     }
