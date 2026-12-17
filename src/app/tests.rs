@@ -855,6 +855,27 @@ fn renders_workspace_snapshots_inner() {
         &client,
         load_sample,
     );
+
+    // Editor toolbar tiers: compact (icons only) and overflow (secondary
+    // actions in the ellipsis menu). Wide is covered by the preview shots.
+    capture(
+        &mut cx,
+        "toolbar-compact-nord-light",
+        (520., 700.),
+        ThemePreset::NordLight,
+        &runtime,
+        &client,
+        load_sample,
+    );
+    capture(
+        &mut cx,
+        "toolbar-overflow-vscode-dark",
+        (340., 700.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        load_sample,
+    );
 }
 
 #[test]
@@ -869,4 +890,29 @@ fn renders_workspace_snapshots() {
         .expect("spawn snapshot thread")
         .join()
         .expect("snapshot matrix");
+}
+
+#[test]
+fn toolbar_tier_follows_centralized_breakpoints() {
+    use super::views::{toolbar_tier, ToolbarTier};
+    use crate::design::breakpoint;
+
+    assert_eq!(toolbar_tier(0.), ToolbarTier::Overflow);
+    assert_eq!(
+        toolbar_tier(breakpoint::TOOLBAR_OVERFLOW - 0.5),
+        ToolbarTier::Overflow
+    );
+    assert_eq!(
+        toolbar_tier(breakpoint::TOOLBAR_OVERFLOW),
+        ToolbarTier::Compact
+    );
+    assert_eq!(
+        toolbar_tier(breakpoint::COMPACT_TOOLBAR - 0.5),
+        ToolbarTier::Compact
+    );
+    assert_eq!(
+        toolbar_tier(breakpoint::COMPACT_TOOLBAR),
+        ToolbarTier::Wide
+    );
+    assert_eq!(toolbar_tier(1440.), ToolbarTier::Wide);
 }

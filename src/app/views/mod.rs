@@ -650,4 +650,6 @@ mod status_bar;
 mod title_bar;
 mod welcome;
 
-pub(crate) use document_tools::{format_menu, toolbar_button};
+pub(crate) use document_tools::{
+    diagnostics_badge, format_menu, toolbar_button, toolbar_divider, toolbar_tier, ToolbarTier,
+};

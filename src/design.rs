@@ -75,4 +75,7 @@ pub(crate) mod breakpoint {
     pub const NARROW: f32 = 980.;
     /// Below this editor width toolbar buttons drop their labels.
     pub const COMPACT_TOOLBAR: f32 = 560.;
+    /// Below this editor width secondary toolbar actions move into an
+    /// overflow menu so the row never wraps.
+    pub const TOOLBAR_OVERFLOW: f32 = 360.;
 }
