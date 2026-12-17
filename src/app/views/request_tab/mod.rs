@@ -6,10 +6,12 @@ mod response_pane;
 use super::*;
 use gpui_kit::component::tooltip::Tooltip;
 
+#[allow(dead_code)]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+#[allow(dead_code)]
 pub(crate) fn build_curl_command(
     method: &str,
     url: &str,
@@ -429,27 +431,6 @@ impl Workspace {
                 }
             }
             let raw_server_override = server_input.read(cx).value().trim().to_string();
-            let mut curl_headers: Vec<(String, String)> = param_views
-                .iter()
-                .filter(|row| row.enabled && row.location == "header" && !row.value.trim().is_empty())
-                .map(|row| (row.name.clone(), row.value.clone()))
-                .collect();
-            for (_, enabled, _, _, name, value) in &header_rows {
-                if *enabled && !name.trim().is_empty() {
-                    curl_headers.push((name.clone(), value.clone()));
-                }
-            }
-            let body_snapshot = body_input.read(cx).value().to_string();
-            let auth_name_snapshot = auth_name_input.read(cx).value().to_string();
-            let curl_command = build_curl_command(
-                &operation.method,
-                &url_preview,
-                &curl_headers,
-                &tab_content_type,
-                &tab_auth_mode,
-                &auth_name_snapshot,
-                &body_snapshot,
-            );
             let url_tooltip = url_preview.clone();
             let effective_server_for_edit = if raw_server_override.is_empty() {
                 top_bar_servers
@@ -654,7 +635,7 @@ impl Workspace {
                             .dropdown_caret(true)
                             .tooltip(ui_text(&ui_language, "Active environment"))
                             .accessibility_label(ui_text(&ui_language, "Active environment"))
-                            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                                 names.iter().fold(menu, |menu, name| {
                                     let ws = env_ws.clone();
                                     let value = name.clone();
@@ -677,11 +658,6 @@ impl Workspace {
                             .label(ui_text(&ui_language, "Copy URL"))
                             .value(url_preview.clone()),
                     )
-                    .child(
-                        Clipboard::new(format!("copy-request-curl-{tab_id}"))
-                            .label(ui_text(&ui_language, "Copy cURL"))
-                            .value(curl_command.clone()),
-                    )
                 })
                 .when(!tab_snippets.is_empty(), |this| {
                     let snippets_for_menu = tab_snippets.clone();
@@ -694,7 +670,7 @@ impl Workspace {
                             .outline()
                             .dropdown_caret(true)
                             .tooltip(ui_text(&ui_language, "Copy request snippet in another language"))
-                            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                                 let menu = if include_url {
                                     let ws = snippet_ws.clone();
                                     let url = url_for_menu.clone();
