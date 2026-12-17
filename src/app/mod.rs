@@ -54,7 +54,10 @@ use crate::{
         language_from_string_checked,
     },
     i18n::{ui_text, ui_text_with},
-    openapi_lsp::{OpenApiDefinitionProvider, OpenApiFormatCodeActionProvider},
+    openapi_lsp::{
+        find_line_for_pointer, find_symbol_at_line, OpenApiDefinitionProvider,
+        OpenApiFormatCodeActionProvider, OpenApiSymbolAtLine,
+    },
     response::parse_response,
     spec::{self, Format, SpecDocument},
     theme::{ThemePreset, apply_theme_preset},
@@ -166,6 +169,7 @@ actions!(apiary, [
     ShowSettings,
     LoadSample,
     ShowAbout,
+    OpenQuickJump,
     DismissOverlay,
     ShowShortcuts,
     FocusEditorPane,
@@ -242,9 +246,11 @@ mod shortcut_key {
     pub const VALIDATE: &str = "alt-v";
     pub const SEARCH: &str = "f";
     pub const TOGGLE_PREVIEW: &str = "alt-p";
+    pub const QUICK_JUMP: &str = "k";
 }
 
-const SHORTCUT_ROWS: [(&str, &str); 9] = [
+const SHORTCUT_ROWS: [(&str, &str); 10] = [
+    ("Quick jump", shortcut_key::QUICK_JUMP),
     ("New document", shortcut_key::NEW_DOCUMENT),
     ("Open file", shortcut_key::OPEN_FILE),
     ("Save", shortcut_key::SAVE),
@@ -268,6 +274,25 @@ fn shortcut_display(keys: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("+")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PreviewScrollTarget {
+    Operation(usize),
+    Schema(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PreviewLocation {
+    Operation {
+        document_id: u64,
+        operation_index: usize,
+        label: String,
+    },
+    Schema {
+        document_id: u64,
+        name: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -446,6 +471,7 @@ struct RequestTab {
     auth_mode: String,
     auth_name_input: Entity<InputState>,
     bearer_input: Entity<InputState>,
+    response_raw_mode: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -487,6 +513,19 @@ pub struct Workspace {
     diagnostics_open: bool,
     request_validation_message: String,
     focused_schema: Option<String>,
+    preview_nav_history: Vec<PreviewLocation>,
+    preview_scroll_handle: ScrollHandle,
+    pending_preview_scroll: Option<PreviewScrollTarget>,
+    pending_preview_scroll_passes: u8,
+    follow_cursor: bool,
+    last_followed_line: Option<(u64, u32)>,
+    expanded_api_description: bool,
+    document_auth_presets: HashMap<u64, (String, String, String)>,
+    quick_jump_open: bool,
+    quick_jump_input: Entity<InputState>,
+    quick_jump_selected: usize,
+    problems_filter: Entity<InputState>,
+    settings_preview_editor: Entity<EditorState>,
     shortcuts_open: bool,
     pane_layout: PaneLayout,
     welcome_screen: bool,
@@ -876,6 +915,8 @@ pub(crate) fn install_application_commands(cx: &mut App) {
         KeyBinding::new(if modifier == "cmd" { "cmd-alt-v" } else { "ctrl-alt-v" }, ValidateDocument, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(if modifier == "cmd" { "cmd-f" } else { "ctrl-f" }, SearchDocument, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(if modifier == "cmd" { "cmd-alt-p" } else { "ctrl-alt-p" }, TogglePreview, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(if modifier == "cmd" { "cmd-k" } else { "ctrl-k" }, OpenQuickJump, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(if modifier == "cmd" { "cmd-shift-p" } else { "ctrl-shift-p" }, OpenQuickJump, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("escape", DismissOverlay, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("left", VimVisualLeft, Some("Editor && ApiaryVimVisual")),
         KeyBinding::new("right", VimVisualRight, Some("Editor && ApiaryVimVisual")),
@@ -910,6 +951,8 @@ pub(crate) fn install_application_commands(cx: &mut App) {
             MenuItem::action("Validate with remote references…", ValidateRemoteRefs),
         ]),
         Menu::new("View").items([
+            MenuItem::action("Quick Jump…", OpenQuickJump),
+            MenuItem::separator(),
             MenuItem::action("Toggle Preview", TogglePreview),
             MenuItem::action("Focus Editor", FocusEditorPane),
             MenuItem::action("Focus Preview", FocusPreviewPane),
@@ -990,10 +1033,24 @@ impl Workspace {
         let settings_theme_filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder(ui_text(&ui_language, "Filter themes…"))
         });
+        let quick_jump_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(ui_text(&ui_language, "Jump to endpoint, schema, tab, or command…"))
+        });
+        let problems_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui_text(&ui_language, "Filter problems…"))
+        });
+        let settings_preview_editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("yaml")
+                .line_number(settings.show_line_numbers)
+                .folding(false)
+                .default_value("openapi: 3.1.0\ninfo:\n  title: Pet Store\n  version: 1.0.0\npaths:\n  /pets:\n    get:\n      summary: List pets")
+        });
         // Keep the settings page reactive to its filter inputs, and let the
         // numeric fields save on Enter or when they lose focus.
         let mut settings_subscriptions = Vec::new();
-        for input in [&settings_search_input, &settings_theme_filter] {
+        for input in [&settings_search_input, &settings_theme_filter, &problems_filter] {
             settings_subscriptions.push(cx.subscribe(
                 input,
                 |_, _, event: &InputEvent, cx| {
@@ -1006,6 +1063,15 @@ impl Workspace {
                 },
             ));
         }
+        settings_subscriptions.push(cx.subscribe(
+            &quick_jump_input,
+            |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.quick_jump_selected = 0;
+                    cx.notify();
+                }
+            },
+        ));
         for input in [&validation_limit_input, &timeout_input] {
             settings_subscriptions.push(cx.subscribe(
                 input,
@@ -1099,6 +1165,19 @@ impl Workspace {
             diagnostics_open: false,
             request_validation_message: String::new(),
             focused_schema: None,
+            preview_nav_history: Vec::new(),
+            preview_scroll_handle: ScrollHandle::new(),
+            pending_preview_scroll: None,
+            pending_preview_scroll_passes: 0,
+            follow_cursor: false,
+            last_followed_line: None,
+            expanded_api_description: false,
+            document_auth_presets: HashMap::new(),
+            quick_jump_open: false,
+            quick_jump_input,
+            quick_jump_selected: 0,
+            problems_filter,
+            settings_preview_editor,
             shortcuts_open: false,
             pane_layout: PaneLayout::Split,
             welcome_screen: false,
@@ -1292,22 +1371,42 @@ impl Workspace {
         self.validate_active(true, cx);
     }
 
+    fn on_open_quick_jump(
+        &mut self,
+        _: &OpenQuickJump,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.shortcuts_open = false;
+        self.quick_jump_open = !self.quick_jump_open;
+        if self.quick_jump_open {
+            self.quick_jump_selected = 0;
+            self.quick_jump_input.update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+                state.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
     fn on_dismiss_overlay(
         &mut self,
         _: &DismissOverlay,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let overlay_open = self.shortcuts_open;
+        let overlay_open = self.shortcuts_open || self.quick_jump_open;
         if should_send_escape_to_vim(self.settings.vim_mode, overlay_open) {
             self.on_vim_escape(window, cx);
         } else if overlay_open {
             self.shortcuts_open = false;
+            self.quick_jump_open = false;
             cx.notify();
         }
     }
 
     fn on_show_shortcuts(&mut self, _: &ShowShortcuts, _: &mut Window, cx: &mut Context<Self>) {
+        self.quick_jump_open = false;
         self.shortcuts_open = true;
         cx.notify();
     }
@@ -1453,6 +1552,22 @@ impl Render for Workspace {
         for (title, path, contents, language) in std::mem::take(&mut self.pending_documents) {
             self.add_document(title, path, contents, language, window, cx);
         }
+        if self.follow_cursor
+            && !self.welcome_screen
+            && self.active_request_tab.is_none()
+            && !self.settings_tab_active
+        {
+            let cursor_info = self.active().map(|document| {
+                let line = document.editor.read(cx).cursor_position().line;
+                (document.id, line)
+            });
+            if let Some((doc_id, line)) = cursor_info
+                && self.last_followed_line != Some((doc_id, line))
+            {
+                self.last_followed_line = Some((doc_id, line));
+                self.sync_preview_to_cursor_line(doc_id, line as usize, cx);
+            }
+        }
 
         let document = &self.documents[self.active_document];
         let title = document.title.clone();
@@ -1484,6 +1599,7 @@ impl Render for Workspace {
 
 
         let shortcuts_overlay = self.render_shortcuts_overlay(cx);
+        let quick_jump_overlay = self.render_quick_jump_overlay(cx);
 
         let pane_switcher = h_flex()
             .w_full()
@@ -1549,6 +1665,7 @@ impl Render for Workspace {
         let root = v_flex()
             .size_full()
             .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
             .border_color(cx.theme().window_border)
             .when(additional_window_border.0, |this| this.border_t_1())
             .when(additional_window_border.1, |this| this.border_r_1())
@@ -1581,6 +1698,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_toggle_theme))
             .on_action(cx.listener(Self::on_show_settings))
             .on_action(cx.listener(Self::on_about))
+            .on_action(cx.listener(Self::on_open_quick_jump))
             .on_action(cx.listener(Self::on_dismiss_overlay))
             .on_action(cx.listener(Self::on_show_shortcuts))
             .on_action(cx.listener(Self::on_focus_editor_pane))
@@ -1595,77 +1713,84 @@ impl Render for Workspace {
                     this.open_path(path, window, cx);
                 }
             }))
-            .when(external_change, |this| {
-                this.child(
-                    h_flex()
-                        .w_full()
-                        .h(px(42.))
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .px_3()
-                        .border_b_1()
-                        .border_color(cx.theme().yellow.opacity(0.4))
-                        .bg(cx.theme().yellow.opacity(0.12))
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    Icon::new(assets::IconName::TriangleAlert)
-                                        .flex_none()
-                                        .small()
-                                        .text_color(cx.theme().yellow),
-                                )
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .child(ui_text(&ui_language, "This file changed on disk. Reloading will discard local edits.")),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    Button::new("confirm-reload-external-file")
-                                        .label(ui_text(&ui_language, "Reload from Disk"))
-                                        .primary()
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.reload_external_change(document_id, window, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new("keep-external-file-edits")
-                                        .label(ui_text(&ui_language, "Keep Editing"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            let title = this
-                                                .documents
-                                                .iter_mut()
-                                                .find(|document| document.id == document_id)
-                                                .map(|document| {
-                                                    document.external_change = false;
-                                                    document.title.clone()
-                                                });
-                                            if let Some(title) = title {
-                                                this.status = ui_text_with(
-                                                    &this.settings.ui_language,
-                                                    "Keeping local contents for {title}",
-                                                    &[("{title}", &title)],
-                                                );
-                                            }
-                                            cx.notify();
-                                        })),
-                                ),
-                        ),
-                )
-            })
             .child(
                 v_flex()
                     .flex_1()
                     .min_h_0()
                     .child(tab_bar)
+                    .when(
+                        external_change
+                            && !self.welcome_screen
+                            && self.active_request_tab.is_none()
+                            && !self.settings_tab_active,
+                        |this| {
+                            this.child(
+                                h_flex()
+                                    .w_full()
+                                    .min_h(px(42.))
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .px_3()
+                                    .py_1()
+                                    .border_b_1()
+                                    .border_color(cx.theme().yellow.opacity(0.4))
+                                    .bg(cx.theme().yellow.opacity(0.12))
+                                    .child(
+                                        h_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                Icon::new(assets::IconName::TriangleAlert)
+                                                    .flex_none()
+                                                    .small()
+                                                    .text_color(cx.theme().yellow),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .child(ui_text(&ui_language, "This file changed on disk. Reloading will discard local edits.")),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .child(
+                                                Button::new("confirm-reload-external-file")
+                                                    .label(ui_text(&ui_language, "Reload from Disk"))
+                                                    .primary()
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                        this.reload_external_change(document_id, window, cx)
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("keep-external-file-edits")
+                                                    .label(ui_text(&ui_language, "Keep Editing"))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let title = this
+                                                            .documents
+                                                            .iter_mut()
+                                                            .find(|document| document.id == document_id)
+                                                            .map(|document| {
+                                                                document.external_change = false;
+                                                                document.title.clone()
+                                                            });
+                                                        if let Some(title) = title {
+                                                            this.status = ui_text_with(
+                                                                &this.settings.ui_language,
+                                                                "Keeping local contents for {title}",
+                                                                &[("{title}", &title)],
+                                                            );
+                                                        }
+                                                        cx.notify();
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                        },
+                    )
                     .when(
                         narrow_window
                             && !self.welcome_screen
@@ -1734,15 +1859,7 @@ impl Render for Workspace {
                                                 div()
                                                     .relative()
                                                     .size_full()
-                                                    .child(preview)
-                                                    .with_animation(
-                                                        "preview-pane-fade",
-                                                        Animation::new(motion::SLOW)
-                                                            .with_easing(ease_out_cubic),
-                                                        |element, progress| {
-                                                            element.opacity(progress)
-                                                        },
-                                                    ),
+                                                    .child(preview),
                                             ),
                                     ),
                             ),
@@ -1763,6 +1880,7 @@ impl Render for Workspace {
         root.when(self.shortcuts_open, |this| {
             this.child(
                 div()
+                    .id("shortcuts-backdrop")
                     .absolute()
                     .top_0()
                     .bottom_0()
@@ -1773,7 +1891,38 @@ impl Render for Workspace {
                     .items_start()
                     .pt(px(54.))
                     .bg(rgba(0x00000066))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.shortcuts_open = false;
+                            cx.notify();
+                        }),
+                    )
                     .child(shortcuts_overlay),
+            )
+        })
+        .when(self.quick_jump_open, |this| {
+            this.child(
+                div()
+                    .id("quick-jump-backdrop")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .pt(px(54.))
+                    .bg(rgba(0x00000066))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.quick_jump_open = false;
+                            cx.notify();
+                        }),
+                    )
+                    .child(quick_jump_overlay),
             )
         })
     }

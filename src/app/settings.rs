@@ -418,6 +418,9 @@ impl Workspace {
             self.body_input.update(cx, |state, cx| {
                 state.set_line_number(show_line_numbers, window, cx);
             });
+            self.settings_preview_editor.update(cx, |state, cx| {
+                state.set_line_number(show_line_numbers, window, cx);
+            });
             for document in &mut self.documents {
                 document
                     .vim_engine

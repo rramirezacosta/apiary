@@ -718,7 +718,7 @@ fn renders_workspace_snapshots_inner() {
             cx,
         );
         let (document_id, generation) = {
-            let document = &workspace.documents[0];
+            let document = &workspace.documents[workspace.active_document];
             (document.id, document.validation_generation)
         };
         let analysis = spec::analyze(SAMPLE_DOCUMENT, Format::Yaml, None, false);
@@ -803,7 +803,8 @@ fn renders_workspace_snapshots_inner() {
         // The dominant pixel must be one of the theme's main surfaces,
         // proving the preset was actually applied to this render. Overlay
         // frames intentionally dim the surface.
-        let expect_surface = !name.starts_with("shortcuts-overlay");
+        let expect_surface =
+            !name.starts_with("shortcuts-overlay") && !name.starts_with("quick-jump");
         let config = preset.config();
         let mut expected = Vec::new();
         if let Some(background) = config.colors.background.as_deref().and_then(parse_rgb_hex) {
@@ -998,7 +999,7 @@ fn renders_workspace_snapshots_inner() {
         &client,
         |workspace, window, cx| {
             load_sample(workspace, window, cx);
-            let document_id = workspace.documents[0].id;
+            let document_id = workspace.documents[workspace.active_document].id;
             workspace.open_request_tab(document_id, 0, window, cx);
         },
     );
@@ -1016,6 +1017,20 @@ fn renders_workspace_snapshots_inner() {
         },
     );
 
+    // Quick Jump overlay with sample endpoints, schemas, tabs, and commands.
+    capture(
+        &mut cx,
+        "quick-jump-tokyo-night",
+        (1440., 900.),
+        ThemePreset::TokyoNight,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            workspace.quick_jump_open = true;
+        },
+    );
+
     // Problems panel open with one validation problem.
     capture(
         &mut cx,
@@ -1027,7 +1042,7 @@ fn renders_workspace_snapshots_inner() {
         |workspace, window, cx| {
             load_sample(workspace, window, cx);
             workspace.diagnostics_open = true;
-            if let Some(document) = workspace.documents.first_mut() {
+            if let Some(document) = workspace.documents.get_mut(workspace.active_document) {
                 document.validation_state = super::ValidationState::Problems;
                 document.spec_diagnostics = vec![spec::Diagnostic {
                     severity: spec::Severity::Error,
@@ -1085,7 +1100,7 @@ fn renders_workspace_snapshots_inner() {
         &client,
         |workspace, window, cx| {
             load_sample(workspace, window, cx);
-            let document_id = workspace.documents[0].id;
+            let document_id = workspace.documents[workspace.active_document].id;
             workspace.open_request_tab(document_id, 0, window, cx);
             workspace.request_result = "Request failed: connection refused".to_string();
             workspace.request_result_document = Some(document_id);
@@ -1178,4 +1193,25 @@ fn toolbar_tier_follows_centralized_breakpoints() {
         ToolbarTier::Wide
     );
     assert_eq!(toolbar_tier(1440.), ToolbarTier::Wide);
+}
+
+#[test]
+fn curl_command_escapes_arguments_and_redacts_auth() {
+    use super::views::build_curl_command;
+
+    let cmd = build_curl_command(
+        "post",
+        "https://api.example.com/v1/pets?tag=cat's",
+        &[("X-Trace".to_string(), "abc".to_string())],
+        "application/json",
+        "bearer",
+        "",
+        r#"{"name":"Milo"}"#,
+    );
+    assert!(cmd.starts_with("curl -X POST "));
+    assert!(cmd.contains("cat'\\''s"));
+    assert!(cmd.contains("-H 'X-Trace: abc'"));
+    assert!(cmd.contains("-H 'Authorization: Bearer <token>'"));
+    assert!(cmd.contains("-H 'Content-Type: application/json'"));
+    assert!(cmd.contains("--data-raw '{\"name\":\"Milo\"}'"));
 }

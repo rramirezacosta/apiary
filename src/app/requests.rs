@@ -89,18 +89,30 @@ impl Workspace {
                 .default_value("")
         });
 
-        let auth_mode = auth_mode_value(&self.auth_mode).to_string();
+        let preset = self.document_auth_presets.get(&document_id).cloned();
+        let (auth_mode, preset_name, preset_secret) = match preset {
+            Some((mode, name, secret)) => (auth_mode_value(&mode).to_string(), name, secret),
+            None => (
+                auth_mode_value(&self.auth_mode).to_string(),
+                String::new(),
+                String::new(),
+            ),
+        };
         let (credential_placeholder, name_placeholder) =
             auth_field_placeholders(&auth_mode);
         let bearer_input = cx.new(|cx| {
-            let mut state =
-                InputState::new(window, cx).placeholder(credential_placeholder);
+            let mut state = InputState::new(window, cx)
+                .placeholder(credential_placeholder)
+                .default_value(preset_secret);
             state.set_masked(true, window, cx);
             state
         });
         observe_request_input(&bearer_input, cx, &mut subscriptions);
-        let auth_name_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(name_placeholder));
+        let auth_name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(name_placeholder)
+                .default_value(preset_name)
+        });
         observe_request_input(&auth_name_input, cx, &mut subscriptions);
 
         RequestTab {
@@ -121,6 +133,7 @@ impl Workspace {
             auth_mode,
             auth_name_input,
             bearer_input,
+            response_raw_mode: false,
             _subscriptions: subscriptions,
         }
     }
@@ -334,6 +347,124 @@ impl Workspace {
             document.operations[position].clone(),
             document.api_info.clone(),
         ))
+    }
+
+    pub(super) fn sync_request_tab_params(
+        &mut self,
+        tab_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(operation) = self
+            .request_tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| self.request_tab_operation(tab))
+            .map(|(_, op, _)| op)
+        else {
+            return;
+        };
+        let mut added = 0usize;
+        let mut new_rows = Vec::new();
+        let mut new_subscriptions = Vec::new();
+        if let Some(tab) = self.request_tabs.iter().find(|tab| tab.id == tab_id) {
+            for parameter in &operation.parameters {
+                let exists = tab.params.iter().any(|row| {
+                    !row.custom
+                        && row.location == parameter.location
+                        && row.name == parameter.name
+                });
+                if !exists {
+                    let seed = parameter_seed_value(parameter);
+                    let placeholder = parameter
+                        .schema
+                        .get("type")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("any")
+                        .to_string();
+                    let value_input = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder(placeholder.clone())
+                            .default_value(seed.clone())
+                    });
+                    observe_request_input(&value_input, cx, &mut new_subscriptions);
+                    new_rows.push(RequestParamRow {
+                        location: parameter.location.clone(),
+                        name: parameter.name.clone(),
+                        name_input: None,
+                        value_input,
+                        enabled: true,
+                        custom: false,
+                    });
+                    added += 1;
+                }
+            }
+        }
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+            tab.params.extend(new_rows);
+            tab._subscriptions.extend(new_subscriptions);
+        }
+        if added > 0 {
+            self.status = ui_text_with(
+                &self.settings.ui_language,
+                "Synced {count} new parameters from specification",
+                &[("{count}", &added.to_string())],
+            );
+        }
+        cx.notify();
+    }
+
+    pub(super) fn save_response_to_file(
+        &mut self,
+        body: String,
+        headers_text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let default_name = if serde_json::from_str::<serde_json::Value>(&body).is_ok() {
+            "response.json"
+        } else if headers_text.to_ascii_lowercase().contains("yaml") {
+            "response.yaml"
+        } else if headers_text.to_ascii_lowercase().contains("xml") {
+            "response.xml"
+        } else {
+            "response.txt"
+        };
+        let ui_language = self.settings.ui_language.clone();
+        let workspace = cx.entity();
+        cx.spawn(async move |_, cx| {
+            let picked = tokio::task::spawn_blocking(move || {
+                rfd::FileDialog::new()
+                    .set_file_name(default_name)
+                    .save_file()
+            })
+            .await
+            .ok()
+            .flatten();
+            let Some(path) = picked else {
+                return;
+            };
+            let result = atomic_write(&path, body.as_bytes());
+            let _ = workspace.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.status = ui_text_with(
+                            &ui_language,
+                            "Saved response to {path}",
+                            &[("{path}", &path.display().to_string())],
+                        );
+                    }
+                    Err(error) => {
+                        this.status = ui_text_with(
+                            &ui_language,
+                            "Could not save response: {error}",
+                            &[("{error}", &error.to_string())],
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn set_request_param_enabled(

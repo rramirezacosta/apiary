@@ -1,5 +1,61 @@
 //! Try-it-out request tab view.
 use super::*;
+use gpui_kit::component::tooltip::Tooltip;
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+pub(crate) fn build_curl_command(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    content_type: &str,
+    auth_mode: &str,
+    auth_name: &str,
+    body: &str,
+) -> String {
+    let mut parts = vec![format!("curl -X {}", method.to_uppercase())];
+    parts.push(shell_quote(url));
+    for (name, value) in headers {
+        if !name.trim().is_empty() {
+            parts.push(format!("-H {}", shell_quote(&format!("{}: {}", name.trim(), value))));
+        }
+    }
+    match auth_mode_value(auth_mode) {
+        "bearer" => parts.push("-H 'Authorization: Bearer <token>'".to_string()),
+        "basic" => parts.push("-u '<username>:<password>'".to_string()),
+        "header" => {
+            let header_name = if auth_name.trim().is_empty() {
+                "X-API-Key"
+            } else {
+                auth_name.trim()
+            };
+            parts.push(format!("-H {}", shell_quote(&format!("{header_name}: <api-key>"))));
+        }
+        "cookie" => {
+            let cookie_name = if auth_name.trim().is_empty() {
+                "session"
+            } else {
+                auth_name.trim()
+            };
+            parts.push(format!("-b {}", shell_quote(&format!("{cookie_name}=<api-key>"))));
+        }
+        _ => {}
+    }
+    let trimmed_body = body.trim();
+    if !trimmed_body.is_empty() && !matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD") {
+        if !content_type.is_empty()
+            && !headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        {
+            parts.push(format!("-H {}", shell_quote(&format!("Content-Type: {content_type}"))));
+        }
+        parts.push(format!("--data-raw {}", shell_quote(trimmed_body)));
+    }
+    parts.join(" \\\n  ")
+}
 
 impl Workspace {
         pub(crate) fn render_request_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -16,7 +72,7 @@ impl Workspace {
                 tab.response_input
                     .update(cx, |state, _| state.set_editor_style(code_style));
             }
-            let (document_id, _method_name, _operation_path, tab_content_type, tab_auth_mode, section, response_section) = {
+            let (document_id, _method_name, _operation_path, tab_content_type, tab_auth_mode, section, response_section, response_raw_mode) = {
                 let Some(tab) = self.request_tabs.iter().find(|tab| tab.id == tab_id) else {
                     return div().into_any_element();
                 };
@@ -28,6 +84,7 @@ impl Workspace {
                     tab.auth_mode.clone(),
                     tab.section,
                     tab.response_section,
+                    tab.response_raw_mode,
                 )
             };
             let resolved = {
@@ -178,12 +235,22 @@ impl Workspace {
             let canceled = result_text.starts_with("Request canceled");
 
             if !result_text.is_empty() {
-                let shown_body = if summary.is_some() {
+                let raw_body = if summary.is_some() {
                     body_text.clone()
                 } else {
                     result_text.clone()
                 };
-                let language = if serde_json::from_str::<serde_json::Value>(&shown_body).is_ok() {
+                let parsed_json = serde_json::from_str::<serde_json::Value>(&raw_body).ok();
+                let shown_body = if let Some(json_value) = &parsed_json {
+                    if response_raw_mode {
+                        serde_json::to_string(json_value).unwrap_or_else(|_| raw_body.clone())
+                    } else {
+                        serde_json::to_string_pretty(json_value).unwrap_or_else(|_| raw_body.clone())
+                    }
+                } else {
+                    raw_body
+                };
+                let language = if parsed_json.is_some() {
                     "json"
                 } else if headers_text.to_ascii_lowercase().contains("yaml") {
                     "yaml"
@@ -256,6 +323,38 @@ impl Workspace {
             };
             let status_metrics = parsed.metrics.clone();
 
+            let mut top_bar_servers = Vec::new();
+            for server in operation
+                .servers
+                .iter()
+                .chain(api_info.iter().flat_map(|info| info.servers.iter()))
+            {
+                if !top_bar_servers.contains(server) {
+                    top_bar_servers.push(server.clone());
+                }
+            }
+            let mut curl_headers: Vec<(String, String)> = param_views
+                .iter()
+                .filter(|row| row.enabled && row.location == "header" && !row.value.trim().is_empty())
+                .map(|row| (row.name.clone(), row.value.clone()))
+                .collect();
+            for (_, enabled, _, _, name, value) in &header_rows {
+                if *enabled && !name.trim().is_empty() {
+                    curl_headers.push((name.clone(), value.clone()));
+                }
+            }
+            let body_snapshot = body_input.read(cx).value().to_string();
+            let auth_name_snapshot = auth_name_input.read(cx).value().to_string();
+            let curl_command = build_curl_command(
+                &operation.method,
+                &url_preview,
+                &curl_headers,
+                &tab_content_type,
+                &tab_auth_mode,
+                &auth_name_snapshot,
+                &body_snapshot,
+            );
+            let url_tooltip = url_preview.clone();
             let top_bar = h_flex()
                 .w_full()
                 .items_center()
@@ -272,8 +371,51 @@ impl Workspace {
                         .rounded(cx.theme().radius_lg)
                         .text_sm(),
                 )
+                .when(top_bar_servers.len() > 1, |this| {
+                    let servers_for_menu = top_bar_servers.clone();
+                    let active_server = effective_server.clone();
+                    let server_ws = workspace.clone();
+                    this.child(
+                        Button::new(format!("request-tab-server-picker-{tab_id}"))
+                            .icon(assets::IconName::Globe)
+                            .outline()
+                            .dropdown_caret(true)
+                            .tooltip(ui_text(&ui_language, "Switch server URL"))
+                            .accessibility_label(ui_text(&ui_language, "Switch server URL"))
+                            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                                servers_for_menu.iter().fold(menu, |menu, server| {
+                                    let ws = server_ws.clone();
+                                    let value = server.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(server.clone())
+                                            .checked(active_server == *server)
+                                            .on_click(move |_, window, app| {
+                                                let _ = ws.update(app, |this, cx| {
+                                                    if let Some(tab) = this
+                                                        .request_tabs
+                                                        .iter_mut()
+                                                        .find(|tab| tab.id == tab_id)
+                                                    {
+                                                        let input = tab.server_input.clone();
+                                                        input.update(cx, |state, cx| {
+                                                            state.set_value(
+                                                                value.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                })
+                            }),
+                    )
+                })
                 .child(
                     div()
+                        .id(format!("request-url-preview-{tab_id}"))
                         .flex_1()
                         .min_w_0()
                         .px_3()
@@ -285,12 +427,20 @@ impl Workspace {
                         .font_family(mono_font.clone())
                         .text_sm()
                         .truncate()
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(url_tooltip.clone()).build(window, cx)
+                        })
                         .child(url_preview.clone()),
                 )
                 .child(
                     Clipboard::new(format!("copy-request-url-{tab_id}"))
                         .label(ui_text(&ui_language, "Copy URL"))
                         .value(url_preview.clone()),
+                )
+                .child(
+                    Clipboard::new(format!("copy-request-curl-{tab_id}"))
+                        .label(ui_text(&ui_language, "Copy cURL"))
+                        .value(curl_command),
                 )
                 .child(
                     Button::new(format!("request-tab-send-{tab_id}"))
@@ -396,21 +546,38 @@ impl Workspace {
                     }
                     if !missing_params.is_empty() {
                         content = content.child(
-                            div()
+                            h_flex()
                                 .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
                                 .px_2()
                                 .py_1p5()
                                 .rounded(cx.theme().radius)
                                 .border_1()
                                 .border_color(cx.theme().yellow.opacity(0.4))
                                 .bg(cx.theme().yellow.opacity(0.12))
-                                .text_xs()
-                                .text_color(cx.theme().yellow)
-                                .child(format!(
-                                    "{} {}",
-                                    ui_text(&ui_language, "New parameters were added to the specification after this tab was opened. Close and reopen the tab to edit them."),
-                                    missing_params.join(", ")
-                                )),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(cx.theme().yellow)
+                                        .child(format!(
+                                            "{} {}",
+                                            ui_text(&ui_language, "New parameters in specification:"),
+                                            missing_params.join(", ")
+                                        )),
+                                )
+                                .child(
+                                    Button::new(format!("sync-request-params-{tab_id}"))
+                                        .label(ui_text(&ui_language, "Sync from spec"))
+                                        .small()
+                                        .outline()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.sync_request_tab_params(tab_id, window, cx);
+                                        })),
+                                ),
                         );
                     }
                     content
@@ -1140,22 +1307,86 @@ impl Workspace {
                     .into_any_element()
             } else if failed {
                 if canceled {
-                    Alert::warning(
-                        format!("request-tab-canceled-{tab_id}"),
-                        result_text.clone(),
-                    )
-                    .title(ui_text(&ui_language, "Request canceled"))
-                    .w_full()
-                    .into_any_element()
-                } else {
-                    Alert::error(format!("request-tab-failed-{tab_id}"), result_text.clone())
-                        .title(ui_text(&ui_language, "Request failed"))
+                    v_flex()
                         .w_full()
+                        .gap_3()
+                        .child(
+                            Alert::warning(
+                                format!("request-tab-canceled-{tab_id}"),
+                                result_text
+                                    .strip_prefix("Request canceled: ")
+                                    .unwrap_or(&result_text)
+                                    .to_string(),
+                            )
+                            .title(ui_text(&ui_language, "Request canceled"))
+                            .w_full(),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Button::new(format!("request-tab-retry-canceled-{tab_id}"))
+                                        .label(ui_text(&ui_language, "Retry"))
+                                        .icon(assets::IconName::Send)
+                                        .primary()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.send_request_tab(tab_id, window, cx);
+                                        })),
+                                ),
+                        )
+                        .into_any_element()
+                } else {
+                    let error_detail = result_text
+                        .strip_prefix("Request failed: ")
+                        .unwrap_or(&result_text)
+                        .to_string();
+                    v_flex()
+                        .w_full()
+                        .gap_3()
+                        .child(
+                            Alert::error(format!("request-tab-failed-{tab_id}"), error_detail)
+                                .title(ui_text(&ui_language, "Request failed"))
+                                .w_full(),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Button::new(format!("request-tab-retry-{tab_id}"))
+                                        .label(ui_text(&ui_language, "Retry"))
+                                        .icon(assets::IconName::Send)
+                                        .primary()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.send_request_tab(tab_id, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new(format!("request-tab-edit-server-{tab_id}"))
+                                        .label(ui_text(&ui_language, "Edit Base URL"))
+                                        .icon(assets::IconName::Globe)
+                                        .outline()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(tab) = this
+                                                .request_tabs
+                                                .iter_mut()
+                                                .find(|tab| tab.id == tab_id)
+                                            {
+                                                tab.section = RequestSection::Vars;
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
                         .into_any_element()
                 }
             } else {
                 match response_section {
                     RequestResponseSection::Response => {
+                        let save_body = body_text.clone();
+                        let save_headers = headers_text.clone();
+                        let search_response_input = response_input.clone();
                         let content = v_flex()
                             .w_full()
                             .flex_1()
@@ -1164,25 +1395,101 @@ impl Workspace {
                             .child(
                                 h_flex()
                                     .w_full()
+                                    .flex_wrap()
                                     .items_center()
                                     .justify_between()
                                     .gap_2()
                                     .px_3()
                                     .pt_2()
                                     .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(muted_foreground)
-                                            .child(ui_text(&ui_language, "Response body")),
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(muted_foreground)
+                                                    .child(ui_text(&ui_language, "Response body")),
+                                            )
+                                            .child(
+                                                Button::new(format!("response-pretty-{tab_id}"))
+                                                    .label(ui_text(&ui_language, "Pretty"))
+                                                    .ghost()
+                                                    .small()
+                                                    .selected(!response_raw_mode)
+                                                    .aria_selected(!response_raw_mode)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if let Some(tab) = this
+                                                            .request_tabs
+                                                            .iter_mut()
+                                                            .find(|tab| tab.id == tab_id)
+                                                        {
+                                                            tab.response_raw_mode = false;
+                                                        }
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new(format!("response-raw-{tab_id}"))
+                                                    .label(ui_text(&ui_language, "Raw"))
+                                                    .ghost()
+                                                    .small()
+                                                    .selected(response_raw_mode)
+                                                    .aria_selected(response_raw_mode)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if let Some(tab) = this
+                                                            .request_tabs
+                                                            .iter_mut()
+                                                            .find(|tab| tab.id == tab_id)
+                                                        {
+                                                            tab.response_raw_mode = true;
+                                                        }
+                                                        cx.notify();
+                                                    })),
+                                            ),
                                     )
-                                    .child(response_copy_buttons(
-                                        &format!("copy-request-response-{tab_id}"),
-                                        &result_text,
-                                        Some(&format!("copy-request-response-body-{tab_id}")),
-                                        &body_text,
-                                        &ui_language,
-                                    )),
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                Button::new(format!("response-search-{tab_id}"))
+                                                    .icon(assets::IconName::Search)
+                                                    .ghost()
+                                                    .small()
+                                                    .tooltip(ui_text(&ui_language, "Search response"))
+                                                    .accessibility_label(ui_text(&ui_language, "Search response"))
+                                                    .on_click(move |_, _, cx| {
+                                                        search_response_input.update(cx, |state, cx| {
+                                                            state.open_search(false, cx);
+                                                        });
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new(format!("response-save-{tab_id}"))
+                                                    .icon(assets::IconName::Save)
+                                                    .label(ui_text(&ui_language, "Save"))
+                                                    .ghost()
+                                                    .small()
+                                                    .tooltip(ui_text(&ui_language, "Save response to file"))
+                                                    .accessibility_label(ui_text(&ui_language, "Save response to file"))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.save_response_to_file(
+                                                            save_body.clone(),
+                                                            save_headers.clone(),
+                                                            cx,
+                                                        );
+                                                    })),
+                                            )
+                                            .child(response_copy_buttons(
+                                                &format!("copy-request-response-{tab_id}"),
+                                                &result_text,
+                                                Some(&format!("copy-request-response-body-{tab_id}")),
+                                                &body_text,
+                                                &ui_language,
+                                            )),
+                                    ),
                             )
                             .child(
                                 div()

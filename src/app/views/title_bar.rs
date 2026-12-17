@@ -8,21 +8,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
-        let preview_visible = is_preview_visible(
-            self.pane_layout,
-            self.settings.show_preview,
-            self.welcome_screen,
-            narrow_window,
-        );
-        let preview_action = ui_text(
-            &self.settings.ui_language,
-            if preview_visible {
-                "Hide API preview"
-            } else {
-                "Show API preview"
-            },
-        );
         let ui_language = self.settings.ui_language.clone();
         let menu_language = ui_language.clone();
         let window_corners = window_corner_radii(window, cx);
@@ -32,6 +17,7 @@ impl Workspace {
             .tooltip(ui_text(&ui_language, "Actions"))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 menu.accessibility_label(ui_text(&menu_language, "Actions"))
+                    .menu(ui_text(&menu_language, "Quick jump"), Box::new(OpenQuickJump))
                     .menu(ui_text(&menu_language, "New"), Box::new(NewDocument))
                     .menu(ui_text(&menu_language, "Open"), Box::new(OpenDocument))
                     .menu(ui_text(&menu_language, "Open URL…"), Box::new(OpenUrl))
@@ -122,6 +108,15 @@ impl Workspace {
                     cx.notify();
                 }));
             tab_shell(active, cx.theme())
+                .id("settings-tab-shell")
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(|this, _, _, cx| {
+                        this.settings_tab_open = false;
+                        this.settings_tab_active = false;
+                        cx.notify();
+                    }),
+                )
                 .child(
                     Icon::new(assets::IconName::Cog)
                         .flex_none()
@@ -288,6 +283,13 @@ impl Workspace {
                     })
                     .when(show_close, |this| this.child(close_button))
                     .id(format!("document-tab-{id}"))
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| {
+                            this.active_document = index;
+                            this.close_active(window, cx);
+                        }),
+                    )
                     .on_hover(move |hovered, _, app| {
                         let _ = tab_workspace.update(app, |this, cx| {
                             this.hovered_document_tab = if *hovered {
@@ -302,6 +304,16 @@ impl Workspace {
                     })
                     .into_any_element()
             }))
+            .when(!self.request_tabs.is_empty(), |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .w(px(1.))
+                        .h(px(16.))
+                        .mx_0p5()
+                        .bg(tab_border),
+                )
+            })
             .children(self.request_tabs.iter().map(|tab| {
                 let tab_id = tab.id;
                 let active =
@@ -336,6 +348,13 @@ impl Workspace {
                         this.close_request_tab(tab_id, cx);
                     }));
                 tab_shell(active, cx.theme())
+                    .id(format!("request-tab-shell-{tab_id}"))
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, _, cx| {
+                            this.close_request_tab(tab_id, cx);
+                        }),
+                    )
                     .child(method_badge(&method, cx.theme()))
                     .child(select_button)
                     .child(close_button)
@@ -367,7 +386,12 @@ impl Workspace {
                     .flex_1()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, _, _| {
+                        cx.listener(|this, event: &MouseDownEvent, window, _| {
+                            if event.click_count >= 2 {
+                                this.title_bar_drag_origin = None;
+                                window.zoom_window();
+                                return;
+                            }
                             this.title_bar_drag_origin = Some(event.position);
                         }),
                     )
@@ -413,25 +437,6 @@ impl Workspace {
                 h_flex()
                     .items_center()
                     .gap_1()
-                    .child(
-                        Button::new("toggle-preview-titlebar")
-                            .icon(if preview_visible {
-                                assets::IconName::PanelRightClose
-                            } else {
-                                assets::IconName::PanelRightOpen
-                            })
-                            .ghost()
-                            .small()
-                            .accessibility_label(preview_action.clone())
-                            .tooltip_with_action(
-                                preview_action.clone(),
-                                &TogglePreview,
-                                Some(WORKSPACE_CONTEXT),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_toggle_preview(&TogglePreview, window, cx);
-                            })),
-                    )
                     .child(actions_menu)
                     .child(window_controls),
             )
@@ -443,7 +448,12 @@ impl Workspace {
             .w(px(chrome::DRAG_REGION))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                cx.listener(|this, event: &MouseDownEvent, window, _| {
+                    if event.click_count >= 2 {
+                        this.title_bar_drag_origin = None;
+                        window.zoom_window();
+                        return;
+                    }
                     this.title_bar_drag_origin = Some(event.position);
                 }),
             )
@@ -475,23 +485,15 @@ impl Workspace {
             .rounded_tl(window_corners.top_left)
             .rounded_tr(window_corners.top_right)
             .capture_any_mouse_down(
-                cx.listener(|this, event: &MouseDownEvent, window, _| {
+                cx.listener(|this, event: &MouseDownEvent, _, _| {
                     if event.button != MouseButton::Left {
-                        return;
-                    }
-                    if event.click_count >= 2 {
-                        this.title_bar_drag_origin = None;
-                        window.zoom_window();
                         return;
                     }
                     // Capture phase: kit Buttons call prevent_default() on
                     // press, which suppresses bubble-phase handlers on
                     // ancestors — so the drag origin must be recorded here.
-                    // Everywhere in the tab bar, including on tabs, a drag
-                    // past the threshold in the move handler below moves the
-                    // window. (A previous scrollbar-zone guard based on
-                    // absolute y was wrong: client-decoration insets shift
-                    // the tab bar down, so tab presses land below y=30.)
+                    // Double-click-to-maximize lives only on the empty drag
+                    // regions so fast clicks on tabs or `+` never maximize.
                     this.title_bar_drag_origin = Some(event.position);
                 }),
             )

@@ -59,7 +59,10 @@ impl Workspace {
             // Escape has one owner: an open overlay first, then Vim mode.
             // Consuming it here keeps the editor from also blurring or
             // clearing its selection on the same key.
-            if self.shortcuts_open {
+            if self.quick_jump_open {
+                self.quick_jump_open = false;
+                cx.notify();
+            } else if self.shortcuts_open {
                 self.shortcuts_open = false;
                 cx.notify();
             } else {

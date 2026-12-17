@@ -14,6 +14,23 @@ impl Workspace {
         let ui_language = self.settings.ui_language.clone();
         let problems_workspace = cx.entity();
         let diagnostics_count = spec_diagnostics.len();
+        let filter_query = self
+            .problems_filter
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        let filtered_diagnostics: Vec<&spec::Diagnostic> = spec_diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                filter_query.is_empty()
+                    || diagnostic.message.to_lowercase().contains(&filter_query)
+                    || diagnostic
+                        .pointer
+                        .as_deref()
+                        .is_some_and(|pointer| pointer.to_lowercase().contains(&filter_query))
+            })
+            .collect();
         let problem_color = if diagnostics_count == 0 {
             cx.theme().green
         } else {
@@ -82,47 +99,70 @@ impl Workspace {
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .child(section_label_owned(ui_text(&self.settings.ui_language, "Problems"), cx.theme().foreground))
+                    .gap_2()
                     .child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_full()
-                            .bg(if diagnostics_count == 0 {
-                                cx.theme().background
-                            } else {
-                                problem_color.opacity(opacity::BADGE_FILL)
-                            })
-                            .text_color(if diagnostics_count == 0 {
-                                cx.theme().foreground
-                            } else {
-                                problem_color
-                            })
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .child(if diagnostics_count == 0 {
-                                ui_text(&self.settings.ui_language, "All clear")
-                            } else {
-                                format!(
-                                    "{diagnostics_count} {}",
-                                    ui_text(
-                                        &self.settings.ui_language,
-                                        if diagnostics_count == 1 { "issue" } else { "issues" }
-                                    )
-                                )
-                            }),
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(section_label_owned(
+                                ui_text(&self.settings.ui_language, "Problems"),
+                                cx.theme().foreground,
+                            ))
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_full()
+                                    .bg(if diagnostics_count == 0 {
+                                        cx.theme().background
+                                    } else {
+                                        problem_color.opacity(opacity::BADGE_FILL)
+                                    })
+                                    .text_color(if diagnostics_count == 0 {
+                                        cx.theme().foreground
+                                    } else {
+                                        problem_color
+                                    })
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(if diagnostics_count == 0 {
+                                        ui_text(&self.settings.ui_language, "All clear")
+                                    } else {
+                                        format!(
+                                            "{diagnostics_count} {}",
+                                            ui_text(
+                                                &self.settings.ui_language,
+                                                if diagnostics_count == 1 { "error" } else { "errors" }
+                                            )
+                                        )
+                                    }),
+                            ),
                     )
                     .child(
-                        Button::new("close-problems")
-                            .icon(assets::IconName::X)
-                            .ghost()
-                            .small()
-                            .tooltip(ui_text(&self.settings.ui_language, "Close"))
-                            .accessibility_label(ui_text(&self.settings.ui_language, "Close"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.diagnostics_open = false;
-                                cx.notify();
-                            })),
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .when(diagnostics_count > 0, |this| {
+                                this.child(
+                                    div().w(px(220.)).child(
+                                        Input::new(&self.problems_filter)
+                                            .small()
+                                            .aria_label(ui_text(&ui_language, "Filter problems")),
+                                    ),
+                                )
+                            })
+                            .child(
+                                Button::new("close-problems")
+                                    .icon(assets::IconName::X)
+                                    .ghost()
+                                    .small()
+                                    .tooltip(ui_text(&self.settings.ui_language, "Close"))
+                                    .accessibility_label(ui_text(&self.settings.ui_language, "Close"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.diagnostics_open = false;
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
                     ),
             )
@@ -155,7 +195,16 @@ impl Workspace {
                         ),
                 )
             })
-            .children(spec_diagnostics.iter().take(100).enumerate().map(|(index, diagnostic)| {
+            .when(!spec_diagnostics.is_empty() && filtered_diagnostics.is_empty(), |this| {
+                this.child(
+                    div()
+                        .px_1()
+                        .text_sm()
+                        .text_color(muted_foreground)
+                        .child(ui_text(&self.settings.ui_language, "No problems match this filter.")),
+                )
+            })
+            .children(filtered_diagnostics.into_iter().take(100).enumerate().map(|(index, diagnostic)| {
                 let line = diagnostic.range.start_line;
                 let column = diagnostic.range.start_column;
                 let (severity_icon, severity_color) = match diagnostic.severity {

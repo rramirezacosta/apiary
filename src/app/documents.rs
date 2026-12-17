@@ -584,6 +584,254 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn request_preview_scroll(&mut self, target: PreviewScrollTarget) {
+        self.pending_preview_scroll = Some(target);
+        // Two render passes: pass 1 expands cards/sections and populates fresh
+        // child_bounds; pass 2 aligns the scroll offset to the exact new bounds.
+        self.pending_preview_scroll_passes = 2;
+    }
+
+    pub(super) fn push_preview_nav_location(&mut self, location: PreviewLocation) {
+        if self.preview_nav_history.last() != Some(&location) {
+            self.preview_nav_history.push(location);
+            if self.preview_nav_history.len() > 24 {
+                self.preview_nav_history.remove(0);
+            }
+        }
+    }
+
+    pub(super) fn navigate_preview_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(previous) = self.preview_nav_history.pop() else {
+            return;
+        };
+        match previous {
+            PreviewLocation::Operation {
+                document_id,
+                operation_index,
+                ..
+            } => {
+                let Some(document_index) = self
+                    .documents
+                    .iter()
+                    .position(|document| document.id == document_id)
+                else {
+                    cx.notify();
+                    return;
+                };
+                self.active_document = document_index;
+                self.operation_filter.update(cx, |state, cx| {
+                    state.set_value(String::new(), window, cx);
+                });
+                self.method_filter.clear();
+                self.deprecated_only = false;
+                self.preview_section = PreviewSection::Endpoints;
+                if let Some(document) = self.documents.get_mut(document_index) {
+                    if let Some(operation) = document.operations.get(operation_index) {
+                        let tag = operation.tag.clone();
+                        document.selected_operation = operation_index;
+                        document.expanded_operations.insert(operation_index);
+                        document.collapsed_tags.remove(&tag);
+                        document.endpoint_display_limit =
+                            document.endpoint_display_limit.max(operation_index + 1);
+                        document.try_it_open = false;
+                    }
+                }
+                self.request_preview_scroll(PreviewScrollTarget::Operation(operation_index));
+            }
+            PreviewLocation::Schema { document_id, name } => {
+                self.operation_filter.update(cx, |state, cx| {
+                    state.set_value(String::new(), window, cx);
+                });
+                self.preview_section = PreviewSection::Schemas;
+                self.focused_schema = Some(name.clone());
+                if let Some(document) = self
+                    .documents
+                    .iter_mut()
+                    .find(|document| document.id == document_id)
+                {
+                    document.collapsed_schemas.remove(&name);
+                    if let Some(pos) = document.api_info.as_ref().and_then(|info| {
+                        info.schemas.iter().position(|(candidate, _)| candidate == &name)
+                    }) {
+                        document.schema_display_limit =
+                            document.schema_display_limit.max(pos + 1);
+                    }
+                }
+                self.request_preview_scroll(PreviewScrollTarget::Schema(name));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn jump_to_operation_source(
+        &mut self,
+        document_id: u64,
+        method: &str,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document_index) = self
+            .documents
+            .iter()
+            .position(|document| document.id == document_id)
+        else {
+            return;
+        };
+        let editor = self.documents[document_index].editor.clone();
+        let source = editor.read(cx).value().to_string();
+        let method_lower = method.to_ascii_lowercase();
+        let location = find_line_for_pointer(&source, &["paths", path, &method_lower])
+            .or_else(|| find_line_for_pointer(&source, &["paths", path]));
+        if let Some((line, column)) = location {
+            let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
+            if self.pane_layout == PaneLayout::Preview {
+                self.pane_layout = if narrow_window {
+                    PaneLayout::Editor
+                } else {
+                    PaneLayout::Split
+                };
+            }
+            self.active_document = document_index;
+            self.active_request_tab = None;
+            self.settings_tab_active = false;
+            editor.update(cx, |state, cx| {
+                state.set_cursor_position(
+                    Position::new(
+                        line.try_into().unwrap_or(u32::MAX),
+                        column.try_into().unwrap_or(u32::MAX),
+                    ),
+                    window,
+                    cx,
+                );
+                state.focus(window, cx);
+            });
+            self.status = ui_text_with(
+                &self.settings.ui_language,
+                "Jumped to {method} {path} (line {line})",
+                &[
+                    ("{method}", method),
+                    ("{path}", path),
+                    ("{line}", &(line + 1).to_string()),
+                ],
+            );
+            cx.notify();
+        }
+    }
+
+    pub(super) fn jump_to_schema_source(
+        &mut self,
+        document_id: u64,
+        schema_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document_index) = self
+            .documents
+            .iter()
+            .position(|document| document.id == document_id)
+        else {
+            return;
+        };
+        let editor = self.documents[document_index].editor.clone();
+        let source = editor.read(cx).value().to_string();
+        if let Some((line, column)) =
+            find_line_for_pointer(&source, &["components", "schemas", schema_name])
+        {
+            let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
+            if self.pane_layout == PaneLayout::Preview {
+                self.pane_layout = if narrow_window {
+                    PaneLayout::Editor
+                } else {
+                    PaneLayout::Split
+                };
+            }
+            self.active_document = document_index;
+            self.active_request_tab = None;
+            self.settings_tab_active = false;
+            editor.update(cx, |state, cx| {
+                state.set_cursor_position(
+                    Position::new(
+                        line.try_into().unwrap_or(u32::MAX),
+                        column.try_into().unwrap_or(u32::MAX),
+                    ),
+                    window,
+                    cx,
+                );
+                state.focus(window, cx);
+            });
+            self.status = ui_text_with(
+                &self.settings.ui_language,
+                "Jumped to schema {name} (line {line})",
+                &[
+                    ("{name}", schema_name),
+                    ("{line}", &(line + 1).to_string()),
+                ],
+            );
+            cx.notify();
+        }
+    }
+
+    pub(super) fn sync_preview_to_cursor_line(
+        &mut self,
+        document_id: u64,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(document_index) = self
+            .documents
+            .iter()
+            .position(|document| document.id == document_id)
+        else {
+            return;
+        };
+        let source = self.documents[document_index]
+            .editor
+            .read(cx)
+            .value()
+            .to_string();
+        match find_symbol_at_line(&source, line) {
+            Some(OpenApiSymbolAtLine::Operation { path, method }) => {
+                if let Some(op_index) = self.documents[document_index]
+                    .operations
+                    .iter()
+                    .position(|op| op.path == path && op.method == method)
+                {
+                    let tag = self.documents[document_index].operations[op_index]
+                        .tag
+                        .clone();
+                    self.preview_section = PreviewSection::Endpoints;
+                    let document = &mut self.documents[document_index];
+                    document.selected_operation = op_index;
+                    document.expanded_operations.insert(op_index);
+                    document.collapsed_tags.remove(&tag);
+                    document.endpoint_display_limit =
+                        document.endpoint_display_limit.max(op_index + 1);
+                    self.request_preview_scroll(PreviewScrollTarget::Operation(op_index));
+                }
+            }
+            Some(OpenApiSymbolAtLine::Schema { name }) => {
+                let schema_pos = self.documents[document_index]
+                    .api_info
+                    .as_ref()
+                    .and_then(|info| {
+                        info.schemas
+                            .iter()
+                            .position(|(candidate, _)| candidate == &name)
+                    });
+                if let Some(pos) = schema_pos {
+                    self.preview_section = PreviewSection::Schemas;
+                    self.focused_schema = Some(name.clone());
+                    let document = &mut self.documents[document_index];
+                    document.collapsed_schemas.remove(&name);
+                    document.schema_display_limit = document.schema_display_limit.max(pos + 1);
+                    self.request_preview_scroll(PreviewScrollTarget::Schema(name));
+                }
+            }
+            None => {}
+        }
+    }
+
     pub(super) fn navigate_to_referring_operation(
         &mut self,
         document_id: u64,
@@ -591,6 +839,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.preview_section == PreviewSection::Schemas
+            && let Some(current_schema) = self.focused_schema.clone()
+        {
+            self.push_preview_nav_location(PreviewLocation::Schema {
+                document_id,
+                name: current_schema,
+            });
+        }
         let Some(document_index) = self.documents.iter().position(|document| document.id == document_id)
         else {
             return;
@@ -614,8 +870,10 @@ impl Workspace {
             document.selected_operation = index;
             document.expanded_operations.insert(index);
             document.collapsed_tags.remove(&tag);
+            document.endpoint_display_limit = document.endpoint_display_limit.max(index + 1);
             document.try_it_open = false;
         }
+        self.request_preview_scroll(PreviewScrollTarget::Operation(index));
         self.status = ui_text_with(
             &self.settings.ui_language,
             "Opened {method} {path} from its schema reference",
@@ -631,6 +889,33 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        match self.preview_section {
+            PreviewSection::Endpoints => {
+                if let Some(document) = self
+                    .documents
+                    .iter()
+                    .find(|document| document.id == document_id)
+                    && let Some(operation) = document.operations.get(document.selected_operation)
+                {
+                    self.push_preview_nav_location(PreviewLocation::Operation {
+                        document_id,
+                        operation_index: document.selected_operation,
+                        label: format!("{} {}", operation.method, operation.path),
+                    });
+                }
+            }
+            PreviewSection::Schemas => {
+                if let Some(current_schema) = self.focused_schema.clone()
+                    && current_schema != target
+                {
+                    self.push_preview_nav_location(PreviewLocation::Schema {
+                        document_id,
+                        name: current_schema,
+                    });
+                }
+            }
+            PreviewSection::History => {}
+        }
         self.operation_filter.update(cx, |state, cx| {
             state.set_value(String::new(), window, cx);
         });
@@ -638,7 +923,15 @@ impl Workspace {
         self.focused_schema = Some(target.clone());
         if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id) {
             document.collapsed_schemas.remove(&target);
+            if let Some(pos) = document.api_info.as_ref().and_then(|info| {
+                info.schemas
+                    .iter()
+                    .position(|(candidate, _)| candidate == &target)
+            }) {
+                document.schema_display_limit = document.schema_display_limit.max(pos + 1);
+            }
         }
+        self.request_preview_scroll(PreviewScrollTarget::Schema(target.clone()));
         self.status = ui_text_with(
             &self.settings.ui_language,
             "Opened schema definition for {target}",

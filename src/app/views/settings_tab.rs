@@ -443,6 +443,11 @@ impl Workspace {
         let vim_ctrl_workspace = vim_workspace.clone();
         let line_numbers_workspace = vim_workspace.clone();
         let workspace = vim_workspace.clone();
+        let highlight = self.editor_highlight_theme(cx);
+        let preview_style = super::editor_pane::editor_input_style(cx, false, &highlight);
+        self.settings_preview_editor.update(cx, |state, _| {
+            state.set_editor_style(preview_style);
+        });
         let theme = cx.theme();
 
         panel_card(theme)
@@ -573,7 +578,42 @@ impl Workspace {
                                             .w_full(),
                                     ),
                             ),
-                    ),
+                    )
+                    .child({
+                        let font_size = self.settings.editor_font_size as f32;
+                        let line_height =
+                            font_size * self.settings.editor_line_spacing_percent as f32 / 100.;
+                        let preview_height = (line_height * 8.0 + 20.0).clamp(150., 280.);
+                        v_flex()
+                            .w_full()
+                            .gap_1()
+                            .pt_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.muted_foreground)
+                                    .child(ui_text(&ui_language, "Live preview")),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(preview_height))
+                                    .rounded(theme.radius)
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        Editor::new(&self.settings_preview_editor)
+                                            .bordered(false)
+                                            .readonly(true)
+                                            .text_size(px(font_size))
+                                            .line_height(px(line_height))
+                                            .aria_label(ui_text(&ui_language, "Editor live preview"))
+                                            .size_full(),
+                                    ),
+                            )
+                    }),
             )
             .into_any_element()
     }
