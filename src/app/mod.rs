@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     api::{self, ApiInfo, AuthInput, Operation},
-    design::{breakpoint, chrome, motion, opacity},
+    design::{breakpoint, chrome, motion, opacity, space},
     formats::{
         convert_document, file_stem, language_for_path, language_from_string,
         language_from_string_checked,

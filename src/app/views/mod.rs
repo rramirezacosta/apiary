@@ -640,6 +640,7 @@ pub(crate) fn response_block(
 }
 
 mod overlays;
+mod document_tools;
 mod editor_pane;
 mod preview;
 mod problems;
@@ -648,3 +649,5 @@ mod settings_tab;
 mod status_bar;
 mod title_bar;
 mod welcome;
+
+pub(crate) use document_tools::{format_menu, toolbar_button};

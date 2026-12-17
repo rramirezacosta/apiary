@@ -153,25 +153,11 @@ impl Workspace {
                                             let menu_language = ui_language.clone();
                                             let current = document_language;
                                             move |menu, _, _| {
-                                                let json_workspace = workspace.clone();
-                                                let yaml_workspace = workspace.clone();
-                                                menu.item(
-                                                    PopupMenuItem::new(ui_text(&menu_language, "Convert to JSON"))
-                                                        .checked(current == "json")
-                                                        .on_click(move |_, window, app| {
-                                                            let _ = json_workspace.update(app, |this, cx| {
-                                                                this.convert_active("json", window, cx);
-                                                            });
-                                                        }),
-                                                )
-                                                .item(
-                                                    PopupMenuItem::new(ui_text(&menu_language, "Convert to YAML"))
-                                                        .checked(current == "yaml")
-                                                        .on_click(move |_, window, app| {
-                                                            let _ = yaml_workspace.update(app, |this, cx| {
-                                                                this.convert_active("yaml", window, cx);
-                                                            });
-                                                        }),
+                                                format_menu(
+                                                    menu,
+                                                    workspace.clone(),
+                                                    &menu_language,
+                                                    current,
                                                 )
                                             }
                                         }),
