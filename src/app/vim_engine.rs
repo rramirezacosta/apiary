@@ -165,6 +165,12 @@ impl VimEngine {
             insert: matches!(mode, Mode::Insert | Mode::Replace),
             visual: matches!(mode, Mode::Visual { .. }),
             visual_linewise: matches!(mode, Mode::Visual { kind: VisualKind::Line }),
+            cursor_offset: self.state.cursor_offset(),
+            cursor_style: if matches!(mode, Mode::Insert | Mode::Replace) {
+                VimCursorStyle::Bar
+            } else {
+                VimCursorStyle::Block
+            },
             indicator: mode.indicator(),
             showcmd: self.state.showcmd(),
             command_line: match mode {
@@ -201,10 +207,18 @@ pub(super) struct VimModeSummary {
     pub(super) insert: bool,
     pub(super) visual: bool,
     pub(super) visual_linewise: bool,
+    pub(super) cursor_offset: usize,
+    pub(super) cursor_style: VimCursorStyle,
     pub(super) indicator: &'static str,
     pub(super) showcmd: String,
     /// Active `:`/`/`/`?` prompt line, ready to display as-is.
     pub(super) command_line: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VimCursorStyle {
+    Block,
+    Bar,
 }
 
 /// Translate a GPUI keystroke into a vimcore key.
@@ -285,7 +299,7 @@ fn single_char_key(key: &str, modifiers: VimModifiers) -> Option<Key> {
 /// GPUI key names → the lowercase names vimcore's tables use.
 fn named_key(key: &str) -> Option<&'static str> {
     Some(match key {
-        "escape" => "escape",
+        "escape" | "esc" => "escape",
         "enter" => "enter",
         "backspace" => "backspace",
         "tab" => "tab",
@@ -721,6 +735,10 @@ mod tests {
             KeyKind::Named("escape".into())
         );
         assert_eq!(
+            keystroke_to_key(&stroke("esc")).unwrap().kind,
+            KeyKind::Named("escape".into())
+        );
+        assert_eq!(
             keystroke_to_key(&stroke("arrowleft")).unwrap().kind,
             KeyKind::Named("left".into())
         );
@@ -764,6 +782,51 @@ mod tests {
         assert_eq!(visual_range_for(text, 0, 1, VisualKind::Char), 0..2);
         assert_eq!(visual_range_for(text, 1, 0, VisualKind::Char), 0..2);
         assert_eq!(visual_range_for(text, 0, 4, VisualKind::Line), 0..8);
+    }
+
+    #[test]
+    fn cursor_style_tracks_normal_insert_replace_and_visual_modes() {
+        let mut s = Session::new("abc");
+        assert_eq!(s.engine.summary().cursor_style, super::VimCursorStyle::Block);
+
+        s.feed("i");
+        assert_eq!(s.last().summary.cursor_style, super::VimCursorStyle::Bar);
+        s.feed_key(Key::escape());
+        assert_eq!(s.last().summary.cursor_style, super::VimCursorStyle::Block);
+
+        s.feed("R");
+        assert_eq!(s.last().summary.cursor_style, super::VimCursorStyle::Bar);
+        s.feed_key(Key::escape());
+        assert_eq!(s.last().summary.cursor_style, super::VimCursorStyle::Block);
+
+        s.feed("v");
+        assert!(s.last().summary.visual);
+        assert_eq!(s.last().summary.cursor_style, super::VimCursorStyle::Block);
+        assert!(s.last().visual_range.is_some());
+        s.feed("l");
+        assert_eq!(s.last().summary.cursor_offset, 1);
+        assert!(s.last().visual_range.is_some());
+
+        s.feed_key(Key::escape());
+        s.feed("V");
+        assert!(s.last().summary.visual_linewise);
+        assert_eq!(s.last().summary.cursor_style, super::VimCursorStyle::Block);
+    }
+
+    #[test]
+    fn translated_escape_keystrokes_exit_insert_and_visual_modes() {
+        let mut s = Session::new("abc");
+        for escape in ["escape", "esc"] {
+            s.feed("i");
+            assert!(s.last().summary.insert);
+            s.feed_key(keystroke_to_key(&stroke(escape)).unwrap());
+            assert!(!s.last().summary.insert);
+
+            s.feed("v");
+            assert!(s.last().summary.visual);
+            s.feed_key(keystroke_to_key(&stroke(escape)).unwrap());
+            assert!(!s.last().summary.visual);
+        }
     }
 
     #[test]

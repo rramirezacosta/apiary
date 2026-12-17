@@ -2,9 +2,9 @@ use super::{
     append_bounded_chunk, atomic_write, auth_field_placeholders, auth_mode_label,
     auth_mode_value, is_preview_visible, matching_palette_commands,
     parameter_seed_value, relative_history_time, request_parameter_value,
-    request_url_preview, sample_stats, toggle_preview_layout, utc_date_from_timestamp, AppSettings,
-    PaneLayout, RequestHistoryEntry, SettingsFeedback, EDITOR_FONT_SIZE_MIN,
-    EDITOR_LINE_SPACING_MAX, SAMPLE_DOCUMENT,
+    request_url_preview, sample_stats, should_send_escape_to_vim, toggle_preview_layout,
+    utc_date_from_timestamp, AppSettings, PaneLayout, RequestHistoryEntry, SettingsFeedback,
+    EDITOR_FONT_SIZE_MIN, EDITOR_LINE_SPACING_MAX, SAMPLE_DOCUMENT,
 };
 use super::settings::{bounded_setting_value, normalize_settings};
 use crate::api::Operation;
@@ -62,6 +62,13 @@ fn preview_toggle_tracks_actual_visibility_across_layouts() {
         toggle_preview_layout(PaneLayout::Split, true, false, true),
         (PaneLayout::Preview, true)
     );
+}
+
+#[test]
+fn escape_is_sent_to_vim_only_when_no_overlay_is_open() {
+    assert!(should_send_escape_to_vim(true, false));
+    assert!(!should_send_escape_to_vim(true, true));
+    assert!(!should_send_escape_to_vim(false, false));
 }
 
 #[test]

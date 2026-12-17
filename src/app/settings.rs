@@ -264,6 +264,10 @@ impl Workspace {
             self.settings.vim_mode = !self.settings.vim_mode;
             for document in &mut self.documents {
                 document.vim_engine = VimEngine::new(&self.vim_globals);
+                let text = document.editor.read(cx).value().to_string();
+                let position = document.editor.read(cx).cursor_position();
+                let cursor_offset = vim_engine::position_to_byte_offset(&text, position);
+                document.vim_engine.sync_cursor(&text, cursor_offset);
             }
             save_settings(&self.settings);
             self.status = if self.settings.vim_mode {

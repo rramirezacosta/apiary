@@ -171,6 +171,10 @@ enum PaneLayout {
     Preview,
 }
 
+fn should_send_escape_to_vim(vim_mode: bool, overlay_open: bool) -> bool {
+    vim_mode && !overlay_open
+}
+
 fn is_preview_visible(
     pane_layout: PaneLayout,
     show_preview: bool,
@@ -1164,10 +1168,13 @@ impl Workspace {
     fn on_dismiss_overlay(
         &mut self,
         _: &DismissOverlay,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.command_palette_open || self.shortcuts_open {
+        let overlay_open = self.command_palette_open || self.shortcuts_open;
+        if should_send_escape_to_vim(self.settings.vim_mode, overlay_open) {
+            self.on_vim_escape(window, cx);
+        } else if overlay_open {
             self.command_palette_open = false;
             self.shortcuts_open = false;
             cx.notify();

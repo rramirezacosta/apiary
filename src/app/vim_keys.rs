@@ -31,21 +31,35 @@ impl Workspace {
         if !self.settings.vim_mode {
             return;
         }
-        self.vimcore_key_down(event, window, cx);
+        if matches!(event.keystroke.key.as_str(), "escape" | "esc") {
+            return;
+        }
+        self.vimcore_key_down(&event.keystroke, window, cx);
+    }
+
+    pub(super) fn on_vim_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.settings.vim_mode {
+            return;
+        }
+        let escape = Keystroke {
+            key: "escape".to_string(),
+            ..Default::default()
+        };
+        self.vimcore_key_down(&escape, window, cx);
     }
 
     /// Feed the key through the engine, then mirror its text, cursor and
     /// selection back into the editor.
     fn vimcore_key_down(
         &mut self,
-        event: &KeyDownEvent,
+        keystroke: &Keystroke,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some((editor, text, line, column)) = self.vim_editor_context(cx) else {
             return;
         };
-        let Some(key) = vim_engine::keystroke_to_key(&event.keystroke) else {
+        let Some(key) = vim_engine::keystroke_to_key(keystroke) else {
             return;
         };
         let cursor_offset = vim_engine::position_to_byte_offset(
@@ -86,7 +100,7 @@ impl Workspace {
         engine.set_viewport(Some((first_line, last_line)));
         engine.set_clipboard_read(clipboard);
         engine.set_buffer_name(buffer_name);
-        if vim_engine::insert_mode_chord_passthrough(engine.summary().insert, &event.keystroke) {
+        if vim_engine::insert_mode_chord_passthrough(engine.summary().insert, keystroke) {
             // Insert-mode chords (Ctrl-r redo, Ctrl-a select all, ...) stay
             // with the editor.
             return;
