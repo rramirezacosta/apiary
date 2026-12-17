@@ -80,7 +80,7 @@ pub(crate) mod breakpoint {
     pub const TOOLBAR_OVERFLOW: f32 = 360.;
 }
 
-/// Centered overlay surfaces (command palette, shortcuts dialog).
+/// Centered overlay surfaces (keyboard-shortcuts dialog).
 pub(crate) mod overlay {
     /// Width of the overlay panel.
     pub const WIDTH: f32 = 520.;

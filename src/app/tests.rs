@@ -1,6 +1,6 @@
 use super::{
     append_bounded_chunk, atomic_write, auth_field_placeholders, auth_mode_label,
-    auth_mode_value, is_preview_visible, matching_palette_commands,
+    auth_mode_value, is_preview_visible,
     parameter_seed_value, relative_history_time, request_parameter_value,
     request_url_preview, sample_stats, should_send_escape_to_vim, toggle_preview_layout,
     utc_date_from_timestamp, AppSettings, PaneLayout, RequestHistoryEntry, SettingsFeedback,
@@ -56,37 +56,6 @@ fn save_button_stays_actionable_whenever_save_would_do_real_work() {
         save_button_state(false, true, true, false),
         SaveButtonState::Saved
     );
-}
-
-#[test]
-fn command_palette_filters_case_insensitively_and_handles_empty_results() {
-    assert_eq!(
-        matching_palette_commands("").len(),
-        super::PaletteCommand::ALL.len()
-    );
-    assert_eq!(
-        matching_palette_commands(" TOGGLE PREVIEW "),
-        vec![super::PaletteCommand::TogglePreview]
-    );
-    assert!(matching_palette_commands("not a command").is_empty());
-    // Subsequence matching keeps the palette useful for abbreviations.
-    assert!(
-        matching_palette_commands("fmt").contains(&super::PaletteCommand::Format)
-    );
-    // Results are grouped by section, so section order defines list order.
-    let commands = matching_palette_commands("");
-    let sections = commands
-        .iter()
-        .map(|command| command.section())
-        .collect::<Vec<_>>();
-    let mut sorted = sections.clone();
-    sorted.sort_by_key(|section| {
-        super::PaletteSection::ALL
-            .iter()
-            .position(|candidate| candidate == section)
-            .unwrap_or(0)
-    });
-    assert_eq!(sections, sorted);
 }
 
 #[test]
@@ -782,8 +751,8 @@ fn renders_workspace_snapshots_inner() {
 
         // The dominant pixel must be one of the theme's main surfaces,
         // proving the preset was actually applied to this render. Overlay
-        // frames (the command palette) intentionally dim the surface.
-        let expect_surface = !name.starts_with("command-palette");
+        // frames intentionally dim the surface.
+        let expect_surface = !name.starts_with("shortcuts-overlay");
         let config = preset.config();
         let mut expected = Vec::new();
         if let Some(background) = config.colors.background.as_deref().and_then(parse_rgb_hex) {
@@ -840,7 +809,7 @@ fn renders_workspace_snapshots_inner() {
     let client = reqwest::Client::new();
     std::fs::create_dir_all("target/ui-snapshots").expect("snapshot dir");
 
-    // Welcome screen, wide and narrow, in two themes.
+    // Welcome screen and title bar, wide and narrow, in two themes.
     capture(
         &mut cx,
         "welcome-vscode-dark",
@@ -938,33 +907,16 @@ fn renders_workspace_snapshots_inner() {
         },
     );
 
-    // Command palette overlay.
+    // Keyboard shortcuts overlay.
     capture(
         &mut cx,
-        "command-palette-tokyo-night",
+        "shortcuts-overlay-tokyo-night",
         (1440., 900.),
         ThemePreset::TokyoNight,
         &runtime,
         &client,
         |workspace, _, _| {
-            workspace.command_palette_open = true;
-        },
-    );
-
-    // Command palette with a query and a keyboard selection.
-    capture(
-        &mut cx,
-        "command-palette-query-tokyo-night",
-        (1440., 900.),
-        ThemePreset::TokyoNight,
-        &runtime,
-        &client,
-        |workspace, window, cx| {
-            workspace.command_palette_open = true;
-            workspace.palette_selected = 1;
-            workspace.command_palette_input.update(cx, |input, cx| {
-                input.set_value("save", window, cx);
-            });
+            workspace.shortcuts_open = true;
         },
     );
 

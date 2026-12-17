@@ -1,4 +1,4 @@
-//! Application title bar: tabs, command palette entry, menus and window controls.
+//! Application title bar: tabs, menus and window controls.
 
 use super::*;
 
@@ -26,54 +26,7 @@ impl Workspace {
         let ui_language = self.settings.ui_language.clone();
         let menu_language = ui_language.clone();
         let window_corners = window_corner_radii(window, cx);
-        let modifier_label = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
-        let palette_shortcut = format!(
-            "{modifier_label}{}",
-            shortcut_display(shortcut_key::COMMAND_PALETTE)
-        );
-        let palette_hover_bg = cx.theme().list_hover;
         let tab_border = cx.theme().border;
-        let command_palette_button = div()
-            .id("show-command-palette")
-            .flex_none()
-            .h(px(chrome::CONTROL))
-            .flex()
-            .items_center()
-            .gap_2()
-            .rounded(cx.theme().radius_lg)
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().muted)
-            .cursor_pointer()
-            .aria_label(ui_text(&ui_language, "Command palette"))
-            .hover(move |this| this.bg(palette_hover_bg))
-            .child(
-                Icon::new(assets::IconName::Search)
-                    .flex_none()
-                    .xsmall()
-                    .text_color(cx.theme().muted_foreground),
-            )
-            .when(narrow_window, |this| {
-                this.w(px(chrome::CONTROL)).px_1().justify_center()
-            })
-            .when(!narrow_window, |this| {
-                this.w(px(230.))
-                    .px_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(ui_text(&ui_language, "Search commands…")),
-                    )
-                    .child(Kbd::label(palette_shortcut.clone()))
-            })
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.on_show_command_palette(&ShowCommandPalette, window, cx);
-            }))
-            .into_any_element();
         let actions_menu = Button::new("actions-menu")
             .icon(assets::IconName::Menu)
             .tooltip(ui_text(&ui_language, "Actions"))
@@ -447,7 +400,6 @@ impl Workspace {
                 h_flex()
                     .items_center()
                     .gap_1()
-                    .child(command_palette_button)
                     .child(actions_menu)
             )
         } else {
@@ -461,7 +413,6 @@ impl Workspace {
                 h_flex()
                     .items_center()
                     .gap_1()
-                    .child(command_palette_button)
                     .child(
                         Button::new("toggle-preview-titlebar")
                             .icon(if preview_visible {

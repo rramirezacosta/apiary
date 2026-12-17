@@ -163,7 +163,6 @@ actions!(apiary, [
     ShowSettings,
     LoadSample,
     ShowAbout,
-    ShowCommandPalette,
     DismissOverlay,
     ShowShortcuts,
     FocusEditorPane,
@@ -240,8 +239,19 @@ mod shortcut_key {
     pub const VALIDATE: &str = "alt-v";
     pub const SEARCH: &str = "f";
     pub const TOGGLE_PREVIEW: &str = "alt-p";
-    pub const COMMAND_PALETTE: &str = "shift-p";
 }
+
+const SHORTCUT_ROWS: [(&str, &str); 9] = [
+    ("New document", shortcut_key::NEW_DOCUMENT),
+    ("Open file", shortcut_key::OPEN_FILE),
+    ("Save", shortcut_key::SAVE),
+    ("Save as", shortcut_key::SAVE_AS),
+    ("Format document", shortcut_key::FORMAT),
+    ("Search document", shortcut_key::SEARCH),
+    ("Validate API", shortcut_key::VALIDATE),
+    ("Close document", shortcut_key::CLOSE_DOCUMENT),
+    ("Toggle preview", shortcut_key::TOGGLE_PREVIEW),
+];
 
 /// Human-readable form of a binding suffix: `shift-s` → `Shift+S`.
 fn shortcut_display(keys: &str) -> String {
@@ -255,193 +265,6 @@ fn shortcut_display(keys: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("+")
-}
-
-/// Groups shown in the command palette, in display order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PaletteSection {
-    Document,
-    View,
-    Navigation,
-    Help,
-}
-
-impl PaletteSection {
-    const ALL: [Self; 4] = [Self::Document, Self::View, Self::Navigation, Self::Help];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Document => "Document",
-            Self::View => "View",
-            Self::Navigation => "Navigation",
-            Self::Help => "Help",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PaletteCommand {
-    NewDocument,
-    OpenFile,
-    OpenUrl,
-    Save,
-    SaveAs,
-    ConvertToJson,
-    ConvertToYaml,
-    Format,
-    SearchDocument,
-    FindAndReplace,
-    ValidateDocument,
-    ValidateRemote,
-    CloseDocument,
-    ToggleProblems,
-    TogglePreview,
-    FocusEditor,
-    FocusPreview,
-    SplitView,
-    ToggleVimMode,
-    ToggleTheme,
-    Settings,
-    LoadSample,
-    Shortcuts,
-}
-
-impl PaletteCommand {
-    const ALL: [Self; 23] = [
-        Self::NewDocument,
-        Self::OpenFile,
-        Self::OpenUrl,
-        Self::Save,
-        Self::SaveAs,
-        Self::ConvertToJson,
-        Self::ConvertToYaml,
-        Self::Format,
-        Self::SearchDocument,
-        Self::FindAndReplace,
-        Self::ValidateDocument,
-        Self::ValidateRemote,
-        Self::CloseDocument,
-        Self::ToggleProblems,
-        Self::TogglePreview,
-        Self::FocusEditor,
-        Self::FocusPreview,
-        Self::SplitView,
-        Self::ToggleVimMode,
-        Self::ToggleTheme,
-        Self::Settings,
-        Self::LoadSample,
-        Self::Shortcuts,
-    ];
-
-    fn section(self) -> PaletteSection {
-        match self {
-            Self::NewDocument
-            | Self::OpenFile
-            | Self::OpenUrl
-            | Self::Save
-            | Self::SaveAs
-            | Self::ConvertToJson
-            | Self::ConvertToYaml
-            | Self::Format
-            | Self::SearchDocument
-            | Self::FindAndReplace
-            | Self::ValidateDocument
-            | Self::ValidateRemote
-            | Self::CloseDocument => PaletteSection::Document,
-            Self::ToggleProblems
-            | Self::TogglePreview
-            | Self::FocusEditor
-            | Self::FocusPreview
-            | Self::SplitView
-            | Self::ToggleVimMode
-            | Self::ToggleTheme => PaletteSection::View,
-            Self::Settings | Self::LoadSample => PaletteSection::Navigation,
-            Self::Shortcuts => PaletteSection::Help,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::NewDocument => "New document",
-            Self::OpenFile => "Open file",
-            Self::OpenUrl => "Open URL",
-            Self::Save => "Save",
-            Self::SaveAs => "Save as",
-            Self::ConvertToJson => "Convert to JSON",
-            Self::ConvertToYaml => "Convert to YAML",
-            Self::Format => "Format document",
-            Self::SearchDocument => "Search document",
-            Self::FindAndReplace => "Find and replace",
-            Self::ValidateDocument => "Validate API",
-            Self::ValidateRemote => "Validate with remote references",
-            Self::CloseDocument => "Close document",
-            Self::ToggleProblems => "Toggle problems",
-            Self::TogglePreview => "Toggle preview",
-            Self::FocusEditor => "Focus editor",
-            Self::FocusPreview => "Focus preview",
-            Self::SplitView => "Split view",
-            Self::ToggleVimMode => "Toggle Vim mode",
-            Self::ToggleTheme => "Toggle theme",
-            Self::Settings => "Settings",
-            Self::LoadSample => "Load Pet Store sample",
-            Self::Shortcuts => "Keyboard shortcuts",
-        }
-    }
-
-    fn shortcut(self) -> Option<&'static str> {
-        match self {
-            Self::NewDocument => Some(shortcut_key::NEW_DOCUMENT),
-            Self::OpenFile => Some(shortcut_key::OPEN_FILE),
-            Self::Save => Some(shortcut_key::SAVE),
-            Self::SaveAs => Some(shortcut_key::SAVE_AS),
-            Self::Format => Some(shortcut_key::FORMAT),
-            Self::SearchDocument => Some(shortcut_key::SEARCH),
-            Self::ValidateDocument => Some(shortcut_key::VALIDATE),
-            Self::CloseDocument => Some(shortcut_key::CLOSE_DOCUMENT),
-            Self::TogglePreview => Some(shortcut_key::TOGGLE_PREVIEW),
-            _ => None,
-        }
-    }
-
-    /// Why the command cannot run right now, if it cannot.
-    fn disabled_reason(self, workspace: &Workspace) -> Option<&'static str> {
-        let needs_document = matches!(
-            self,
-            Self::Save
-                | Self::SaveAs
-                | Self::ConvertToJson
-                | Self::ConvertToYaml
-                | Self::Format
-                | Self::SearchDocument
-                | Self::FindAndReplace
-                | Self::ValidateDocument
-                | Self::ValidateRemote
-                | Self::CloseDocument
-        );
-        if needs_document && workspace.welcome_screen {
-            Some("No document is open")
-        } else {
-            None
-        }
-    }
-}
-
-/// Case-insensitive subsequence match: every query character must appear in
-/// the label in order. Falls back naturally to substring behaviour.
-fn fuzzy_match(query: &str, label: &str) -> bool {
-    let mut haystack = label.chars().flat_map(char::to_lowercase);
-    query
-        .chars()
-        .flat_map(char::to_lowercase)
-        .all(|needle| haystack.any(|hay| hay == needle))
-}
-
-fn matching_palette_commands(query: &str) -> Vec<PaletteCommand> {
-    let query = query.trim();
-    PaletteCommand::ALL
-        .into_iter()
-        .filter(|command| query.is_empty() || fuzzy_match(query, command.label()))
-        .collect()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -650,10 +473,6 @@ pub struct Workspace {
     diagnostics_open: bool,
     request_validation_message: String,
     focused_schema: Option<String>,
-    command_palette_input: Entity<InputState>,
-    command_palette_open: bool,
-    /// Highlighted row in the command palette, clamped to the match list.
-    palette_selected: usize,
     shortcuts_open: bool,
     pane_layout: PaneLayout,
     welcome_screen: bool,
@@ -1028,7 +847,6 @@ pub(crate) fn install_application_commands(cx: &mut App) {
         KeyBinding::new(if modifier == "cmd" { "cmd-alt-v" } else { "ctrl-alt-v" }, ValidateDocument, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(if modifier == "cmd" { "cmd-f" } else { "ctrl-f" }, SearchDocument, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(if modifier == "cmd" { "cmd-alt-p" } else { "ctrl-alt-p" }, TogglePreview, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(if modifier == "cmd" { "cmd-shift-p" } else { "ctrl-shift-p" }, ShowCommandPalette, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("escape", DismissOverlay, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("left", VimVisualLeft, Some("Editor && ApiaryVimVisual")),
         KeyBinding::new("right", VimVisualRight, Some("Editor && ApiaryVimVisual")),
@@ -1134,16 +952,13 @@ impl Workspace {
             InputState::new(window, cx)
                 .placeholder(format!("{}%", settings.editor_line_spacing_percent))
         });
-        let palette_placeholder = ui_text(&ui_language, "Search commands…");
-        let command_palette_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(palette_placeholder));
         let workspace_main_state = cx.new(|_| ResizableState::default());
         let workspace_main_observation = cx.observe(&workspace_main_state, |_, _, cx| cx.notify());
         let request_main_state = cx.new(|_| ResizableState::default());
         let request_main_observation =
             cx.observe(&request_main_state, |_, _, cx| cx.notify());
         let (watch_sender, mut watch_receiver) = tokio::sync::mpsc::unbounded_channel();
-        let file_watcher = notify::RecommendedWatcher::new(
+        let mut file_watcher = notify::RecommendedWatcher::new(
             move |result: notify::Result<notify::Event>| {
                 if let Ok(event) = result {
                     for path in event.paths {
@@ -1188,9 +1003,6 @@ impl Workspace {
             diagnostics_open: false,
             request_validation_message: String::new(),
             focused_schema: None,
-            command_palette_input,
-            command_palette_open: false,
-            palette_selected: 0,
             shortcuts_open: false,
             pane_layout: PaneLayout::Split,
             welcome_screen: false,
@@ -1375,41 +1187,22 @@ impl Workspace {
         self.validate_active(true, cx);
     }
 
-    fn on_show_command_palette(
-        &mut self,
-        _: &ShowCommandPalette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.shortcuts_open = false;
-        self.command_palette_open = true;
-        self.palette_selected = 0;
-        self.command_palette_input.update(cx, |input, cx| {
-            input.set_value(String::new(), window, cx);
-            input.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-
     fn on_dismiss_overlay(
         &mut self,
         _: &DismissOverlay,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let overlay_open = self.command_palette_open || self.shortcuts_open;
+        let overlay_open = self.shortcuts_open;
         if should_send_escape_to_vim(self.settings.vim_mode, overlay_open) {
             self.on_vim_escape(window, cx);
         } else if overlay_open {
-            self.command_palette_open = false;
             self.shortcuts_open = false;
             cx.notify();
         }
     }
 
     fn on_show_shortcuts(&mut self, _: &ShowShortcuts, _: &mut Window, cx: &mut Context<Self>) {
-        self.command_palette_open = false;
         self.shortcuts_open = true;
         cx.notify();
     }
@@ -1433,68 +1226,6 @@ impl Workspace {
         self.status = "Split view enabled".to_string();
         cx.notify();
     }
-
-    fn run_palette_command(
-        &mut self,
-        command: PaletteCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.command_palette_open = false;
-        self.shortcuts_open = false;
-        match command {
-            PaletteCommand::NewDocument => self.new_document(window, cx),
-            PaletteCommand::OpenFile => self.open_file_dialog(window, cx),
-            PaletteCommand::OpenUrl => self.open_url_dialog(window, cx),
-            PaletteCommand::Save => {
-                self.save_active(window, cx);
-            }
-            PaletteCommand::SaveAs => {
-                self.save_as(window, cx);
-            }
-            PaletteCommand::Format => self.format_active(window, cx),
-            PaletteCommand::ConvertToJson => self.convert_active("json", window, cx),
-            PaletteCommand::ConvertToYaml => self.convert_active("yaml", window, cx),
-            PaletteCommand::SearchDocument => {
-                self.on_search_document(&SearchDocument, window, cx)
-            }
-            PaletteCommand::FindAndReplace => {
-                if let Some(editor) = self.active().map(|document| document.editor.clone()) {
-                    editor.update(cx, |state, cx| {
-                        state.open_search(true, cx);
-                    });
-                }
-            }
-            PaletteCommand::ValidateDocument => self.validate_active(false, cx),
-            PaletteCommand::ValidateRemote => self.validate_active(true, cx),
-            PaletteCommand::CloseDocument => self.close_active(window, cx),
-            PaletteCommand::ToggleVimMode => self.on_toggle_vim_mode(window, cx),
-            PaletteCommand::TogglePreview => self.on_toggle_preview(&TogglePreview, window, cx),
-            PaletteCommand::FocusEditor => {
-                self.pane_layout = PaneLayout::Editor;
-                self.status = "Editor focus enabled".to_string();
-            }
-            PaletteCommand::FocusPreview => {
-                self.pane_layout = PaneLayout::Preview;
-                self.status = "Preview focus enabled".to_string();
-            }
-            PaletteCommand::SplitView => {
-                self.pane_layout = PaneLayout::Split;
-                self.settings.show_preview = true;
-                save_settings(&self.settings);
-                self.status = "Split view enabled".to_string();
-            }
-            PaletteCommand::ToggleProblems => {
-                self.diagnostics_open = !self.diagnostics_open;
-            }
-            PaletteCommand::ToggleTheme => self.on_toggle_theme(&ToggleTheme, window, cx),
-            PaletteCommand::Settings => self.on_show_settings(&ShowSettings, window, cx),
-            PaletteCommand::LoadSample => self.on_load_sample(&LoadSample, window, cx),
-            PaletteCommand::Shortcuts => self.shortcuts_open = true,
-        }
-        cx.notify();
-    }
-
 
     fn on_toggle_preview(&mut self, _: &TogglePreview, window: &mut Window, cx: &mut Context<Self>) {
         let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
@@ -1643,7 +1374,7 @@ impl Render for Workspace {
         let editor_visible = self.pane_layout != PaneLayout::Preview;
 
 
-        let command_overlay = self.render_command_overlay(cx);
+        let shortcuts_overlay = self.render_shortcuts_overlay(cx);
 
         let pane_switcher = h_flex()
             .w_full()
@@ -1741,7 +1472,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_toggle_theme))
             .on_action(cx.listener(Self::on_show_settings))
             .on_action(cx.listener(Self::on_about))
-            .on_action(cx.listener(Self::on_show_command_palette))
             .on_action(cx.listener(Self::on_dismiss_overlay))
             .on_action(cx.listener(Self::on_show_shortcuts))
             .on_action(cx.listener(Self::on_focus_editor_pane))
@@ -1918,7 +1648,7 @@ impl Render for Workspace {
             )
             .child(self.render_status_bar(window, cx));
 
-        root.when(self.command_palette_open || self.shortcuts_open, |this| {
+        root.when(self.shortcuts_open, |this| {
             this.child(
                 div()
                     .absolute()
@@ -1931,7 +1661,7 @@ impl Render for Workspace {
                     .items_start()
                     .pt(px(54.))
                     .bg(rgba(0x00000066))
-                    .child(command_overlay),
+                    .child(shortcuts_overlay),
             )
         })
     }

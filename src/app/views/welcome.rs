@@ -313,7 +313,6 @@ impl Workspace {
                             .gap_1()
                             .pt_1()
                             .children([
-                                "Tip: use the command palette to find actions quickly.",
                                 "Tip: drag a file into this window to open it.",
                             ].into_iter().map(|tip| {
                                 h_flex()
