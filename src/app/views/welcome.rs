@@ -175,8 +175,25 @@ impl Workspace {
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
                                             .child(format!(
-                                                "{} endpoints · {} schemas",
-                                                sample_operations, sample_schemas
+                                                "{} {} · {} {}",
+                                                sample_operations,
+                                                ui_text(
+                                                    &ui_language,
+                                                    if sample_operations == 1 {
+                                                        "endpoint"
+                                                    } else {
+                                                        "endpoints"
+                                                    },
+                                                ),
+                                                sample_schemas,
+                                                ui_text(
+                                                    &ui_language,
+                                                    if sample_schemas == 1 {
+                                                        "schema"
+                                                    } else {
+                                                        "schemas"
+                                                    },
+                                                ),
                                             )),
                                     )
                                     .child(
