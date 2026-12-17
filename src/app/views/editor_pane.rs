@@ -524,7 +524,7 @@ impl Workspace {
                     .small()
                     .accessibility_label(ui_text(&ui_language, "More document actions"))
                     .tooltip(ui_text(&ui_language, "More document actions"))
-                    .dropdown_menu_with_anchor(Anchor::BottomLeft, {
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, {
                         let workspace = workspace_entity.clone();
                         let menu_language = ui_language.clone();
                         move |menu, _, _| {
@@ -598,7 +598,7 @@ impl Workspace {
                 );
                 let validate_control = DropdownButton::new("editor-validate-menu")
                     .button(validate_button)
-                    .dropdown_menu_with_anchor(Anchor::BottomLeft, {
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, {
                         let workspace = workspace_entity.clone();
                         let menu_language = ui_language.clone();
                         move |menu, _, _| {
@@ -648,7 +648,7 @@ impl Workspace {
                 );
                 let search_control = DropdownButton::new("editor-search-menu")
                     .button(search_button)
-                    .dropdown_menu_with_anchor(Anchor::BottomLeft, {
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, {
                         let workspace = workspace_entity.clone();
                         let menu_language = ui_language.clone();
                         move |menu, _, _| {
