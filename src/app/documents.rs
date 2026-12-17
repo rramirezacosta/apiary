@@ -2,6 +2,36 @@
 
 use super::*;
 
+/// How the toolbar Save control should present for the active document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SaveButtonState {
+    /// Unsaved edits: emphasized, always labeled.
+    Dirty,
+    /// Clean, but saving still does something meaningful (untitled document,
+    /// extension/format mismatch, or a pending external change).
+    Actionable,
+    /// Clean and saved: subdued, not actionable.
+    Saved,
+}
+
+/// Decides the Save control's presentation from the document's state. Save
+/// must stay available whenever `save_active` would do real work: it routes
+/// to Save As for untitled or extension-mismatched documents.
+pub(super) fn save_button_state(
+    dirty: bool,
+    has_path: bool,
+    extension_matches: bool,
+    external_change: bool,
+) -> SaveButtonState {
+    if dirty {
+        SaveButtonState::Dirty
+    } else if !has_path || !extension_matches || external_change {
+        SaveButtonState::Actionable
+    } else {
+        SaveButtonState::Saved
+    }
+}
+
 impl Workspace {
     pub(super) fn add_document(
         &mut self,
@@ -83,8 +113,9 @@ impl Workspace {
             collapsed_schemas: HashSet::new(),
             collapsed_schema_nodes: HashSet::new(),
             schema_display_limit: SCHEMA_PAGE_SIZE,
+            endpoint_display_limit: ENDPOINT_PAGE_SIZE,
             validation_generation: 0,
-            validation_pending: false,
+            validation_state: ValidationState::default(),
             _subscription: subscription,
             _observation: observation,
         });
@@ -114,7 +145,14 @@ impl Workspace {
         if let Some(watcher) = self.file_watcher.as_mut() {
             if let Err(error) = watcher.watch(&directory, notify::RecursiveMode::NonRecursive) {
                 self.watched_directories.remove(&directory);
-                self.status = format!("Could not watch {}: {error}", directory.display());
+                self.status = ui_text_with(
+                    &self.settings.ui_language,
+                    "Could not watch {directory}: {error}",
+                    &[
+                        ("{directory}", &directory.display().to_string()),
+                        ("{error}", &error.to_string()),
+                    ],
+                );
             }
         }
     }
@@ -178,7 +216,11 @@ impl Workspace {
         }
         document.external_change = true;
         let title = document.title.clone();
-        self.status = format!("{title} changed on disk; choose whether to reload");
+        self.status = ui_text_with(
+            &self.settings.ui_language,
+            "{title} changed on disk; choose whether to reload",
+            &[("{title}", &title)],
+        );
         cx.notify();
     }
 
@@ -199,7 +241,14 @@ impl Workspace {
         let contents = match fs::read_to_string(&path) {
             Ok(contents) => contents,
             Err(error) => {
-                self.status = format!("Could not reload {}: {error}", path.display());
+                self.status = ui_text_with(
+                    &self.settings.ui_language,
+                    "Could not reload {path}: {error}",
+                    &[
+                        ("{path}", &path.display().to_string()),
+                        ("{error}", &error.to_string()),
+                    ],
+                );
                 cx.notify();
                 return;
             }
@@ -217,7 +266,11 @@ impl Workspace {
         }
         self.set_document_diagnostics(document_id, Vec::new(), cx);
         self.persist_drafts(cx);
-        self.status = format!("Reloaded {}", path.display());
+        self.status = ui_text_with(
+            &self.settings.ui_language,
+            "Reloaded {path}",
+            &[("{path}", &path.display().to_string())],
+        );
         cx.notify();
     }
 
@@ -253,7 +306,7 @@ impl Workspace {
             return;
         };
         document.validation_generation += 1;
-        document.validation_pending = true;
+        document.validation_state = ValidationState::Pending;
         let generation = document.validation_generation;
         let source = document.editor.read(cx).value().to_string();
         let format = if document.language == "json" {
@@ -264,7 +317,7 @@ impl Workspace {
         let path = document.path.clone();
         let validation_limit = self.settings.validation_limit_mb.saturating_mul(1024 * 1024);
         if source.len() > validation_limit {
-            document.validation_pending = false;
+            document.validation_state = ValidationState::Skipped;
             document.spec_document = None;
             document.api_info = None;
             document.operations.clear();
@@ -317,7 +370,11 @@ impl Workspace {
             if document.validation_generation != generation {
                 return;
             }
-            document.validation_pending = false;
+            document.validation_state = if analysis.diagnostics.is_empty() {
+                ValidationState::Valid
+            } else {
+                ValidationState::Problems
+            };
             let next_api_info = analysis.value.as_ref().map(api::api_info);
             if let Some(next_api_info) = &next_api_info {
                 for (schema_name, _) in &next_api_info.schemas {
@@ -398,9 +455,13 @@ impl Workspace {
         }
         self.set_document_diagnostics(document_id, diagnostics, cx);
         self.status = if problem_count == 0 {
-            "OpenAPI document is valid".to_string()
+            ui_text(&self.settings.ui_language, "OpenAPI document is valid")
         } else {
-            format!("OpenAPI validation found {problem_count} problem(s)")
+            ui_text_with(
+                &self.settings.ui_language,
+                "OpenAPI validation found {count} problem(s)",
+                &[("{count}", &problem_count.to_string())],
+            )
         };
         cx.notify();
     }
@@ -417,7 +478,7 @@ impl Workspace {
             .find(|document| document.id == document_id)
             && document.validation_generation == generation
         {
-            document.validation_pending = false;
+            document.validation_state = ValidationState::Failed;
         }
         cx.notify();
     }
@@ -472,6 +533,16 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn show_more_endpoints(&mut self, document_id: u64, cx: &mut Context<Self>) {
+        if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
+        {
+            document.endpoint_display_limit = document
+                .endpoint_display_limit
+                .saturating_add(ENDPOINT_PAGE_SIZE);
+        }
+        cx.notify();
+    }
+
     pub(super) fn toggle_schema_node(&mut self, document_id: u64, node_key: String, cx: &mut Context<Self>) {
         if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
         {
@@ -514,7 +585,11 @@ impl Workspace {
             document.collapsed_tags.remove(&tag);
             document.try_it_open = false;
         }
-        self.status = format!("Opened {method} {path} from its schema reference");
+        self.status = ui_text_with(
+            &self.settings.ui_language,
+            "Opened {method} {path} from its schema reference",
+            &[("{method}", &method), ("{path}", &path)],
+        );
         cx.notify();
     }
 
@@ -533,7 +608,11 @@ impl Workspace {
         if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id) {
             document.collapsed_schemas.remove(&target);
         }
-        self.status = format!("Opened schema definition for {target}");
+        self.status = ui_text_with(
+            &self.settings.ui_language,
+            "Opened schema definition for {target}",
+            &[("{target}", &target)],
+        );
         cx.notify();
     }
 
@@ -542,7 +621,14 @@ impl Workspace {
         let contents = match fs::read_to_string(path) {
             Ok(contents) => contents,
             Err(error) => {
-                self.status = format!("Could not open {}: {error}", path.display());
+                self.status = ui_text_with(
+                    &self.settings.ui_language,
+                    "Could not open {path}: {error}",
+                    &[
+                        ("{path}", &path.display().to_string()),
+                        ("{error}", &error.to_string()),
+                    ],
+                );
                 cx.notify();
                 return;
             }
@@ -562,7 +648,11 @@ impl Workspace {
             cx,
         );
         self.add_recent_file(path.to_path_buf());
-        self.status = format!("Opened {}", path.display());
+        self.status = ui_text_with(
+            &self.settings.ui_language,
+            "Opened {path}",
+            &[("{path}", &path.display().to_string())],
+        );
         self.persist_workspace();
     }
 
@@ -635,14 +725,25 @@ impl Workspace {
                 document.editor.update(cx, |state, cx| state.set_highlighter(language, cx));
                 self.add_recent_file(path.clone());
                 self.watch_path(&path);
-                self.status = format!("Saved {}", path.display());
+                self.status = ui_text_with(
+                    &self.settings.ui_language,
+                    "Saved {path}",
+                    &[("{path}", &path.display().to_string())],
+                );
                 self.persist_workspace();
                 self.persist_drafts(cx);
                 cx.notify();
                 true
             }
             Err(error) => {
-                self.status = format!("Could not save {}: {error}", path.display());
+                self.status = ui_text_with(
+                    &self.settings.ui_language,
+                    "Could not save {path}: {error}",
+                    &[
+                        ("{path}", &path.display().to_string()),
+                        ("{error}", &error.to_string()),
+                    ],
+                );
                 cx.notify();
                 false
             }
@@ -656,7 +757,11 @@ impl Workspace {
         };
         let source = document.editor.read(cx).value().to_string();
         let Some(contents) = convert_document(&source, target) else {
-            self.status = format!("Cannot export invalid {} as {target}", document.language);
+            self.status = ui_text_with(
+                &self.settings.ui_language,
+                "Cannot export invalid {language} as {target}",
+                &[("{language}", document.language), ("{target}", target)],
+            );
             cx.notify();
             return;
         };
@@ -667,8 +772,20 @@ impl Workspace {
             .save_file()
         {
             match atomic_write(&path, contents.as_bytes()) {
-                Ok(()) => self.status = format!("Exported {}", path.display()),
-                Err(error) => self.status = format!("Could not export file: {error}"),
+                Ok(()) => {
+                    self.status = ui_text_with(
+                        &self.settings.ui_language,
+                        "Exported {path}",
+                        &[("{path}", &path.display().to_string())],
+                    )
+                }
+                Err(error) => {
+                    self.status = ui_text_with(
+                        &self.settings.ui_language,
+                        "Could not export file: {error}",
+                        &[("{error}", &error.to_string())],
+                    )
+                }
             }
             cx.notify();
         }
@@ -680,7 +797,11 @@ impl Workspace {
         };
         let source = document.editor.read(cx).value().to_string();
         let Some(contents) = convert_document(&source, target) else {
-            self.status = format!("Cannot convert invalid {} to {target}", document.language);
+            self.status = ui_text_with(
+                &self.settings.ui_language,
+                "Cannot convert invalid {language} to {target}",
+                &[("{language}", document.language), ("{target}", target)],
+            );
             cx.notify();
             return;
         };
@@ -697,7 +818,11 @@ impl Workspace {
             document.dirty = true;
         }
         self.persist_drafts(cx);
-        self.status = format!("Converted document to {}", language.to_uppercase());
+        self.status = ui_text_with(
+            &self.settings.ui_language,
+            "Converted document to {language}",
+            &[("{language}", &language.to_uppercase())],
+        );
         cx.notify();
     }
 
@@ -715,11 +840,15 @@ impl Workspace {
                     document.dirty = true;
                 }
                 self.persist_drafts(cx);
-                self.status = "Formatted document".to_string();
+                self.status = ui_text(&self.settings.ui_language, "Formatted document");
                 cx.notify();
             }
             None => {
-                self.status = format!("Cannot format invalid {language}");
+                self.status = ui_text_with(
+                    &self.settings.ui_language,
+                    "Cannot format invalid {language}",
+                    &[("{language}", language)],
+                );
                 cx.notify();
             }
         }
@@ -728,12 +857,16 @@ impl Workspace {
     pub(super) fn open_url(&mut self, cx: &mut Context<Self>) {
         let url = self.url_input.read(cx).value().trim().to_string();
         if url.is_empty() {
-            self.status = "Enter a URL to open".to_string();
+            self.status = ui_text(&self.settings.ui_language, "Enter a URL to open");
             cx.notify();
             return;
         }
         let safe_url = api::safe_url_for_display(&url);
-        self.status = format!("Fetching {safe_url}…");
+        self.status = ui_text_with(
+            &self.settings.ui_language,
+            "Fetching {url}…",
+            &[("{url}", &safe_url)],
+        );
         cx.notify();
 
         let client = self.http_client.clone();
@@ -776,11 +909,19 @@ impl Workspace {
                             .unwrap_or_else(|| "remote-spec.yaml".to_string());
                         let language = language_for_path(Path::new(&title), &contents);
                         workspace.pending_documents.push((title, None, contents, language));
-                        workspace.status = format!("Opened {safe_url_for_task}");
+                        workspace.status = ui_text_with(
+                            &workspace.settings.ui_language,
+                            "Opened {url}",
+                            &[("{url}", &safe_url_for_task)],
+                        );
                         cx.notify();
                     }
                     Err(error) => {
-                        workspace.status = format!("Could not open URL: {error}");
+                        workspace.status = ui_text_with(
+                            &workspace.settings.ui_language,
+                            "Could not open URL: {error}",
+                            &[("{error}", &error)],
+                        );
                         cx.notify();
                     }
                 });
@@ -792,15 +933,21 @@ impl Workspace {
     pub(super) fn open_url_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url_input = self.url_input.clone();
         let workspace = cx.entity();
+        let ui_language = self.settings.ui_language.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             let workspace = workspace.clone();
+            let dialog_language = ui_language.clone();
             dialog
-                .title("Open URL")
+                .title(ui_text(&dialog_language, "Open URL"))
                 .child(Input::new(&url_input).w_full())
                 .on_ok(move |_, _, cx| {
                     workspace.update(cx, |workspace, cx| {
                         if workspace.url_input.read(cx).value().trim().is_empty() {
-                            workspace.status = "Enter a URL to open".to_string();
+                            workspace.status = ui_text(
+                                &workspace.settings.ui_language,
+                                "Enter a URL to open",
+                            )
+                            .to_string();
                             cx.notify();
                             false
                         } else {
@@ -809,14 +956,22 @@ impl Workspace {
                         }
                     })
                 })
-                .footer(
+                .footer({
+                    let cancel_label = ui_text(&dialog_language, "Cancel");
+                    let open_label = ui_text(&dialog_language, "Open");
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
                         .child(
-                            DialogAction::new()
-                                .child(Button::new("submit-open-url").primary().label("Open")),
-                        ),
-                )
+                            DialogClose::new()
+                                .trigger(move |button| button.label(cancel_label)),
+                        )
+                        .child(
+                            DialogAction::new().child(
+                                Button::new("submit-open-url")
+                                    .primary()
+                                    .label(open_label),
+                            ),
+                        )
+                })
         });
     }
 
@@ -868,18 +1023,28 @@ impl Workspace {
         let cancel_workspace = workspace.clone();
         let discard_workspace = workspace.clone();
         let save_workspace = workspace;
+        let ui_language = self.settings.ui_language.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             let cancel_workspace = cancel_workspace.clone();
             let discard_workspace = discard_workspace.clone();
             let save_workspace = save_workspace.clone();
+            let cancel_label = ui_text(&ui_language, "Cancel");
+            let discard_label = ui_text(&ui_language, "Discard");
+            let save_label = ui_text(&ui_language, "Save");
             dialog
-                .title("Unsaved Changes")
-                .child(format!("Save changes to {title} before closing the window?"))
+                .title(ui_text(&ui_language, "Unsaved Changes"))
+                .child(
+                    ui_text(
+                        &ui_language,
+                        "Save changes to {title} before closing the window?",
+                    )
+                    .replace("{title}", &title),
+                )
                 .footer(
                     DialogFooter::new()
                         .child(
                             Button::new("cancel-window-close")
-                                .label("Cancel")
+                                .label(cancel_label)
                                 .on_click(move |_, window, cx| {
                                     cancel_workspace.update(cx, |workspace, cx| {
                                         workspace.pending_window_close_discards.clear();
@@ -890,7 +1055,7 @@ impl Workspace {
                         .child(
                             Button::new("discard-window-document")
                                 .danger()
-                                .label("Discard")
+                                .label(discard_label)
                                 .on_click(move |_, window, cx| {
                                     discard_workspace.update(cx, |workspace, cx| {
                                         workspace.pending_window_close_discards.insert(document_id);
@@ -902,7 +1067,7 @@ impl Workspace {
                         .child(
                             Button::new("save-window-document")
                                 .primary()
-                                .label("Save")
+                                .label(save_label)
                                 .on_click(move |_, window, cx| {
                                     save_workspace.update(cx, |workspace, cx| {
                                         if let Some(index) = workspace
@@ -933,12 +1098,19 @@ impl Workspace {
         let workspace = cx.entity();
         let save_workspace = workspace.clone();
         let discard_workspace = workspace;
+        let ui_language = self.settings.ui_language.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             let save_workspace = save_workspace.clone();
             let discard_workspace = discard_workspace.clone();
+            let cancel_label = ui_text(&ui_language, "Cancel");
+            let discard_label = ui_text(&ui_language, "Discard");
+            let save_label = ui_text(&ui_language, "Save");
             dialog
-                .title("Unsaved Changes")
-                .child(format!("Save changes to {title} before closing?"))
+                .title(ui_text(&ui_language, "Unsaved Changes"))
+                .child(
+                    ui_text(&ui_language, "Save changes to {title} before closing?")
+                        .replace("{title}", &title),
+                )
                 .on_ok(move |_, window, cx| {
                     discard_workspace.update(cx, |workspace, cx| {
                         workspace.close_document(document_id, window, cx);
@@ -947,15 +1119,21 @@ impl Workspace {
                 })
                 .footer(
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
                         .child(
-                            DialogAction::new()
-                                .child(Button::new("discard-document").danger().label("Discard")),
+                            DialogClose::new()
+                                .trigger(move |button| button.label(cancel_label)),
+                        )
+                        .child(
+                            DialogAction::new().child(
+                                Button::new("discard-document")
+                                    .danger()
+                                    .label(discard_label),
+                            ),
                         )
                         .child(
                             Button::new("save-and-close-document")
                                 .primary()
-                                .label("Save")
+                                .label(save_label)
                                 .on_click(move |_, window, cx| {
                                     save_workspace.update(cx, |workspace, cx| {
                                         if let Some(index) = workspace

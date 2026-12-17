@@ -501,7 +501,7 @@ impl Workspace {
                                         muted_foreground,
                                     ))
                                     .when(body_required, |this| {
-                                        this.child(required_badge(cx.theme()))
+                                        this.child(required_badge(cx.theme(), &ui_language))
                                     }),
                             )
                             .child(

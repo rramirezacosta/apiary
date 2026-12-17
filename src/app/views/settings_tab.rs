@@ -69,6 +69,7 @@ impl Workspace {
                                                 *preset,
                                                 *preset == current_preset,
                                                 theme,
+                                                &ui_language,
                                                 theme_workspace.clone(),
                                             )
                                         })),
@@ -87,6 +88,7 @@ impl Workspace {
                                                 *preset,
                                                 *preset == current_preset,
                                                 theme,
+                                                &ui_language,
                                                 theme_workspace.clone(),
                                             )
                                         })),

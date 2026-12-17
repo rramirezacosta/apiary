@@ -11,9 +11,22 @@ pub struct ApiInfo {
     pub version: String,
     pub description: String,
     pub servers: Vec<String>,
-    pub tags: Vec<(String, String)>,
+    pub tags: Vec<TagInfo>,
     pub schemas: Vec<(String, Value)>,
     pub security_schemes: Vec<SecurityScheme>,
+    /// `info.externalDocs.url`
+    pub external_docs: Option<String>,
+    /// `info.contact.url` (or a mailto link for `info.contact.email`)
+    pub contact_url: Option<String>,
+    /// `info.license.url`
+    pub license_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TagInfo {
+    pub name: String,
+    pub description: String,
+    pub external_docs: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -22,6 +35,17 @@ pub struct SecurityScheme {
     pub scheme_type: String,
     pub description: String,
     pub location: String,
+    /// OAuth2 flows declared by the scheme (`authorizationCode`, `implicit`,
+    /// `password`, `clientCredentials`).
+    pub oauth_flows: Vec<OAuthFlow>,
+}
+
+#[derive(Clone, Debug)]
+pub struct OAuthFlow {
+    pub name: String,
+    pub authorization_url: Option<String>,
+    pub token_url: Option<String>,
+    pub scopes: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +82,8 @@ pub struct Operation {
     pub parameters: Vec<Parameter>,
     pub request_body: Option<Value>,
     pub responses: Vec<Response>,
+    /// `operation.externalDocs.url`
+    pub external_docs: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -100,10 +126,11 @@ pub fn api_info(document: &Value) -> ApiInfo {
         .map(|tags| {
             tags.iter()
                 .filter_map(|tag| {
-                    Some((
-                        tag.get("name").and_then(Value::as_str)?.to_string(),
-                        string_value(tag.get("description"), ""),
-                    ))
+                    Some(TagInfo {
+                        name: tag.get("name").and_then(Value::as_str)?.to_string(),
+                        description: string_value(tag.get("description"), ""),
+                        external_docs: external_docs_url(tag),
+                    })
                 })
                 .collect()
         })
@@ -124,6 +151,31 @@ pub fn api_info(document: &Value) -> ApiInfo {
                         .map(str::to_string)
                         .or_else(|| scheme.get("in").and_then(Value::as_str).map(str::to_string))
                         .unwrap_or_default(),
+                    oauth_flows: scheme
+                        .get("flows")
+                        .and_then(Value::as_object)
+                        .map(|flows| {
+                            flows
+                                .iter()
+                                .map(|(flow_name, flow)| OAuthFlow {
+                                    name: flow_name.clone(),
+                                    authorization_url: flow
+                                        .get("authorizationUrl")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string),
+                                    token_url: flow
+                                        .get("tokenUrl")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string),
+                                    scopes: flow
+                                        .get("scopes")
+                                        .and_then(Value::as_object)
+                                        .map(|scopes| scopes.keys().cloned().collect())
+                                        .unwrap_or_default(),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 })
                 .collect()
         })
@@ -136,7 +188,33 @@ pub fn api_info(document: &Value) -> ApiInfo {
         tags,
         schemas,
         security_schemes,
+        external_docs: external_docs_url(info),
+        contact_url: info
+            .pointer("/contact/url")
+            .and_then(Value::as_str)
+            .filter(|url| !url.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                info.pointer("/contact/email")
+                    .and_then(Value::as_str)
+                    .map(|email| format!("mailto:{email}"))
+            }),
+        license_url: info
+            .pointer("/license/url")
+            .and_then(Value::as_str)
+            .filter(|url| !url.is_empty())
+            .map(str::to_string),
     }
+}
+
+/// `externalDocs.url` of a document, info, tag or operation object.
+fn external_docs_url(container: &Value) -> Option<String> {
+    container
+        .get("externalDocs")
+        .and_then(|docs| docs.get("url"))
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string)
 }
 
 fn resolve_local_reference(document: &Value, value: &Value, visited: &mut HashSet<String>) -> Option<Value> {
@@ -298,6 +376,7 @@ pub fn operations(document: &Value) -> Vec<Operation> {
                     .get("requestBody")
                     .and_then(|body| resolve_local_reference(document, body, &mut HashSet::new())),
                 responses,
+                external_docs: external_docs_url(details),
             });
         }
     }
@@ -1428,7 +1507,9 @@ mod tests {
             }
         });
         let info = api_info(&spec);
-        assert_eq!(info.tags, vec![("pet".to_string(), "Everything about your Pets".to_string())]);
+        assert_eq!(info.tags.len(), 1);
+        assert_eq!(info.tags[0].name, "pet");
+        assert_eq!(info.tags[0].description, "Everything about your Pets");
         let operations = operations(&spec);
         assert!(operations.iter().find(|operation| operation.path == "/pets").unwrap().secured);
         assert!(!operations.iter().find(|operation| operation.path == "/login").unwrap().secured);

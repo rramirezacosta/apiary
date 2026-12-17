@@ -79,3 +79,11 @@ pub(crate) mod breakpoint {
     /// overflow menu so the row never wraps.
     pub const TOOLBAR_OVERFLOW: f32 = 360.;
 }
+
+/// Centered overlay surfaces (command palette, shortcuts dialog).
+pub(crate) mod overlay {
+    /// Width of the overlay panel.
+    pub const WIDTH: f32 = 520.;
+    /// Height at which the overlay content starts scrolling.
+    pub const MAX_HEIGHT: f32 = 620.;
+}

@@ -1,6 +1,11 @@
 //! English/Spanish UI string table.
 
 pub(crate) fn ui_text(language: &str, english: &str) -> String {
+    // Debug locale: wraps every mapped string so untranslated literals stand
+    // out immediately during a manual sweep or in a snapshot.
+    if language == "pseudo" {
+        return format!("⟦{english}⟧");
+    }
     if language != "es" {
         return english.to_string();
     }
@@ -318,7 +323,113 @@ pub(crate) fn ui_text(language: &str, english: &str) -> String {
         "New parameters were added to the specification after this tab was opened. Close and reopen the tab to edit them." => "Se añadieron parámetros a la especificación después de abrir esta pestaña. Ciérrala y vuelve a abrirla para editarlos.",
         "This operation is no longer in the document. Close this tab and reopen Try it out." => "Esta operación ya no está en el documento. Cierra esta pestaña y vuelve a abrir Probar.",
         "Opened request tab for" => "Pestaña de solicitud abierta para",
+        "Saved" => "Guardado",
+        "No unsaved changes" => "Sin cambios pendientes",
+        "Not validated yet" => "Aún sin validar",
+        "OpenAPI problem(s) found" => "problema(s) de OpenAPI",
+        "OpenAPI document is valid" => "El documento OpenAPI es válido",
+        "Skipped" => "Omitida",
+        "Validation failed to run" => "La validación no pudo ejecutarse",
+        "Document exceeds the validation size limit; automatic validation skipped" => "El documento supera el límite de tamaño de validación; se omitió la validación automática",
+        "Hide Problems panel" => "Ocultar panel de problemas",
+        "Show Problems panel" => "Mostrar panel de problemas",
+        "Document" => "Documento",
+        "Navigation" => "Navegación",
+        "Help" => "Ayuda",
+        "No document is open" => "No hay ningún documento abierto",
+        "Try a different search." => "Prueba otra búsqueda.",
+        "Toggle tag" => "Alternar etiqueta",
+        "Toggle connection details" => "Alternar detalles de conexión",
+        "Include" => "Incluir",
+        "Parameter name" => "Nombre del parámetro",
+        "Name" => "Nombre",
+        "Value" => "Valor",
+        "value" => "valor",
+        "required" => "obligatorio",
+        "Theme: {name}" => "Tema: {name}",
+        "{servers} servers · {schemes} schemes" => "{servers} servidores · {schemes} esquemas",
+        "Unsaved Changes" => "Cambios sin guardar",
+        "Save changes to {title} before closing the window?" => "¿Guardar los cambios de {title} antes de cerrar la ventana?",
+        "Save changes to {title} before closing?" => "¿Guardar los cambios de {title} antes de cerrar?",
+        "Enter a URL to open" => "Introduce una URL para abrir",
+        "Server URL override" => "Reemplazo de la URL del servidor",
+        "Filter endpoints…" => "Filtrar operaciones…",
+        "seconds" => "segundos",
+        "Vim insert mode, activate to toggle Vim mode" => "Modo inserción de Vim, activa para alternar el modo Vim",
+        "Vim visual mode, activate to toggle Vim mode" => "Modo visual de Vim, activa para alternar el modo Vim",
+        "Vim normal mode, activate to toggle Vim mode" => "Modo normal de Vim, activa para alternar el modo Vim",
+        "Could not watch {directory}: {error}" => "No se pudo vigilar {directory}: {error}",
+        "{title} changed on disk; choose whether to reload" => "{title} cambió en el disco; elige si quieres recargarlo",
+        "Could not reload {path}: {error}" => "No se pudo recargar {path}: {error}",
+        "Reloaded {path}" => "Recargado {path}",
+        "OpenAPI validation found {count} problem(s)" => "La validación de OpenAPI encontró {count} problema(s)",
+        "Opened {method} {path} from its schema reference" => "Se abrió {method} {path} desde su referencia de esquema",
+        "Opened schema definition for {target}" => "Se abrió la definición de esquema {target}",
+        "Could not open {path}: {error}" => "No se pudo abrir {path}: {error}",
+        "Opened {path}" => "Se abrió {path}",
+        "Saved {path}" => "Guardado {path}",
+        "Could not save {path}: {error}" => "No se pudo guardar {path}: {error}",
+        "Cannot export invalid {language} as {target}" => "No se puede exportar {language} no válido como {target}",
+        "Exported {path}" => "Se exportó {path}",
+        "Could not export file: {error}" => "No se pudo exportar el archivo: {error}",
+        "Cannot convert invalid {language} to {target}" => "No se puede convertir {language} no válido a {target}",
+        "Converted document to {language}" => "Documento convertido a {language}",
+        "Formatted document" => "Documento formateado",
+        "Cannot format invalid {language}" => "No se puede formatear {language} no válido",
+        "Fetching {url}…" => "Obteniendo {url}…",
+        "Opened {url}" => "Se abrió {url}",
+        "Could not open URL: {error}" => "No se pudo abrir la URL: {error}",
+        "Limits saved · validation {limit} MiB · timeout {timeout}s" => "Límites guardados · validación {limit} MiB · tiempo de espera {timeout}s",
+        "Could not update HTTP client: {error}" => "No se pudo actualizar el cliente HTTP: {error}",
+        "Editor typography saved · {size}px · {spacing}%" => "Tipografía del editor guardada · {size}px · {spacing}%",
+        "Sending {method} {url}…" => "Enviando {method} {url}…",
+        "Request completed with HTTP {status}" => "Solicitud completada con HTTP {status}",
+        "Request failed: {error}" => "La solicitud falló: {error}",
+        "Waiting for server response…" => "Esperando la respuesta del servidor…",
+        "Keeping local contents for {title}" => "Conservando el contenido local de {title}",
+        "Search: {query}" => "Búsqueda: {query}",
+        "Method: {method}" => "Método: {method}",
+        "{shown} of {total} endpoints match" => "{shown} de {total} operaciones coinciden",
+        "Showing {count} endpoints" => "Mostrando {count} operaciones",
+        "ERROR · Ln {line}, Col {column}: {message}" => "ERROR · Línea {line}, Col. {column}: {message}",
+        "Select {title}" => "Seleccionar {title}",
+        "Select {title}, unsaved changes" => "Seleccionar {title}, cambios sin guardar",
+        "Close {title}" => "Cerrar {title}",
+        "Close {title}, unsaved changes" => "Cerrar {title}, cambios sin guardar",
+        "Copied {path}" => "Se copió {path}",
+        "This document has no file path" => "Este documento no tiene ruta de archivo",
+        "Document actions" => "Acciones del documento",
+        "External docs" => "Documentación externa",
+        "Contact" => "Contacto",
+        "License" => "Licencia",
+        "Open authorization URL" => "Abrir URL de autorización",
+        "OAuth2 access tokens are sent as Bearer tokens: paste one in Try it out · Auth." => "Los tokens de acceso OAuth2 se envían como tokens Bearer: pega uno en Probar · Autenticación.",
+        "Collapse all" => "Contraer todo",
+        "Expand all" => "Expandir todo",
+        "{action} schema {name}{focused}" => "{action} esquema {name}{focused}",
+        "{action} schema {name}" => "{action} esquema {name}",
+        "Expand" => "Expandir",
+        "Collapse" => "Contraer",
+        ", focused" => ", enfocado",
+        "Used by {method} {path}" => "Usado por {method} {path}",
+        "Show {count} more schemas" => "Mostrar {count} esquemas más",
+        "Show {count} more endpoints" => "Mostrar {count} operaciones más",
         text => text,
     }
     .to_string()
+}
+
+/// Looks up a parameterized template and fills its `{placeholders}`.
+/// Templates keep the placeholders in every language, so word order can
+/// differ without changing call sites.
+pub(crate) fn ui_text_with(
+    language: &str,
+    english: &str,
+    replacements: &[(&str, &str)],
+) -> String {
+    let mut text = ui_text(language, english);
+    for (key, value) in replacements {
+        text = text.replace(key, value);
+    }
+    text
 }

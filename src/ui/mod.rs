@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use crate::{
     api::{self, Operation},
-    design::{opacity, text as type_scale},
+    design::{opacity, space, text as type_scale},
     i18n::ui_text,
     response::ParsedResponse,
 };
@@ -283,8 +283,13 @@ pub(crate) fn response_copy_buttons(
     row.into_any_element()
 }
 
-pub(crate) fn required_badge(theme: &Theme) -> AnyElement {
-    tinted_pill("required", theme.red, None).into_any_element()
+pub(crate) fn required_badge(theme: &Theme, ui_language: &str) -> AnyElement {
+    tinted_pill(
+        ui_text(ui_language, "required"),
+        theme.red,
+        None,
+    )
+    .into_any_element()
 }
 
 pub(crate) fn section_label_owned(label: String, color: Hsla) -> AnyElement {
@@ -683,6 +688,14 @@ pub(crate) fn form_example_highlights(
     spans
 }
 
+/// True when the tree line at `index` has children (the next line is deeper).
+pub(crate) fn schema_node_has_children(lines: &[String], index: usize) -> bool {
+    let depth = |line: &String| line.chars().take_while(|character| *character == ' ').count() / 2;
+    lines
+        .get(index + 1)
+        .is_some_and(|next| depth(next) > depth(&lines[index]))
+}
+
 pub(crate) fn visible_schema_tree_lines(
     schema_name: &str,
     lines: &[String],
@@ -713,11 +726,9 @@ pub(crate) fn visible_schema_tree_lines(
 
 pub(crate) fn schema_code_line(line: String, theme: &Theme) -> AnyElement {
     let indent = line.chars().take_while(|character| *character == ' ').count();
+    let depth = indent / 2;
     let trimmed = line.trim_start();
     let mut spans: Vec<(String, Hsla)> = Vec::new();
-    if indent > 0 {
-        spans.push(("\u{00a0}".repeat(indent), theme.muted_foreground));
-    }
     if let Some(reference) = trimmed.strip_prefix("→ ") {
         spans.push(("→ ".to_string(), theme.muted_foreground));
         spans.push((reference.to_string(), theme.blue));
@@ -735,21 +746,32 @@ pub(crate) fn schema_code_line(line: String, theme: &Theme) -> AnyElement {
     } else {
         spans.push((trimmed.to_string(), theme.foreground));
     }
-    h_flex()
+    let mut row = h_flex()
         .w_full()
-        .items_start()
+        .items_stretch()
         .font_family(theme.mono_font_family.clone())
         .text_sm()
-        .whitespace_nowrap()
-        .children(spans.into_iter().map(|(text, color)| {
+        .whitespace_nowrap();
+    // Indent guides: one hairline per ancestor level, replacing raw spaces so
+    // they stay aligned regardless of the mono font's exact character width.
+    for _ in 0..depth {
+        row = row.child(
             div()
-                .font_family(theme.mono_font_family.clone())
-                .text_sm()
-                .whitespace_nowrap()
-                .text_color(color)
-                .child(text)
-        }))
-        .into_any_element()
+                .flex_none()
+                .w(px(space::SM))
+                .border_l_1()
+                .border_color(theme.border.opacity(opacity::BORDER_SUBTLE)),
+        );
+    }
+    row.children(spans.into_iter().map(|(text, color)| {
+        div()
+            .font_family(theme.mono_font_family.clone())
+            .text_sm()
+            .whitespace_nowrap()
+            .text_color(color)
+            .child(text)
+    }))
+    .into_any_element()
 }
 
 pub(crate) fn highlight_schema_details(details: &str, theme: &Theme) -> Vec<(String, Hsla)> {
@@ -831,7 +853,7 @@ pub(crate) fn parameter_row(parameter: &api::Parameter, ui_language: &str, theme
                         .child(parameter.location.clone()),
                 )
                 .when(parameter.required, |this| {
-                    this.child(required_badge(theme))
+                    this.child(required_badge(theme, ui_language))
                 })
                 .child(tinted_pill(
                     parameter

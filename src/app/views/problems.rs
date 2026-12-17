@@ -11,6 +11,8 @@ impl Workspace {
         let mono_font = cx.theme().mono_font_family.clone();
         let muted_foreground = cx.theme().muted_foreground;
         let tab_border = cx.theme().border;
+        let ui_language = self.settings.ui_language.clone();
+        let problems_workspace = cx.entity();
         let diagnostics_count = spec_diagnostics.len();
         let problem_color = if diagnostics_count == 0 {
             cx.theme().green
@@ -159,66 +161,79 @@ impl Workspace {
                 let (severity_icon, severity_color) = match diagnostic.severity {
                     spec::Severity::Error => (assets::IconName::CircleAlert, cx.theme().red),
                 };
-                div()
-                    .id(format!("problem-{index}-{line}-{column}"))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_1()
-                    .py_0p5()
-                    .rounded(cx.theme().radius)
-                    .cursor_pointer()
-                    .aria_label(format!(
-                        "ERROR · Ln {}, Col {}: {}",
-                        line + 1,
-                        column + 1,
-                        diagnostic.message
-                    ))
-                    .hover(|this| this.bg(problems_hover_bg))
-                    .child(
-                        Icon::new(severity_icon)
-                            .flex_none()
-                            .small()
-                            .text_color(severity_color),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .child(diagnostic.message.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(mono_font.clone())
-                            .text_xs()
-                            .text_color(muted_foreground)
-                            .child(format!("Ln {}, Col {}", line + 1, column + 1)),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(editor) = this.active().map(|document| document.editor.clone()) {
-                            editor.update(cx, |state, cx| {
-                                state.set_cursor_position(
-                                    Position::new(
-                                        line.try_into().unwrap_or(u32::MAX),
-                                        column.try_into().unwrap_or(u32::MAX),
-                                    ),
-                                    window,
-                                    cx,
-                                );
-                                state.focus(window, cx);
-                            });
-                        }
-                        this.status = format!(
-                            "{} {}",
-                            ui_text(&this.settings.ui_language, "Focused validation problem at line"),
-                            line + 1
-                        );
-                        cx.notify();
-                    }))
+                let problem_workspace = problems_workspace.clone();
+                let problem_language = ui_language.clone();
+                let message = diagnostic.message.clone();
+                clickable_row(
+                    format!("problem-{index}-{line}-{column}"),
+                    ui_text_with(
+                        &problem_language,
+                        "ERROR · Ln {line}, Col {column}: {message}",
+                        &[
+                            ("{line}", &(line + 1).to_string()),
+                            ("{column}", &(column + 1).to_string()),
+                            ("{message}", &message),
+                        ],
+                    ),
+                    cx.theme(),
+                    Some(cx.theme().list_hover),
+                    move |window, cx| {
+                        let _ = problem_workspace.update(cx, |this, cx| {
+                            if let Some(editor) =
+                                this.active().map(|document| document.editor.clone())
+                            {
+                                editor.update(cx, |state, cx| {
+                                    state.set_cursor_position(
+                                        Position::new(
+                                            line.try_into().unwrap_or(u32::MAX),
+                                            column.try_into().unwrap_or(u32::MAX),
+                                        ),
+                                        window,
+                                        cx,
+                                    );
+                                    state.focus(window, cx);
+                                });
+                            }
+                            this.status = format!(
+                                "{} {}",
+                                ui_text(
+                                    &this.settings.ui_language,
+                                    "Focused validation problem at line"
+                                ),
+                                line + 1
+                            );
+                            cx.notify();
+                        });
+                    },
+                )
+                .role(Role::ListItem)
+                .w_full()
+                .gap_2()
+                .px_1()
+                .py_0p5()
+                .rounded(cx.theme().radius)
+                .child(
+                    Icon::new(severity_icon)
+                        .flex_none()
+                        .small()
+                        .text_color(severity_color),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .child(message),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(mono_font.clone())
+                        .text_xs()
+                        .text_color(muted_foreground)
+                        .child(format!("Ln {}, Col {}", line + 1, column + 1)),
+                )
             }))
                     ),
             );

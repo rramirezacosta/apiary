@@ -182,7 +182,14 @@ impl Workspace {
             {
                 Ok(client) => {
                     self.http_client = client;
-                    let message = format!("Limits saved · validation {validation_limit} MiB · timeout {timeout}s");
+                    let message = ui_text_with(
+                        &self.settings.ui_language,
+                        "Limits saved · validation {limit} MiB · timeout {timeout}s",
+                        &[
+                            ("{limit}", &validation_limit.to_string()),
+                            ("{timeout}", &timeout.to_string()),
+                        ],
+                    );
                     self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
                     self.status = message;
                     if let Some(document_id) = self.active().map(|document| document.id) {
@@ -190,7 +197,11 @@ impl Workspace {
                     }
                 }
                 Err(error) => {
-                    let message = format!("Could not update HTTP client: {error}");
+                    let message = ui_text_with(
+                        &self.settings.ui_language,
+                        "Could not update HTTP client: {error}",
+                        &[("{error}", &error.to_string())],
+                    );
                     self.settings_feedback = Some(SettingsFeedback::error(message.clone()));
                     self.status = message;
                 }
@@ -253,7 +264,14 @@ impl Workspace {
             self.settings.editor_font_size = font_size;
             self.settings.editor_line_spacing_percent = line_spacing;
             save_settings(&self.settings);
-            let message = format!("Editor typography saved · {font_size}px · {line_spacing}%");
+            let message = ui_text_with(
+                &self.settings.ui_language,
+                "Editor typography saved · {size}px · {spacing}%",
+                &[
+                    ("{size}", &font_size.to_string()),
+                    ("{spacing}", &line_spacing.to_string()),
+                ],
+            );
             self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
             self.status = message;
             cx.notify();

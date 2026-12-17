@@ -7,6 +7,7 @@ use super::{
     EDITOR_FONT_SIZE_MIN, EDITOR_LINE_SPACING_MAX, SAMPLE_DOCUMENT,
 };
 use super::settings::{bounded_setting_value, normalize_settings};
+use super::documents::{save_button_state, SaveButtonState};
 use crate::api::Operation;
 use crate::formats::{
     convert_document, format_document_code_action, format_document_contents, language_for_path,
@@ -29,13 +30,63 @@ use gpui_kit::Hsla;
 use std::{fs, path::Path, time::{SystemTime, UNIX_EPOCH}};
 
 #[test]
+fn save_button_stays_actionable_whenever_save_would_do_real_work() {
+    // Unsaved edits always get the emphasized state.
+    assert_eq!(
+        save_button_state(true, true, true, false),
+        SaveButtonState::Dirty
+    );
+    // Untitled documents, extension mismatches and external changes must not
+    // disable Save even when the buffer is clean: saving routes to Save As or
+    // is the deliberate resolution of the external change.
+    assert_eq!(
+        save_button_state(false, false, true, false),
+        SaveButtonState::Actionable
+    );
+    assert_eq!(
+        save_button_state(false, true, false, false),
+        SaveButtonState::Actionable
+    );
+    assert_eq!(
+        save_button_state(false, true, true, true),
+        SaveButtonState::Actionable
+    );
+    // Clean, saved and nothing to resolve: the control is subdued.
+    assert_eq!(
+        save_button_state(false, true, true, false),
+        SaveButtonState::Saved
+    );
+}
+
+#[test]
 fn command_palette_filters_case_insensitively_and_handles_empty_results() {
-    assert_eq!(matching_palette_commands("").len(), 15);
+    assert_eq!(
+        matching_palette_commands("").len(),
+        super::PaletteCommand::ALL.len()
+    );
     assert_eq!(
         matching_palette_commands(" TOGGLE PREVIEW "),
         vec![super::PaletteCommand::TogglePreview]
     );
     assert!(matching_palette_commands("not a command").is_empty());
+    // Subsequence matching keeps the palette useful for abbreviations.
+    assert!(
+        matching_palette_commands("fmt").contains(&super::PaletteCommand::Format)
+    );
+    // Results are grouped by section, so section order defines list order.
+    let commands = matching_palette_commands("");
+    let sections = commands
+        .iter()
+        .map(|command| command.section())
+        .collect::<Vec<_>>();
+    let mut sorted = sections.clone();
+    sorted.sort_by_key(|section| {
+        super::PaletteSection::ALL
+            .iter()
+            .position(|candidate| candidate == section)
+            .unwrap_or(0)
+    });
+    assert_eq!(sections, sorted);
 }
 
 #[test]
@@ -470,6 +521,7 @@ fn request_content_type_defaults_to_json_and_accepts_declared_types() {
             }
         })),
         responses: Vec::new(),
+        external_docs: None,
     };
 
     let media_types = request_body_media_types(&operation);
@@ -842,6 +894,115 @@ fn renders_workspace_snapshots_inner() {
         &client,
         |workspace, _, _| {
             workspace.command_palette_open = true;
+        },
+    );
+
+    // Command palette with a query and a keyboard selection.
+    capture(
+        &mut cx,
+        "command-palette-query-tokyo-night",
+        (1440., 900.),
+        ThemePreset::TokyoNight,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            workspace.command_palette_open = true;
+            workspace.palette_selected = 1;
+            workspace.command_palette_input.update(cx, |input, cx| {
+                input.set_value("save", window, cx);
+            });
+        },
+    );
+
+    // Problems panel open with one validation problem.
+    capture(
+        &mut cx,
+        "problems-panel-nord-light",
+        (1440., 900.),
+        ThemePreset::NordLight,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            workspace.diagnostics_open = true;
+            if let Some(document) = workspace.documents.first_mut() {
+                document.validation_state = super::ValidationState::Problems;
+                document.spec_diagnostics = vec![spec::Diagnostic {
+                    severity: spec::Severity::Error,
+                    message: "Missing required property `info`".to_string(),
+                    pointer: Some("/info".to_string()),
+                    range: spec::SourceRange {
+                        start_line: 0,
+                        start_column: 0,
+                        end_line: 0,
+                        end_column: 12,
+                    },
+                }];
+            }
+        },
+    );
+
+    // Wide toolbar with unsaved changes: the Save control is emphasized.
+    capture(
+        &mut cx,
+        "toolbar-wide-dirty-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            if let Some(document) = workspace.documents.first_mut() {
+                document.dirty = true;
+            }
+        },
+    );
+
+    // Settings · Editor section.
+    capture(
+        &mut cx,
+        "settings-editor-catppuccin",
+        (1440., 900.),
+        ThemePreset::Catppuccin,
+        &runtime,
+        &client,
+        |workspace, _, _| {
+            workspace.settings_tab_open = true;
+            workspace.settings_tab_active = true;
+            workspace.settings_section = SettingsSection::Editor;
+        },
+    );
+
+    // Request tab showing a failed request.
+    capture(
+        &mut cx,
+        "request-tab-error-ayu-dark",
+        (1440., 900.),
+        ThemePreset::AyuDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            let document_id = workspace.documents[0].id;
+            workspace.open_request_tab(document_id, 0, window, cx);
+            workspace.request_result = "Request failed: connection refused".to_string();
+            workspace.request_result_document = Some(document_id);
+            workspace.request_result_operation = Some(0);
+        },
+    );
+
+    // Pseudo-locale frame: every mapped string is wrapped, so raw English
+    // literals stand out during review.
+    capture(
+        &mut cx,
+        "pseudo-locale-endpoints-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            workspace.settings.ui_language = "pseudo".to_string();
         },
     );
 

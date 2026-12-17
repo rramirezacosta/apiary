@@ -14,8 +14,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> RequestTab {
         let mut subscriptions = Vec::new();
+        let server_placeholder = ui_text(&self.settings.ui_language, "Server URL override");
         let server_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Server URL override")
+            InputState::new(window, cx).placeholder(server_placeholder)
         });
         observe_request_input(&server_input, cx, &mut subscriptions);
 
@@ -44,11 +45,13 @@ impl Workspace {
             });
         }
 
+        let header_name_placeholder = ui_text(&self.settings.ui_language, "Header name");
+        let header_value_placeholder = ui_text(&self.settings.ui_language, "Header value");
         let header_name_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Header name"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(header_name_placeholder));
         observe_request_input(&header_name_input, cx, &mut subscriptions);
         let header_value_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Header value"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(header_value_placeholder));
         observe_request_input(&header_value_input, cx, &mut subscriptions);
         let headers = vec![RequestHeaderRow {
             name_input: header_name_input,
@@ -365,8 +368,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
-        let value_input = cx.new(|cx| InputState::new(window, cx).placeholder("Value"));
+        let name_placeholder = ui_text(&self.settings.ui_language, "Name");
+        let value_placeholder = ui_text(&self.settings.ui_language, "Value");
+        let name_input = cx.new(|cx| InputState::new(window, cx).placeholder(name_placeholder));
+        let value_input = cx.new(|cx| InputState::new(window, cx).placeholder(value_placeholder));
         if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
             observe_request_input(&name_input, cx, &mut tab._subscriptions);
             observe_request_input(&value_input, cx, &mut tab._subscriptions);
@@ -384,10 +389,12 @@ impl Workspace {
     }
 
     pub(super) fn add_request_header(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let header_name_placeholder = ui_text(&self.settings.ui_language, "Header name");
+        let header_value_placeholder = ui_text(&self.settings.ui_language, "Header value");
         let name_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Header name"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(header_name_placeholder));
         let value_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Header value"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(header_value_placeholder));
         if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
             observe_request_input(&name_input, cx, &mut tab._subscriptions);
             observe_request_input(&value_input, cx, &mut tab._subscriptions);
@@ -788,10 +795,15 @@ impl Workspace {
             .collect::<Vec<_>>()
             .join("\n\n");
         let operation_path = operation.path.clone();
-        self.request_result = "Waiting for server response…".to_string();
+        self.request_result =
+            ui_text(&self.settings.ui_language, "Waiting for server response…");
         self.request_result_document = Some(document_id);
         self.request_result_operation = Some(operation_index);
-        self.status = format!("Sending {} {}…", request.method, request.safe_url);
+        self.status = ui_text_with(
+            &self.settings.ui_language,
+            "Sending {method} {url}…",
+            &[("{method}", &request.method.to_string()), ("{url}", &request.safe_url)],
+        );
         self.request_generation += 1;
         let generation = self.request_generation;
         if let Some(task) = self.active_request.take() {
@@ -875,7 +887,11 @@ impl Workspace {
                     match result {
                         Ok((display, status)) => {
                             workspace.request_result = display;
-                            workspace.status = format!("Request completed with HTTP {status}");
+                            workspace.status = ui_text_with(
+                                &workspace.settings.ui_language,
+                                "Request completed with HTTP {status}",
+                                &[("{status}", &status)],
+                            );
                             let timestamp = SystemTime::now()
                                 .duration_since(UNIX_EPOCH)
                                 .unwrap_or_default()
@@ -894,8 +910,13 @@ impl Workspace {
                             save_request_history(&workspace.request_history);
                         }
                         Err(error) => {
-                            workspace.request_result = format!("Request failed: {error}");
-                            workspace.status = "Request failed".to_string();
+                            workspace.request_result = ui_text_with(
+                                &workspace.settings.ui_language,
+                                "Request failed: {error}",
+                                &[("{error}", &error)],
+                            );
+                            workspace.status =
+                                ui_text(&workspace.settings.ui_language, "Request failed");
                         }
                     }
                     cx.notify();

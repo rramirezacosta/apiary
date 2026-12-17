@@ -18,12 +18,27 @@ impl Workspace {
                 return div().into_any_element();
             };
             let operations = document.operations.clone();
+            let endpoint_display_limit = document.endpoint_display_limit;
             let collapsed_tags = document.collapsed_tags.clone();
             let api_title = document
                 .api_info
                 .as_ref()
                 .map(|info| info.title.clone())
                 .unwrap_or_else(|| document.title.clone());
+            let tag_external_docs = document
+                .api_info
+                .as_ref()
+                .map(|info| {
+                    info.tags
+                        .iter()
+                        .filter_map(|tag| {
+                            tag.external_docs
+                                .clone()
+                                .map(|url| (tag.name.clone(), url))
+                        })
+                        .collect::<HashMap<_, _>>()
+                })
+                .unwrap_or_default();
 
             let filter = self
                 .endpoint_list_filter
@@ -155,24 +170,33 @@ impl Workspace {
                         ))),
                 );
             }
+            let limited = filter.is_empty() && operations.len() > endpoint_display_limit;
+            let mut rendered_endpoints = 0usize;
             for (tag, indices) in tagged_operations {
+                if limited && rendered_endpoints >= endpoint_display_limit {
+                    break;
+                }
                 let collapsed = collapsed_tags.contains(&tag) && filter.is_empty();
-                let tag_name = tag.clone();
+                let tag_workspace = cx.entity();
+                let activation_tag = tag.clone();
                 let mut group = v_flex().w_full().gap_0p5().child(
-                    h_flex()
-                        .id(format!("endpoint-tag-{document_id}-{tag}"))
-                        .w_full()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
-                        .rounded(theme.radius)
-                        .cursor_pointer()
-                        .hover(|this| this.bg(theme.list_hover))
-                        .aria_expanded(!collapsed)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_tag(document_id, &tag_name, cx)
-                        }))
+                    clickable_row(
+                        format!("endpoint-tag-{document_id}-{tag}"),
+                        ui_text(&ui_language, "Toggle tag"),
+                        theme,
+                        Some(theme.list_hover),
+                        move |_window, cx| {
+                            let _ = tag_workspace.update(cx, |this, cx| {
+                                this.toggle_tag(document_id, &activation_tag, cx);
+                            });
+                        },
+                    )
+                    .w_full()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(theme.radius)
+                    .aria_expanded(!collapsed)
                         .child(
                             Icon::new(if collapsed {
                                 assets::IconName::ChevronRight
@@ -201,7 +225,25 @@ impl Workspace {
                         ),
                 );
                 if !collapsed {
+                    if let Some(url) = tag_external_docs.get(&tag).cloned() {
+                        group = group.child(
+                            h_flex().w_full().px_2().child(
+                                Button::new(format!(
+                                    "tag-external-docs-{document_id}-{tag}"
+                                ))
+                                .icon(assets::IconName::ExternalLink)
+                                .label(ui_text(&ui_language, "External docs"))
+                                .ghost()
+                                .small()
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                            ),
+                        );
+                    }
                     for index in indices {
+                        if limited && rendered_endpoints >= endpoint_display_limit {
+                            break;
+                        }
+                        rendered_endpoints += 1;
                         let operation = &operations[index];
                         let selected = index == current_index;
                         let method = operation.method.clone();
@@ -211,43 +253,44 @@ impl Workspace {
                             operation.summary.clone()
                         };
                         let row_label = format!("{} {}", operation.method, operation.path);
+                        let endpoint_workspace = cx.entity();
                         group = group.child(
-                            h_flex()
-                                .id(format!("endpoint-row-{document_id}-{index}"))
-                                .w_full()
-                                .items_center()
-                                .gap_2()
-                                .pl_6()
-                                .pr_2()
-                                .py_1p5()
-                                .rounded(theme.radius)
-                                .cursor_pointer()
-                                .aria_label(row_label)
-                                .bg(if selected {
-                                    if theme.mode == ThemeMode::Dark {
-                                        theme.accent
-                                    } else {
-                                        theme.list_active
-                                    }
+                            clickable_row(
+                                format!("endpoint-row-{document_id}-{index}"),
+                                row_label,
+                                theme,
+                                (!selected).then_some(theme.list_hover),
+                                move |window, cx| {
+                                    let _ = endpoint_workspace.update(cx, |this, cx| {
+                                        this.switch_request_tab_operation(
+                                            document_id,
+                                            index,
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                },
+                            )
+                            .w_full()
+                            .gap_2()
+                            .pl_6()
+                            .pr_2()
+                            .py_1p5()
+                            .rounded(theme.radius)
+                            .bg(if selected {
+                                if theme.mode == ThemeMode::Dark {
+                                    theme.accent
                                 } else {
-                                    theme.transparent
-                                })
-                                .when(selected, |this| {
-                                    this.border_l_2()
-                                        .border_color(method_color(&method, theme))
-                                })
-                                .when(!selected, |this| {
-                                    this.hover(|this| this.bg(theme.list_hover))
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.switch_request_tab_operation(
-                                        document_id,
-                                        index,
-                                        window,
-                                        cx,
-                                    );
-                                }))
-                                .child(
+                                    theme.list_active
+                                }
+                            } else {
+                                theme.transparent
+                            })
+                            .when(selected, |this| {
+                                this.border_l_2()
+                                    .border_color(method_color(&method, theme))
+                            })
+                            .child(
                                     div()
                                         .flex_none()
                                         .min_w(px(52.))
@@ -297,6 +340,21 @@ impl Workspace {
                     }
                 }
                 list = list.child(group);
+            }
+            if limited {
+                list = list.child(
+                    Button::new(format!("show-more-endpoints-{document_id}"))
+                        .label(ui_text_with(
+                            &ui_language,
+                            "Show {count} more endpoints",
+                            &[("{count}", &ENDPOINT_PAGE_SIZE.to_string())],
+                        ))
+                        .outline()
+                        .w_full()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.show_more_endpoints(document_id, cx);
+                        })),
+                );
             }
 
             v_flex()
@@ -370,21 +428,26 @@ impl Workspace {
                 .px_2()
                 .py_1();
 
-            let header = h_flex()
-                .id(format!("operation-header-{document_id}-{index}"))
-                .aria_expanded(expanded)
-                .w_full()
-                .items_start()
-                .gap_3()
-                .px_3()
-                .py_2p5()
-                .cursor_pointer()
-                .bg(if expanded || selected { muted } else { background })
-                .hover(|this| this.bg(muted))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_operation(document_id, index, cx)
-                }))
-                .on_hover(move |hovered, _, app| {
+            let header_activation = header_workspace.clone();
+            let header = clickable_row(
+                format!("operation-header-{document_id}-{index}"),
+                format!("{} {}", operation.method, operation.path),
+                cx.theme(),
+                Some(cx.theme().list_hover),
+                move |_window, cx| {
+                    let _ = header_activation.update(cx, |this, cx| {
+                        this.toggle_operation(document_id, index, cx);
+                    });
+                },
+            )
+            .aria_expanded(expanded)
+            .w_full()
+            .items_start()
+            .gap_3()
+            .px_3()
+            .py_2p5()
+            .bg(if expanded || selected { muted } else { background })
+            .on_hover(move |hovered, _, app| {
                     let _ = header_workspace.update(app, |this, cx| {
                         this.hovered_operation = if *hovered {
                             Some((document_id, index))
@@ -529,6 +592,16 @@ impl Workspace {
                         .child(format!("{} · {}", ui_text(&self.settings.ui_language, "Operation ID"), operation.operation_id)),
                 );
             }
+            if let Some(external_docs) = operation.external_docs.clone() {
+                details = details.child(
+                    Button::new(format!("operation-external-docs-{index}"))
+                        .icon(assets::IconName::ExternalLink)
+                        .label(ui_text(&self.settings.ui_language, "External docs"))
+                        .ghost()
+                        .small()
+                        .on_click(move |_, _, cx| cx.open_url(&external_docs)),
+                );
+            }
             details = details.child(
                 h_flex()
                     .w_full()
@@ -616,7 +689,12 @@ impl Workspace {
                                     .items_center()
                                     .gap_2()
                                     .child(section_label_owned(ui_text(&self.settings.ui_language, "Request body"), cx.theme().foreground))
-                                    .when(required, |this| this.child(required_badge(cx.theme()))),
+                                    .when(required, |this| {
+                                        this.child(required_badge(
+                                            cx.theme(),
+                                            &self.settings.ui_language,
+                                        ))
+                                    }),
                             )
                             .child(div().flex_1().min_w_0().child(content_type_selector)),
                     );
@@ -802,7 +880,8 @@ impl Workspace {
         let collapsed_tags = document
             .map(|document| document.collapsed_tags.clone())
             .unwrap_or_default();
-        let validation_pending = document.is_some_and(|document| document.validation_pending);
+        let validation_pending =
+            document.is_some_and(|document| document.validation_state.is_pending());
         let spec_version = document
             .and_then(|document| document.spec_document.as_ref())
             .map(|spec| {
@@ -964,6 +1043,40 @@ impl Workspace {
                     .text_sm()
                     .child(TextView::markdown("openapi-info-description", &description)),
             );
+            let metadata_links = [
+                (
+                    ui_text(&self.settings.ui_language, "External docs"),
+                    api_info.external_docs.clone(),
+                ),
+                (
+                    ui_text(&self.settings.ui_language, "Contact"),
+                    api_info.contact_url.clone(),
+                ),
+                (
+                    ui_text(&self.settings.ui_language, "License"),
+                    api_info.license_url.clone(),
+                ),
+            ];
+            if metadata_links.iter().any(|(_, url)| url.is_some()) {
+                preview_body = preview_body.child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_3()
+                        .children(metadata_links.into_iter().filter_map(|(label, url)| {
+                            let url = url?;
+                            Some(
+                                Button::new(format!("api-metadata-{label}"))
+                                    .icon(assets::IconName::ExternalLink)
+                                    .label(label)
+                                    .ghost()
+                                    .small()
+                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                            )
+                        })),
+                );
+            }
             if !api_info.servers.is_empty() || !api_info.security_schemes.is_empty() {
                 let mut connection_details = v_flex()
                     .w_full()
@@ -973,49 +1086,62 @@ impl Workspace {
                     .border_color(border)
                     .bg(cx.theme().muted)
                     .p_3()
-                    .child(
-                        div()
-                            .id("connection-details-header")
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .cursor_pointer()
-                            .aria_label("Toggle connection details")
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(section_label_owned(
-                                        ui_text(&self.settings.ui_language, "Connection details"),
-                                        cx.theme().foreground,
-                                    ))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(muted_foreground)
-                                            .child(format!(
-                                                "{} servers · {} schemes",
-                                                api_info.servers.len(),
-                                                api_info.security_schemes.len()
-                                            )),
-                                    ),
-                            )
-                            .child(
-                                Icon::new(if self.connection_details_open {
-                                    assets::IconName::ChevronUp
-                                } else {
-                                    assets::IconName::ChevronDown
-                                })
-                                .small()
-                                .text_color(muted_foreground),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.connection_details_open = !this.connection_details_open;
-                                cx.notify();
-                            })),
-                    );
+                    .child({
+                        let connection_workspace = cx.entity();
+                        clickable_row(
+                            "connection-details-header",
+                            ui_text(&self.settings.ui_language, "Toggle connection details"),
+                            cx.theme(),
+                            Some(cx.theme().list_hover),
+                            move |_window, cx| {
+                                let _ = connection_workspace.update(cx, |this, cx| {
+                                    this.connection_details_open =
+                                        !this.connection_details_open;
+                                    cx.notify();
+                                });
+                            },
+                        )
+                        .w_full()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(section_label_owned(
+                                    ui_text(&self.settings.ui_language, "Connection details"),
+                                    cx.theme().foreground,
+                                ))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted_foreground)
+                                        .child(
+                                            ui_text(
+                                                &self.settings.ui_language,
+                                                "{servers} servers · {schemes} schemes",
+                                            )
+                                            .replace(
+                                                "{servers}",
+                                                &api_info.servers.len().to_string(),
+                                            )
+                                            .replace(
+                                                "{schemes}",
+                                                &api_info.security_schemes.len().to_string(),
+                                            ),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            Icon::new(if self.connection_details_open {
+                                assets::IconName::ChevronUp
+                            } else {
+                                assets::IconName::ChevronDown
+                            })
+                            .small()
+                            .text_color(muted_foreground),
+                        )
+                    });
                 if self.connection_details_open && !api_info.servers.is_empty() {
                     connection_details = connection_details.child(
                         v_flex()
@@ -1063,17 +1189,74 @@ impl Workspace {
                                     )),
                             )
                             .children(api_info.security_schemes.iter().map(|scheme| {
-                                div()
-                                    .text_sm()
-                                    .text_color(muted_foreground)
-                                    .child(format!(
-                                        "{} · {}{}{}",
-                                        scheme.name,
-                                        scheme.scheme_type,
-                                        if scheme.location.is_empty() { String::new() } else { format!(" · {}", scheme.location) },
-                                        if scheme.description.is_empty() { String::new() } else { format!(" · {}", scheme.description) }
-                                    ))
-                            })),
+                                let oauth = scheme.scheme_type == "oauth2";
+                                v_flex()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(muted_foreground)
+                                            .child(format!(
+                                                "{} · {}{}{}",
+                                                scheme.name,
+                                                scheme.scheme_type,
+                                                if scheme.location.is_empty() { String::new() } else { format!(" · {}", scheme.location) },
+                                                if scheme.description.is_empty() { String::new() } else { format!(" · {}", scheme.description) }
+                                            )),
+                                    )
+                                    .when(oauth, |this| {
+                                        this.children(scheme.oauth_flows.iter().map(|flow| {
+                                            h_flex()
+                                                .w_full()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(micro_label(flow.name.clone(), muted_foreground))
+                                                .when(!flow.scopes.is_empty(), |this| {
+                                                    this.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(muted_foreground)
+                                                            .child(flow.scopes.join(" · ")),
+                                                    )
+                                                })
+                                                .when_some(flow.authorization_url.clone(), |this, url| {
+                                                    this.child(
+                                                        Button::new(format!("oauth-authorize-{}-{}", scheme.name, flow.name))
+                                                            .label(ui_text(&ui_language, "Open authorization URL"))
+                                                            .ghost()
+                                                            .small()
+                                                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                                                    )
+                                                })
+                                                .when_some(flow.token_url.clone(), |this, url| {
+                                                    this.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(muted_foreground)
+                                                            .child(url),
+                                                    )
+                                                })
+                                        }))
+                                    })
+                            }))
+                            .when(
+                                api_info
+                                    .security_schemes
+                                    .iter()
+                                    .any(|scheme| scheme.scheme_type == "oauth2"),
+                                |this| {
+                                    this.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted_foreground)
+                                            .child(ui_text(
+                                                &ui_language,
+                                                "OAuth2 access tokens are sent as Bearer tokens: paste one in Try it out · Auth.",
+                                            )),
+                                    )
+                                },
+                            ),
                     );
                 }
                 preview_body = preview_body.child(connection_details);
@@ -1230,13 +1413,24 @@ impl Workspace {
             .count();
         let mut active_filters = Vec::new();
         if !filter_value.trim().is_empty() {
-            active_filters.push(format!("Search: {}", filter_value.trim()));
+            active_filters.push(ui_text_with(
+                &self.settings.ui_language,
+                "Search: {query}",
+                &[("{query}", filter_value.trim())],
+            ));
         }
         if !method_filter.is_empty() {
-            active_filters.push(format!("Method: {method_filter}"));
+            active_filters.push(ui_text_with(
+                &self.settings.ui_language,
+                "Method: {method}",
+                &[("{method}", &method_filter)],
+            ));
         }
         if deprecated_only {
-            active_filters.push("Deprecated only".to_string());
+            active_filters.push(ui_text(
+                &self.settings.ui_language,
+                "Deprecated only",
+            ));
         }
         let has_active_filters = !active_filters.is_empty();
         preview = preview.child(
@@ -1246,9 +1440,20 @@ impl Workspace {
                 .pt_2()
                 .child(div().text_sm().text_color(muted_foreground).child(
                     if has_active_filters {
-                        format!("{filtered_count} of {} endpoints match", operations.len())
+                        ui_text_with(
+                            &self.settings.ui_language,
+                            "{shown} of {total} endpoints match",
+                            &[
+                                ("{shown}", &filtered_count.to_string()),
+                                ("{total}", &operations.len().to_string()),
+                            ],
+                        )
                     } else {
-                        format!("Showing {filtered_count} endpoints")
+                        ui_text_with(
+                            &self.settings.ui_language,
+                            "Showing {count} endpoints",
+                            &[("{count}", &filtered_count.to_string())],
+                        )
                     },
                 )),
         );
@@ -1389,21 +1594,26 @@ impl Workspace {
             let collapsed = collapsed_tags.contains(&tag);
             let description = api_info
                 .as_ref()
-                .and_then(|info| info.tags.iter().find(|(name, _)| name == &tag))
-                .map(|(_, description)| description.clone())
+                .and_then(|info| info.tags.iter().find(|tag_info| tag_info.name == tag))
+                .map(|tag_info| tag_info.description.clone())
                 .unwrap_or_default();
             let has_description = !description.is_empty();
-            let tag_name = tag.clone();
-            let header = h_flex()
-                .id(format!("tag-header-{document_id}-{tag}"))
-                .w_full()
-                .items_center()
-                .gap_2()
-                .py_1()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_tag(document_id, &tag_name, cx)
-                }))
+            let tag_workspace = cx.entity();
+            let activation_tag = tag.clone();
+            let header = clickable_row(
+                format!("tag-header-{document_id}-{tag}"),
+                ui_text(&self.settings.ui_language, "Toggle tag"),
+                cx.theme(),
+                Some(cx.theme().list_hover),
+                move |_window, cx| {
+                    let _ = tag_workspace.update(cx, |this, cx| {
+                        this.toggle_tag(document_id, &activation_tag, cx);
+                    });
+                },
+            )
+            .w_full()
+            .gap_2()
+            .py_1()
                 .child(section_label_owned(tag.clone(), cx.theme().foreground))
                 .when(has_description, |this| {
                     this.child(
@@ -1782,34 +1992,107 @@ impl Workspace {
                     .find(|(schema_name, _)| schema_name == name)
                     .map(|(_, operation_indices)| operation_indices.as_slice())
                     .unwrap_or_default();
+                let lines = api::schema_lines(name, schema, &api_info.schemas);
+                let node_keys = lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| schema_node_has_children(&lines, *index))
+                    .map(|(index, _)| format!("{name}:{index}"))
+                    .collect::<Vec<_>>();
+                let any_node_expanded = node_keys
+                    .iter()
+                    .any(|key| !collapsed_schema_nodes.contains(key));
+                let toggle_all_label = ui_text(
+                    &self.settings.ui_language,
+                    if any_node_expanded {
+                        "Collapse all"
+                    } else {
+                        "Expand all"
+                    },
+                );
+                let header_toggle_keys = node_keys.clone();
+                let focused_fragment = if is_focused {
+                    ui_text(&self.settings.ui_language, ", focused")
+                } else {
+                    String::new()
+                };
                 let mut schema_card = panel_card(cx.theme())
                     .w_full()
                     .border_color(if is_focused { cx.theme().blue } else { cx.theme().border })
                     .overflow_hidden()
                     .child(
-                        Button::new(format!("schema-toggle-{document_id}-{name}"))
-                            .label(format!("{} {}", if is_collapsed { "▸" } else { "▾" }, name))
-                            .ghost()
+                        h_flex()
                             .w_full()
-                            .selected(is_focused)
-                            .aria_selected(is_focused)
-                            .accessibility_label(format!(
-                                "{} schema {name}{}",
-                                if is_collapsed { "Expand" } else { "Collapse" },
-                                if is_focused { ", focused" } else { "" }
-                            ))
-                            .tooltip(format!(
-                                "{} schema {name}",
-                                if is_collapsed { "Expand" } else { "Collapse" }
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(document) = this.documents.iter_mut().find(|document| document.id == document_id) {
-                                    if !document.collapsed_schemas.remove(&schema_name) {
-                                        document.collapsed_schemas.insert(schema_name.clone());
-                                    }
-                                }
-                                cx.notify();
-                            })),
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new(format!("schema-toggle-{document_id}-{name}"))
+                                    .label(format!("{} {}", if is_collapsed { "▸" } else { "▾" }, name))
+                                    .ghost()
+                                    .flex_1()
+                                    .selected(is_focused)
+                                    .aria_selected(is_focused)
+                                    .accessibility_label(ui_text_with(
+                                        &self.settings.ui_language,
+                                        "{action} schema {name}{focused}",
+                                        &[
+                                            (
+                                                "{action}",
+                                                if is_collapsed { "Expand" } else { "Collapse" },
+                                            ),
+                                            ("{name}", name),
+                                            (
+                                                "{focused}",
+                                                &focused_fragment,
+                                            ),
+                                        ],
+                                    ))
+                                    .tooltip(ui_text_with(
+                                        &self.settings.ui_language,
+                                        "{action} schema {name}",
+                                        &[
+                                            (
+                                                "{action}",
+                                                if is_collapsed { "Expand" } else { "Collapse" },
+                                            ),
+                                            ("{name}", name),
+                                        ],
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(document) = this.documents.iter_mut().find(|document| document.id == document_id) {
+                                            if !document.collapsed_schemas.remove(&schema_name) {
+                                                document.collapsed_schemas.insert(schema_name.clone());
+                                            }
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(!is_collapsed && !node_keys.is_empty(), |this| {
+                                this.child(
+                                    Button::new(format!("schema-toggle-all-{document_id}-{name}"))
+                                        .label(toggle_all_label)
+                                        .ghost()
+                                        .small()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(document) = this
+                                                .documents
+                                                .iter_mut()
+                                                .find(|document| document.id == document_id)
+                                            {
+                                                for key in &header_toggle_keys {
+                                                    if any_node_expanded {
+                                                        document
+                                                            .collapsed_schema_nodes
+                                                            .insert(key.clone());
+                                                    } else {
+                                                        document.collapsed_schema_nodes.remove(key);
+                                                    }
+                                                }
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
                     );
                 if !is_collapsed && !referring_operations.is_empty() {
                     schema_card = schema_card.child(
@@ -1820,11 +2103,14 @@ impl Workspace {
                             .pt_1()
                             .children(referring_operations.iter().map(|operation_index| {
                                 let operation = &operations[*operation_index];
-                                let label = if self.settings.ui_language == "es" {
-                                    format!("Usado por {} {}", operation.method, operation.path)
-                                } else {
-                                    format!("Used by {} {}", operation.method, operation.path)
-                                };
+                                let label = ui_text_with(
+                                    &self.settings.ui_language,
+                                    "Used by {method} {path}",
+                                    &[
+                                        ("{method}", &operation.method),
+                                        ("{path}", &operation.path),
+                                    ],
+                                );
                                 let operation_index = *operation_index;
                                 Button::new(format!("schema-use-{document_id}-{name}-{operation_index}"))
                                     .label(label)
@@ -1844,7 +2130,6 @@ impl Workspace {
                 if !is_collapsed {
                     let schema_line_hover = cx.theme().list_hover;
                     let schema_line_radius = cx.theme().radius;
-                    let lines = api::schema_lines(name, schema, &api_info.schemas);
                     let visible_lines = visible_schema_tree_lines(
                         name,
                         &lines,
@@ -1941,11 +2226,11 @@ impl Workspace {
             if filter.is_empty() && matching_schemas.len() > schema_display_limit {
                 schema_section = schema_section.child(
                     Button::new(format!("show-more-schemas-{document_id}"))
-                        .label(if self.settings.ui_language == "es" {
-                            format!("Mostrar {} esquemas más", SCHEMA_PAGE_SIZE)
-                        } else {
-                            format!("Show {} more schemas", SCHEMA_PAGE_SIZE)
-                        })
+                        .label(ui_text_with(
+                            &self.settings.ui_language,
+                            "Show {count} more schemas",
+                            &[("{count}", &SCHEMA_PAGE_SIZE.to_string())],
+                        ))
                         .outline()
                         .w_full()
                         .on_click(cx.listener(move |this, _, _, cx| {

@@ -1,6 +1,7 @@
 //! Bottom status bar: document state, Vim mode, format and problems toggles.
 
 use super::*;
+use gpui_kit::component::tooltip::Tooltip;
 
 impl Workspace {
     pub(crate) fn render_status_bar(
@@ -31,6 +32,14 @@ impl Workspace {
             .active()
             .map(|document| document.spec_diagnostics.len())
             .unwrap_or(0);
+        let validation = validation_indicator(
+            self.active()
+                .map(|document| document.validation_state)
+                .unwrap_or_default(),
+            diagnostics_count,
+            &ui_language,
+            cx.theme(),
+        );
         let editor_status = {
             let Some(editor) = self.active().map(|document| document.editor.clone()) else {
                 return div().into_any_element();
@@ -59,6 +68,7 @@ impl Workspace {
             }
         };
                 h_flex()
+                    .id("status-bar")
                     .w_full()
                     .h(px(chrome::STATUS_BAR))
                     .items_center()
@@ -69,6 +79,7 @@ impl Workspace {
                     .bg(cx.theme().status_bar)
                     .rounded_bl(window_corners.bottom_left)
                     .rounded_br(window_corners.bottom_right)
+                    .role(Role::Status)
                     .child(
                         div()
                             .flex_1()
@@ -83,45 +94,52 @@ impl Workspace {
                             .gap_2()
                             .when(!self.welcome_screen && !self.settings_tab_active, |this| {
                                 this.when(self.settings.vim_mode, |this| {
+                                    let vim_mode_label = if vim_insert {
+                                        "INSERT"
+                                    } else if vim_visual && vim_visual_linewise {
+                                        "V-LINE"
+                                    } else if vim_visual {
+                                        "VISUAL"
+                                    } else {
+                                        "NORMAL"
+                                    };
+                                    let vim_aria = if vim_insert {
+                                        ui_text(&ui_language, "Vim insert mode, activate to toggle Vim mode")
+                                    } else if vim_visual {
+                                        ui_text(&ui_language, "Vim visual mode, activate to toggle Vim mode")
+                                    } else {
+                                        ui_text(&ui_language, "Vim normal mode, activate to toggle Vim mode")
+                                    };
+                                    let vim_workspace = cx.entity();
                                     this.child(
-                                        div()
-                                            .id("vim-mode-pill")
-                                            .flex_none()
-                                            .px_1p5()
-                                            .py_0p5()
-                                            .rounded_full()
-                                            .cursor_pointer()
-                                            .aria_label(if vim_insert {
-                                                "Vim insert mode, activate to toggle Vim mode".to_string()
-                                            } else if vim_visual {
-                                                "Vim visual mode, activate to toggle Vim mode".to_string()
-                                            } else {
-                                                "Vim normal mode, activate to toggle Vim mode".to_string()
-                                            })
-                                            .bg(if vim_insert || vim_visual {
-                                                cx.theme().blue.opacity(0.18)
-                                            } else {
-                                                cx.theme().muted
-                                            })
-                                            .text_color(if vim_insert || vim_visual {
-                                                cx.theme().blue
-                                            } else {
-                                                cx.theme().muted_foreground
-                                            })
-                                            .text_xs()
-                                            .font_weight(FontWeight::BOLD)
-                                            .child(if vim_insert {
-                                                "INSERT"
-                                            } else if vim_visual && vim_visual_linewise {
-                                                "V-LINE"
-                                            } else if vim_visual {
-                                                "VISUAL"
-                                            } else {
-                                                "NORMAL"
-                                            })
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.on_toggle_vim_mode(window, cx);
-                                            })),
+                                        clickable_row(
+                                            "vim-mode-pill",
+                                            vim_aria,
+                                            cx.theme(),
+                                            None,
+                                            move |window, cx| {
+                                                let _ = vim_workspace.update(cx, |this, cx| {
+                                                    this.on_toggle_vim_mode(window, cx);
+                                                });
+                                            },
+                                        )
+                                        .flex_none()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_full()
+                                        .bg(if vim_insert || vim_visual {
+                                            cx.theme().blue.opacity(0.18)
+                                        } else {
+                                            cx.theme().muted
+                                        })
+                                        .text_color(if vim_insert || vim_visual {
+                                            cx.theme().blue
+                                        } else {
+                                            cx.theme().muted_foreground
+                                        })
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(vim_mode_label),
                                     )
                                 })
                                 .when_some(spec_short, |this, version| {
@@ -164,42 +182,31 @@ impl Workspace {
                                 )
                             })
                             .child(
-                                Icon::new(if diagnostics_count == 0 {
-                                    assets::IconName::Check
-                                } else {
-                                    assets::IconName::TriangleAlert
-                                })
-                                .flex_none()
-                                .small()
-                                .text_color(if diagnostics_count == 0 {
-                                    cx.theme().green
-                                } else {
-                                    cx.theme().red
-                                }),
-                            )
-                            .child(
-                                Button::new("toggle-problems")
-                                    .label(format!(
-                                        "{} · {diagnostics_count}",
-                                        ui_text(&self.settings.ui_language, "Problems")
-                                    ))
-                                    .ghost()
-                                    .selected(self.diagnostics_open)
-                                    .aria_selected(self.diagnostics_open)
-                                    .accessibility_label(if self.diagnostics_open {
-                                        format!("Hide Problems panel, {diagnostics_count} issues")
-                                    } else {
-                                        format!("Show Problems panel, {diagnostics_count} issues")
+                                // Display-only: the toolbar validation control
+                                // is the single interactive Problems toggle.
+                                h_flex()
+                                    .id("validation-status")
+                                    .flex_none()
+                                    .items_center()
+                                    .gap_1()
+                                    .tooltip({
+                                        let tooltip = validation.tooltip.clone();
+                                        move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)
                                     })
-                                    .tooltip(if self.diagnostics_open {
-                                        "Hide Problems panel"
-                                    } else {
-                                        "Show Problems panel"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.diagnostics_open = !this.diagnostics_open;
-                                        cx.notify();
-                                    })),
+                                    .child(
+                                        Icon::new(validation.icon)
+                                            .flex_none()
+                                            .small()
+                                            .text_color(validation.color),
+                                    )
+                                    .when(!validation.label.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(validation.color)
+                                                .child(validation.label.clone()),
+                                        )
+                                    }),
                             ),
                     )
             .into_any_element()

@@ -27,7 +27,10 @@ impl Workspace {
         let menu_language = ui_language.clone();
         let window_corners = window_corner_radii(window, cx);
         let modifier_label = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
-        let palette_shortcut = format!("{modifier_label}Shift+P");
+        let palette_shortcut = format!(
+            "{modifier_label}{}",
+            shortcut_display(shortcut_key::COMMAND_PALETTE)
+        );
         let palette_hover_bg = cx.theme().list_hover;
         let tab_border = cx.theme().border;
         let command_palette_button = div()
@@ -210,9 +213,13 @@ impl Workspace {
                 let show_dirty_dot = document.dirty && !tab_hovered;
                 let tab_workspace = workspace_entity.clone();
                 let select_accessibility_label = if document.dirty {
-                    format!("Select {title}, unsaved changes")
+                    ui_text_with(
+                        &ui_language,
+                        "Select {title}, unsaved changes",
+                        &[("{title}", &title)],
+                    )
                 } else {
-                    format!("Select {title}")
+                    ui_text_with(&ui_language, "Select {title}", &[("{title}", &title)])
                 };
                 let tab_tooltip = document_path
                     .as_ref()
@@ -265,12 +272,19 @@ impl Workspace {
                                             ));
                                             let copied_path = path.display().to_string();
                                             let _ = copy_workspace.update(app, |this, cx| {
-                                                this.status = format!("Copied {copied_path}");
+                                                this.status = ui_text_with(
+                                                    &this.settings.ui_language,
+                                                    "Copied {path}",
+                                                    &[("{path}", &copied_path)],
+                                                );
                                                 cx.notify();
                                             });
                                         } else {
                                             let _ = copy_workspace.update(app, |this, cx| {
-                                                this.status = "This document has no file path".to_string();
+                                                this.status = ui_text(
+                                                    &this.settings.ui_language,
+                                                    "This document has no file path",
+                                                );
                                                 cx.notify();
                                             });
                                         }
@@ -279,9 +293,13 @@ impl Workspace {
                         }
                     });
                 let close_accessibility_label = if document.dirty {
-                    format!("Close {title}, unsaved changes")
+                    ui_text_with(
+                        &ui_language,
+                        "Close {title}, unsaved changes",
+                        &[("{title}", &title)],
+                    )
                 } else {
-                    format!("Close {title}")
+                    ui_text_with(&ui_language, "Close {title}", &[("{title}", &title)])
                 };
                 let close_button = Button::new(format!("close-document-{id}"))
                     .icon(assets::IconName::X)

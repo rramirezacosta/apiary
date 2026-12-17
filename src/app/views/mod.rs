@@ -25,6 +25,7 @@ pub(crate) fn theme_preview_card(
     preset: ThemePreset,
     selected: bool,
     fallback: &Theme,
+    ui_language: &str,
     workspace: Entity<Workspace>,
 ) -> AnyElement {
     let config = preset.config();
@@ -113,7 +114,10 @@ pub(crate) fn theme_preview_card(
                 })
                 .overflow_hidden()
                 .cursor_pointer()
-                .aria_label(format!("Theme: {}", preset.label()))
+                .aria_label(
+                    ui_text(ui_language, "Theme: {name}")
+                        .replace("{name}", preset.label()),
+                )
                 .hover(|this| this.border_color(selected_border).shadow_sm())
                 .focusable()
                 .tab_stop(true)
@@ -287,13 +291,13 @@ impl Workspace {
                 match &row.name_input {
                     Some(input) => Input::new(input)
                         .disabled(!row.enabled)
-                        .aria_label("Parameter name")
+                        .aria_label(ui_text(&self.settings.ui_language, "Parameter name"))
                         .w_full()
                         .into_any_element(),
                     None => div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("Name")
+                        .child(ui_text(&self.settings.ui_language, "Name"))
                         .into_any_element(),
                 }
             } else {
@@ -312,10 +316,17 @@ impl Workspace {
                             })
                             .child(row.name.clone()),
                     )
-                    .when(row.required, |this| this.child(required_badge(theme)))
+                    .when(row.required, |this| {
+                        this.child(required_badge(theme, &self.settings.ui_language))
+                    })
                     .into_any_element()
             };
-            let include_label = format!("Include {} {}", row.location, row.name);
+            let include_label = format!(
+                "{} {} {}",
+                ui_text(&self.settings.ui_language, "Include"),
+                row.location,
+                row.name
+            );
             h_flex()
                 .w_full()
                 .items_center()
@@ -350,7 +361,11 @@ impl Workspace {
                     div().flex_1().min_w_0().child(
                         Input::new(&row.value_input)
                             .disabled(!row.enabled)
-                            .aria_label(format!("{} value", row.name))
+                            .aria_label(format!(
+                                "{} {}",
+                                row.name,
+                                ui_text(&self.settings.ui_language, "value")
+                            ))
                             .w_full(),
                     ),
                 )
@@ -453,11 +468,17 @@ impl Workspace {
             if parsed.summary.is_some() {
                 if !parsed.headers.is_empty() {
                     section = section
-                        .child(micro_label("Response headers", muted_foreground))
+                        .child(micro_label(
+                            ui_text(&self.settings.ui_language, "Response headers"),
+                            muted_foreground,
+                        ))
                         .child(response_code_block(parsed.headers.clone(), theme));
                 }
                 section = section
-                    .child(micro_label("Response body", muted_foreground))
+                    .child(micro_label(
+                        ui_text(&self.settings.ui_language, "Response body"),
+                        muted_foreground,
+                    ))
                     .child(response_code_block(displayed_body, theme));
                 if body_is_long {
                     section = section.child(
@@ -593,7 +614,10 @@ pub(crate) fn response_block(
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(micro_label("Response body", theme.muted_foreground))
+                .child(micro_label(
+                    ui_text(ui_language, "Response body"),
+                    theme.muted_foreground,
+                ))
                 .child(content_type_selector),
         );
         let schema = media.get("schema");
@@ -651,5 +675,6 @@ mod title_bar;
 mod welcome;
 
 pub(crate) use document_tools::{
-    diagnostics_badge, format_menu, toolbar_button, toolbar_divider, toolbar_tier, ToolbarTier,
+    clickable_row, diagnostics_badge, format_menu, toolbar_button, toolbar_divider, toolbar_tier,
+    validation_indicator, ToolbarTier,
 };
