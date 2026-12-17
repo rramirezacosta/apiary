@@ -45,11 +45,19 @@ pub(crate) fn format_document_code_action(
 }
 
 pub(crate) fn format_document_contents(source: &str, language: &str) -> Option<String> {
+    format_document_contents_with_indent(source, language, 2)
+}
+
+pub(crate) fn format_document_contents_with_indent(
+    source: &str,
+    language: &str,
+    indent_size: u8,
+) -> Option<String> {
     let value = parse_document_value(source)?;
     if !value.is_object() {
         return None;
     }
-    let formatted = serialize_document(&value, language)?;
+    let formatted = serialize_document_with_indent(&value, language, indent_size)?;
     (formatted != source).then_some(formatted)
 }
 
@@ -62,8 +70,26 @@ pub(crate) fn parse_document_value(source: &str) -> Option<serde_json::Value> {
 }
 
 pub(crate) fn serialize_document(value: &serde_json::Value, target: &str) -> Option<String> {
+    serialize_document_with_indent(value, target, 2)
+}
+
+pub(crate) fn serialize_document_with_indent(
+    value: &serde_json::Value,
+    target: &str,
+    indent_size: u8,
+) -> Option<String> {
     match target {
-        "json" => serde_json::to_string_pretty(value).ok(),
+        "json" => {
+            if indent_size == 4 {
+                let mut buf = Vec::new();
+                let formatter = serde_json::ser::PrettyFormatter::with_indent(b"    ");
+                let mut serializer = serde_json::Serializer::with_formatter(&mut buf, formatter);
+                serde::Serialize::serialize(value, &mut serializer).ok()?;
+                String::from_utf8(buf).ok()
+            } else {
+                serde_json::to_string_pretty(value).ok()
+            }
+        }
         "yaml" | "yml" => serde_yaml::to_string(&value).ok(),
         _ => None,
     }
