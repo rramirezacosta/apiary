@@ -37,7 +37,7 @@ Choose from 35 built-in light and dark themes, switch on Vim mode, and use the i
 Download a build for your platform from [Releases](https://github.com/rramirezacosta/apiary/releases):
 
 - **macOS** &mdash; `.dmg`
-- **Windows** &mdash; installer (`.exe`) or portable `.zip`
+- **Windows** &mdash; installer (`.msi`) or portable `.zip`
 - **Linux** &mdash; `.deb` package or AppImage
 
 ## Quick start

@@ -1,0 +1,96 @@
+<?xml version='1.0' encoding='windows-1252'?>
+<!--
+  WiX v3 installer definition for Apiary (used by cargo-wix).
+  UpgradeCode must remain constant across releases so upgrades replace prior installs.
+-->
+<Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
+    <Product
+        Id='*'
+        Name='Apiary'
+        UpgradeCode='7B6E1A42-9C3D-4F18-B8E2-5D4A91F6C308'
+        Manufacturer='Apiary'
+        Language='1033'
+        Codepage='1252'
+        Version='$(var.Version)'>
+
+        <Package
+            Id='*'
+            Keywords='Installer'
+            Description='Native OpenAPI editor and API explorer'
+            Manufacturer='Apiary'
+            InstallerVersion='450'
+            Languages='1033'
+            Compressed='yes'
+            InstallScope='perUser'
+            SummaryCodepage='1252'/>
+
+        <MajorUpgrade
+            Schedule='afterInstallInitialize'
+            DowngradeErrorMessage='A newer version of [ProductName] is already installed. Setup will now exit.'/>
+
+        <Media Id='1' Cabinet='media1.cab' EmbedCab='yes' DiskPrompt='CD-ROM #1'/>
+        <Property Id='DiskPrompt' Value='Apiary Installation'/>
+
+        <Icon Id='AppIcon.ico' SourceFile='build\icons\app.ico'/>
+        <Property Id='ARPPRODUCTICON' Value='AppIcon.ico'/>
+
+        <Directory Id='TARGETDIR' Name='SourceDir'>
+            <Directory Id='LocalAppDataFolder'>
+                <Directory Id='ProgramsFolder' Name='Programs'>
+                    <Directory Id='APPLICATIONFOLDER' Name='Apiary'>
+                        <Component Id='Binary' Guid='4E2D7C91-6A5B-4D0F-9E14-2B8C3F7A61D5'>
+                            <File
+                                Id='ApiaryExe'
+                                Name='apiary.exe'
+                                DiskId='1'
+                                Source='target\$(var.Profile)\apiary.exe'/>
+                            <RemoveFolder Id='RemoveAppFolder' On='uninstall'/>
+                            <RegistryValue
+                                Root='HKCU'
+                                Key='Software\Apiary'
+                                Name='Installed'
+                                Type='integer'
+                                Value='1'
+                                KeyPath='yes'/>
+                        </Component>
+                    </Directory>
+                </Directory>
+            </Directory>
+
+            <Directory Id='ProgramMenuFolder'>
+                <Directory Id='ApplicationProgramsFolder' Name='Apiary'>
+                    <Component Id='ApplicationShortcut' Guid='9A1F5B38-2E74-4C86-A3D9-8F0C4E12B7A1'>
+                        <Shortcut
+                            Id='StartMenuShortcut'
+                            Name='Apiary'
+                            Description='Native OpenAPI editor and API explorer'
+                            Target='[APPLICATIONFOLDER]apiary.exe'
+                            WorkingDirectory='APPLICATIONFOLDER'
+                            Icon='AppIcon.ico'/>
+                        <RemoveFolder Id='RemoveProgramMenuFolder' On='uninstall'/>
+                        <RegistryValue
+                            Root='HKCU'
+                            Key='Software\Apiary'
+                            Name='StartMenuShortcut'
+                            Type='integer'
+                            Value='1'
+                            KeyPath='yes'/>
+                    </Component>
+                </Directory>
+            </Directory>
+        </Directory>
+
+        <Feature
+            Id='Binaries'
+            Title='Apiary'
+            Description='Installs Apiary and Start Menu shortcut.'
+            Level='1'
+            ConfigurableDirectory='APPLICATIONFOLDER'
+            AllowAdvertise='no'
+            Display='expand'
+            Absent='disallow'>
+            <ComponentRef Id='Binary'/>
+            <ComponentRef Id='ApplicationShortcut'/>
+        </Feature>
+    </Product>
+</Wix>
