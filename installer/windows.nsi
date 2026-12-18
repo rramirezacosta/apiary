@@ -1,7 +1,7 @@
 Unicode true
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.1.1"
+  !define APP_VERSION "0.1.2"
 !endif
 !ifndef BINARY_PATH
   !define BINARY_PATH "target\release\apiary.exe"

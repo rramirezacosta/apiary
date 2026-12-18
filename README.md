@@ -56,7 +56,7 @@ cd apiary
 cargo run
 ```
 
-Run the test suite with `cargo test`. On Linux you'll need the usual Wayland, Vulkan, and fontconfig development packages. Native installers are produced with `cargo-bundle`; see `.github/workflows/packages.yml` for the exact commands.
+Run the test suite with `cargo test`. On Linux you'll need the usual Wayland, Vulkan, and fontconfig development packages. Release packages (`.deb`, `.rpm`, AppImage, and Windows `.msi`/`.zip`) are built in `.github/workflows/release.yml`.
 
 ## Translating
 
