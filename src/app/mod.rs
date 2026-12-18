@@ -506,7 +506,23 @@ enum RequestSection {
     Body,
     Headers,
     Auth,
+    Cookies,
     Vars,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FormFieldKind {
+    #[default]
+    Text,
+    File,
+}
+
+struct RequestFormRow {
+    name_input: Entity<InputState>,
+    value_input: Entity<InputState>,
+    kind: FormFieldKind,
+    file_path: Option<PathBuf>,
+    enabled: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -546,6 +562,7 @@ struct RequestTab {
     server_var_inputs: Vec<(String, Entity<InputState>)>,
     params: Vec<RequestParamRow>,
     headers: Vec<RequestHeaderRow>,
+    form_rows: Vec<RequestFormRow>,
     body_input: Entity<EditorState>,
     response_input: Entity<EditorState>,
     content_type: String,
@@ -658,6 +675,10 @@ pub struct Workspace {
     env_var_name_input: Entity<InputState>,
     env_var_value_input: Entity<InputState>,
     new_env_name_input: Entity<InputState>,
+    cookie_jar: api::CookieJar,
+    new_cookie_domain_input: Entity<InputState>,
+    new_cookie_name_input: Entity<InputState>,
+    new_cookie_value_input: Entity<InputState>,
     response_headers_filter: Entity<InputState>,
     request_sidebar_collapsed: bool,
     settings: AppSettings,
@@ -1268,6 +1289,15 @@ impl Workspace {
         let new_env_name_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(ui_text(&ui_language, "New environment…"))
         });
+        let new_cookie_domain_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui_text(&ui_language, "Domain (e.g. api.example.com)"))
+        });
+        let new_cookie_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui_text(&ui_language, "Cookie name"))
+        });
+        let new_cookie_value_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui_text(&ui_language, "Cookie value"))
+        });
         let response_headers_filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder(ui_text(&ui_language, "Filter headers…"))
         });
@@ -1341,6 +1371,10 @@ impl Workspace {
             env_var_name_input,
             env_var_value_input,
             new_env_name_input,
+            cookie_jar: api::CookieJar::new(),
+            new_cookie_domain_input,
+            new_cookie_name_input,
+            new_cookie_value_input,
             response_headers_filter,
             request_sidebar_collapsed: false,
             settings,

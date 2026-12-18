@@ -1,6 +1,7 @@
 //! OpenAPI model extraction, request building, snippets, schema examples, and contract validation.
 
 mod contract;
+mod cookies;
 mod curl;
 mod model;
 mod request;
@@ -11,6 +12,8 @@ mod sse;
 #[allow(unused_imports)]
 pub use contract::{ContractIssue, ResponseContractReport, validate_response_against_operation};
 #[allow(unused_imports)]
+pub use cookies::{CookieJar, StoredCookie};
+#[allow(unused_imports)]
 pub use curl::{ParsedCurl, ParsedCurlAuth, curl_to_openapi_yaml, parse_curl};
 #[allow(unused_imports)]
 pub use model::{
@@ -19,8 +22,9 @@ pub use model::{
 };
 #[allow(unused_imports)]
 pub use request::{
-    AuthInput, BuiltRequest, build_request, build_request_with_extras, redact_sensitive_url,
-    safe_url_for_display, substitute_env_vars,
+    AuthInput, BuiltRequest, MultipartField, MultipartValue, build_request,
+    build_request_with_extras, encode_form_urlencoded, encode_multipart_form, guess_mime_type,
+    redact_sensitive_url, safe_url_for_display, substitute_env_vars,
 };
 pub use schema::{
     format_example_for_media_type, media_type_example, operation_schema_references, schema_lines,
@@ -692,5 +696,107 @@ mod tests {
         assert_eq!(tail[0].event_type, "message");
         assert_eq!(tail[0].data, "[DONE]");
         assert_eq!(tail[0].retry, Some(3000));
+    }
+
+    #[test]
+    fn cookie_jar_stores_matches_expires_and_rejects_foreign_domains() {
+        let mut jar = super::CookieJar::new();
+        let login_url = url::Url::parse("https://api.example.com/v1/login").unwrap();
+        jar.store_from_headers(
+            &login_url,
+            &[
+                "session=abc123; Path=/; HttpOnly; Secure; Max-Age=3600".to_string(),
+                "theme=dark; Domain=.example.com; Path=/v1".to_string(),
+                "evil=nope; Domain=other.com; Path=/".to_string(),
+            ],
+            1000,
+        );
+        assert_eq!(jar.len(1000), 2);
+
+        // HTTPS matching host & path gets both (longest path first: /v1 before /).
+        let api_url = url::Url::parse("https://api.example.com/v1/users").unwrap();
+        assert_eq!(
+            jar.cookie_header_for_url(&api_url, 1100).as_deref(),
+            Some("theme=dark; session=abc123")
+        );
+
+        // Plain HTTP omits Secure cookie.
+        let http_url = url::Url::parse("http://api.example.com/v1/users").unwrap();
+        assert_eq!(
+            jar.cookie_header_for_url(&http_url, 1100).as_deref(),
+            Some("theme=dark")
+        );
+
+        // Subdomain gets Domain=.example.com cookie, not host-only session cookie.
+        let sub_url = url::Url::parse("https://sub.example.com/v1/items").unwrap();
+        assert_eq!(
+            jar.cookie_header_for_url(&sub_url, 1100).as_deref(),
+            Some("theme=dark")
+        );
+
+        // After expiry, session cookie is excluded.
+        assert_eq!(
+            jar.cookie_header_for_url(&api_url, 5000).as_deref(),
+            Some("theme=dark")
+        );
+
+        // Max-Age=0 deletes cookie immediately.
+        jar.store_from_headers(
+            &login_url,
+            &["theme=; Domain=.example.com; Path=/v1; Max-Age=0".to_string()],
+            1200,
+        );
+        assert_eq!(jar.cookie_header_for_url(&sub_url, 1200), None);
+    }
+
+    #[test]
+    fn encodes_multipart_form_and_urlencoded_bodies_and_redacts_curl_snippets() {
+        let encoded = super::encode_form_urlencoded(&[
+            ("grant_type".to_string(), "client_credentials".to_string()),
+            ("scope".to_string(), "read write".to_string()),
+        ]);
+        assert_eq!(encoded, "grant_type=client_credentials&scope=read+write");
+
+        assert_eq!(super::guess_mime_type("avatar.png"), "image/png");
+        assert_eq!(super::guess_mime_type("report.PDF"), "application/pdf");
+        assert_eq!(super::guess_mime_type("data.bin"), "application/octet-stream");
+
+        let bytes = super::encode_multipart_form(
+            &[
+                super::MultipartField {
+                    name: "title".to_string(),
+                    value: super::MultipartValue::Text("hello".to_string()),
+                },
+                super::MultipartField {
+                    name: "file".to_string(),
+                    value: super::MultipartValue::File {
+                        filename: "doc.txt".to_string(),
+                        content_type: "text/plain; charset=utf-8".to_string(),
+                        bytes: b"abc".to_vec(),
+                    },
+                },
+            ],
+            "BOUND",
+        );
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("--BOUND\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello\r\n"));
+        assert!(text.contains("Content-Disposition: form-data; name=\"file\"; filename=\"doc.txt\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nabc\r\n"));
+        assert!(text.ends_with("--BOUND--\r\n"));
+
+        let req = super::BuiltRequest {
+            method: reqwest::Method::POST,
+            url: url::Url::parse("https://api.example.com/upload").unwrap(),
+            safe_url: "https://api.example.com/upload".to_string(),
+            headers: Vec::new(),
+            body: None,
+            raw_body_bytes: None,
+            multipart_fields: vec![
+                ("api_secret".to_string(), "topsecret".to_string(), false),
+                ("file".to_string(), "/tmp/doc.txt".to_string(), true),
+            ],
+        };
+        let curl = curl_snippet(&req);
+        assert!(curl.contains("-F 'api_secret=<REDACTED>'"));
+        assert!(curl.contains("-F 'file=@/tmp/doc.txt'"));
     }
 }

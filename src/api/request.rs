@@ -17,6 +17,98 @@ pub struct BuiltRequest {
     pub safe_url: String,
     pub headers: Vec<(HeaderName, HeaderValue)>,
     pub body: Option<String>,
+    pub raw_body_bytes: Option<Vec<u8>>,
+    /// For snippet generation when sending `multipart/form-data`: `(name, value_or_path, is_file)`.
+    pub multipart_fields: Vec<(String, String, bool)>,
+}
+
+#[derive(Clone, Debug)]
+pub enum MultipartValue {
+    Text(String),
+    File {
+        filename: String,
+        content_type: String,
+        bytes: Vec<u8>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct MultipartField {
+    pub name: String,
+    pub value: MultipartValue,
+}
+
+/// Encode key-value pairs as `application/x-www-form-urlencoded`.
+pub fn encode_form_urlencoded(fields: &[(String, String)]) -> String {
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    for (name, value) in fields {
+        if !name.trim().is_empty() {
+            serializer.append_pair(name, value);
+        }
+    }
+    serializer.finish()
+}
+
+/// Guess a common MIME type from a filename extension for multipart file uploads.
+pub fn guess_mime_type(filename: &str) -> &'static str {
+    let ext = filename
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
+        "json" => "application/json",
+        "yaml" | "yml" => "application/yaml",
+        "xml" => "application/xml",
+        "txt" | "log" | "md" => "text/plain; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "zip" => "application/zip",
+        "gz" | "gzip" => "application/gzip",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Encode RFC 7578 `multipart/form-data` bytes using the supplied boundary string.
+pub fn encode_multipart_form(fields: &[MultipartField], boundary: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for field in fields {
+        let safe_name = field.name.replace('"', "\\\"");
+        out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        match &field.value {
+            MultipartValue::Text(text) => {
+                out.extend_from_slice(
+                    format!("Content-Disposition: form-data; name=\"{safe_name}\"\r\n\r\n")
+                        .as_bytes(),
+                );
+                out.extend_from_slice(text.as_bytes());
+                out.extend_from_slice(b"\r\n");
+            }
+            MultipartValue::File {
+                filename,
+                content_type,
+                bytes,
+            } => {
+                let safe_filename = filename.replace('"', "\\\"");
+                out.extend_from_slice(
+                    format!(
+                        "Content-Disposition: form-data; name=\"{safe_name}\"; filename=\"{safe_filename}\"\r\nContent-Type: {content_type}\r\n\r\n"
+                    )
+                    .as_bytes(),
+                );
+                out.extend_from_slice(bytes);
+                out.extend_from_slice(b"\r\n");
+            }
+        }
+    }
+    out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    out
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -225,7 +317,15 @@ pub fn build_request_with_extras(
     let method = Method::from_bytes(operation.method.as_bytes())
         .map_err(|error| format!("Unsupported HTTP method: {error}"))?;
     let safe_url = safe_request_url(&url, &sensitive_path_values);
-    Ok(BuiltRequest { method, url, safe_url, headers: request_headers, body })
+    Ok(BuiltRequest {
+        method,
+        url,
+        safe_url,
+        headers: request_headers,
+        body,
+        raw_body_bytes: None,
+        multipart_fields: Vec::new(),
+    })
 }
 
 

@@ -244,11 +244,26 @@ impl Workspace {
                     header_rows,
                 )
             };
-            let (tab_raw_body, editing_server_url, allow_adhoc_body, is_sse, sse_streaming, sse_events, sse_truncated) = self
+            let (tab_raw_body, editing_server_url, allow_adhoc_body, is_sse, sse_streaming, sse_events, sse_truncated, form_rows) = self
                 .request_tabs
                 .iter()
                 .find(|tab| tab.id == tab_id)
                 .map(|tab| {
+                    let form_rows = tab
+                        .form_rows
+                        .iter()
+                        .enumerate()
+                        .map(|(index, row)| {
+                            (
+                                index,
+                                row.enabled,
+                                row.name_input.clone(),
+                                row.value_input.clone(),
+                                row.kind,
+                                row.file_path.clone(),
+                            )
+                        })
+                        .collect::<Vec<_>>();
                     (
                         tab.raw_response_body.clone(),
                         tab.editing_server_url,
@@ -257,6 +272,7 @@ impl Workspace {
                         tab.sse_streaming,
                         tab.sse_events.clone(),
                         tab.sse_truncated,
+                        form_rows,
                     )
                 })
                 .unwrap_or_default();
@@ -770,6 +786,7 @@ impl Workspace {
                     missing_params,
                     param_views,
                     header_rows,
+                    form_rows,
                     editor_preset,
                     allow_adhoc_body,
                 },
@@ -884,6 +901,7 @@ pub(super) struct RequestLeftPaneProps {
     pub missing_params: Vec<String>,
     pub param_views: Vec<RequestParamRowView>,
     pub header_rows: Vec<(usize, bool, Entity<InputState>, Entity<InputState>, String, String)>,
+    pub form_rows: Vec<(usize, bool, Entity<InputState>, Entity<InputState>, FormFieldKind, Option<PathBuf>)>,
     pub editor_preset: Option<ThemePreset>,
     pub allow_adhoc_body: bool,
 }

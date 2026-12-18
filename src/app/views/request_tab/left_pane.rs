@@ -33,6 +33,7 @@ impl Workspace {
             missing_params,
             param_views,
             header_rows,
+            form_rows,
             editor_preset,
             allow_adhoc_body,
         } = props;
@@ -213,11 +214,25 @@ impl Workspace {
                         let request_body = operation.request_body.clone().unwrap_or_default();
                         let body_required =
                             request_body.get("required").and_then(serde_json::Value::as_bool) == Some(true);
-                        let media_types = request_body_media_types(&operation);
-                        let current_content_type =
-                            selected_request_content_type(&operation, &tab_content_type);
+                        let mut media_types = request_body_media_types(&operation);
+                        for standard_ct in [
+                            "application/json",
+                            "multipart/form-data",
+                            "application/x-www-form-urlencoded",
+                            "text/plain",
+                        ] {
+                            if !media_types.iter().any(|m| m.eq_ignore_ascii_case(standard_ct)) {
+                                media_types.push(standard_ct.to_string());
+                            }
+                        }
+                        let current_content_type = if !tab_content_type.trim().is_empty() {
+                            tab_content_type.clone()
+                        } else {
+                            selected_request_content_type(&operation, &tab_content_type)
+                        };
+                        let is_multipart = current_content_type.eq_ignore_ascii_case("multipart/form-data");
+                        let is_urlencoded = current_content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded");
                         let menu_current = current_content_type.clone();
-                        let menu_language = ui_language.clone();
                         let menu_workspace = workspace.clone();
                         let content_selector = Button::new(format!(
                             "request-tab-content-type-{tab_id}"
@@ -227,32 +242,25 @@ impl Workspace {
                         .dropdown_caret(true)
                         .w_full()
                         .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                            if media_types.is_empty() {
+                            media_types.iter().fold(menu, |menu, media_type| {
+                                let item_workspace = menu_workspace.clone();
+                                let selected_type = media_type.clone();
+                                let checked = media_type.eq_ignore_ascii_case(&menu_current);
                                 menu.item(
-                                    PopupMenuItem::new(ui_text(&menu_language, "No media types declared"))
-                                        .disabled(true),
+                                    PopupMenuItem::new(media_type.clone())
+                                        .checked(checked)
+                                        .on_click(move |_, window, app| {
+                                            let _ = item_workspace.update(app, |this, cx| {
+                                                this.set_request_tab_content_type(
+                                                    tab_id,
+                                                    &selected_type,
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
                                 )
-                            } else {
-                                media_types.iter().fold(menu, |menu, media_type| {
-                                    let item_workspace = menu_workspace.clone();
-                                    let selected_type = media_type.clone();
-                                    let checked = media_type == &menu_current;
-                                    menu.item(
-                                        PopupMenuItem::new(media_type.clone())
-                                            .checked(checked)
-                                            .on_click(move |_, window, app| {
-                                                let _ = item_workspace.update(app, |this, cx| {
-                                                    this.set_request_tab_content_type(
-                                                        tab_id,
-                                                        &selected_type,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                            }),
-                                    )
-                                })
-                            }
+                            })
                         });
                         let mut content = v_flex()
                             .w_full()
@@ -287,8 +295,94 @@ impl Workspace {
                                         },
                                     )),
                             )
-                            .child(div().w_full().px_3().child(content_selector))
-                            .child(
+                            .child(div().w_full().px_3().child(content_selector));
+
+                        if is_multipart || is_urlencoded {
+                            let mut form_list = v_flex().w_full().gap_2().px_3().pb_3();
+                            for (row_index, enabled, name_input, value_input, kind, file_path) in &form_rows {
+                                let row_index = *row_index;
+                                let enabled = *enabled;
+                                let kind = *kind;
+                                let cb_ws = workspace.clone();
+                                let mut row_el = h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Checkbox::new(format!("form-row-enabled-{tab_id}-{row_index}"))
+                                            .checked(enabled)
+                                            .on_click(move |checked, _, app| {
+                                                let _ = cb_ws.update(app, |this, cx| {
+                                                    this.set_request_form_row_enabled(tab_id, row_index, *checked, cx);
+                                                });
+                                            }),
+                                    )
+                                    .child(Input::new(name_input).flex_1().min_w(px(100.)));
+
+                                if is_multipart {
+                                    row_el = row_el.child(
+                                        Button::new(format!("form-row-kind-{tab_id}-{row_index}"))
+                                            .label(match kind {
+                                                FormFieldKind::Text => "Text",
+                                                FormFieldKind::File => "File",
+                                            })
+                                            .outline()
+                                            .small()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_request_form_row_kind(tab_id, row_index, cx);
+                                            })),
+                                    );
+                                }
+
+                                if is_multipart && kind == FormFieldKind::File {
+                                    let file_label = file_path
+                                        .as_ref()
+                                        .and_then(|p| p.file_name())
+                                        .and_then(|n| n.to_str())
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| ui_text(&ui_language, "Choose file…"));
+                                    row_el = row_el.child(
+                                        Button::new(format!("form-row-pick-{tab_id}-{row_index}"))
+                                            .icon(assets::IconName::FolderOpen)
+                                            .label(file_label)
+                                            .outline()
+                                            .small()
+                                            .flex_1()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.pick_request_form_file(tab_id, row_index, cx);
+                                            })),
+                                    );
+                                } else {
+                                    row_el = row_el.child(Input::new(value_input).flex_1().min_w(px(120.)));
+                                }
+
+                                row_el = row_el.child(
+                                    Button::new(format!("form-row-remove-{tab_id}-{row_index}"))
+                                        .icon(assets::IconName::X)
+                                        .ghost()
+                                        .small()
+                                        .tooltip(ui_text(&ui_language, "Remove field"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_request_form_row(tab_id, row_index, cx);
+                                        })),
+                                );
+                                form_list = form_list.child(row_el);
+                            }
+                            form_list = form_list.child(
+                                h_flex().pt_1().child(
+                                    Button::new(format!("form-row-add-{tab_id}"))
+                                        .icon(assets::IconName::Plus)
+                                        .label(ui_text(&ui_language, "Add field"))
+                                        .outline()
+                                        .small()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.add_request_form_row(tab_id, window, cx);
+                                        })),
+                                ),
+                            );
+                            content = content.child(form_list);
+                        } else {
+                            content = content.child(
                                 div()
                                     .w_full()
                                     .flex_1()
@@ -309,6 +403,7 @@ impl Workspace {
                                         cx,
                                     )),
                             );
+                        }
                         if let Some(description) = request_body
                             .get("description")
                             .and_then(serde_json::Value::as_str)
@@ -678,6 +773,181 @@ impl Workspace {
                         );
                     }
                     content.child(oauth_card).into_any_element()
+                }
+                RequestSection::Cookies => {
+                    let now_secs = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    let cookies = self.cookie_jar.all_cookies(now_secs);
+                    let default_domain = url::Url::parse(&effective_server)
+                        .ok()
+                        .and_then(|u| u.host_str().map(str::to_string))
+                        .unwrap_or_default();
+                    let new_cookie_domain = self.new_cookie_domain_input.clone();
+                    let new_cookie_name = self.new_cookie_name_input.clone();
+                    let new_cookie_value = self.new_cookie_value_input.clone();
+                    let add_domain = default_domain.clone();
+
+                    let mut content = v_flex()
+                        .w_full()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(section_label_owned(
+                                    ui_text(&ui_language, "Session Cookie Jar"),
+                                    muted_foreground,
+                                ))
+                                .when(!cookies.is_empty(), |row| {
+                                    row.child(
+                                        Button::new(format!("clear-cookies-{tab_id}"))
+                                            .label(ui_text(&ui_language, "Clear all"))
+                                            .ghost()
+                                            .small()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.clear_cookies(cx);
+                                            })),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_foreground)
+                                .child(ui_text(
+                                    &ui_language,
+                                    "Set-Cookie headers from responses are captured here automatically and sent on matching requests.",
+                                )),
+                        );
+
+                    if cookies.is_empty() {
+                        content = content.child(
+                            div()
+                                .text_sm()
+                                .text_color(muted_foreground)
+                                .child(ui_text(&ui_language, "No cookies stored yet.")),
+                        );
+                    } else {
+                        for (idx, cookie) in cookies.iter().enumerate() {
+                            let del_domain = cookie.domain.clone();
+                            let del_path = cookie.path.clone();
+                            let del_name = cookie.name.clone();
+                            content = content.child(
+                                v_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .p_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(muted_bg.opacity(0.4))
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_family(mono_font.clone())
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .child(cookie.name.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_family(mono_font.clone())
+                                                            .text_color(muted_foreground)
+                                                            .child(format!("{} {}", cookie.domain, cookie.path)),
+                                                    )
+                                                    .when(cookie.secure, |row| {
+                                                        row.child(
+                                                            div()
+                                                                .px_1()
+                                                                .rounded_sm()
+                                                                .bg(cx.theme().green.opacity(0.15))
+                                                                .text_xs()
+                                                                .text_color(cx.theme().green)
+                                                                .child("Secure"),
+                                                        )
+                                                    })
+                                                    .when(cookie.http_only, |row| {
+                                                        row.child(
+                                                            div()
+                                                                .px_1()
+                                                                .rounded_sm()
+                                                                .bg(cx.theme().blue.opacity(0.15))
+                                                                .text_xs()
+                                                                .text_color(cx.theme().blue)
+                                                                .child("HttpOnly"),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new(format!("remove-cookie-{tab_id}-{idx}"))
+                                                    .icon(assets::IconName::X)
+                                                    .ghost()
+                                                    .small()
+                                                    .tooltip(ui_text(&ui_language, "Delete cookie"))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.remove_cookie(&del_domain, &del_path, &del_name, cx);
+                                                    })),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_family(mono_font.clone())
+                                            .text_color(muted_foreground)
+                                            .child(cookie.value.clone()),
+                                    ),
+                            );
+                        }
+                    }
+
+                    content = content.child(
+                        v_flex()
+                            .w_full()
+                            .gap_2()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(border)
+                            .child(section_label_owned(
+                                ui_text(&ui_language, "Add cookie"),
+                                muted_foreground,
+                            ))
+                            .child(Input::new(&new_cookie_domain).w_full())
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(Input::new(&new_cookie_name).flex_1())
+                                    .child(Input::new(&new_cookie_value).flex_1()),
+                            )
+                            .child(
+                                h_flex().child(
+                                    Button::new(format!("add-cookie-btn-{tab_id}"))
+                                        .icon(assets::IconName::Plus)
+                                        .label(ui_text(&ui_language, "Add cookie"))
+                                        .outline()
+                                        .small()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.add_manual_cookie(&add_domain, window, cx);
+                                        })),
+                                ),
+                            ),
+                    );
+                    content.into_any_element()
                 }
                 RequestSection::Vars => {
                     let mut servers = operation.servers.clone();
@@ -1175,6 +1445,21 @@ impl Workspace {
                     },
                 ),
                 (
+                    RequestSection::Cookies,
+                    {
+                        let now_secs = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs();
+                        let count = self.cookie_jar.len(now_secs);
+                        if count > 0 {
+                            format!("{} {count}", ui_text(&ui_language, "Cookies"))
+                        } else {
+                            ui_text(&ui_language, "Cookies")
+                        }
+                    },
+                ),
+                (
                     RequestSection::Vars,
                     if active_env_tag.is_empty() {
                         ui_text(&ui_language, "Vars")
@@ -1202,8 +1487,11 @@ impl Workspace {
                         })),
                 );
             }
+            let is_form_body = tab_content_type.eq_ignore_ascii_case("multipart/form-data")
+                || tab_content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded");
             let show_body_editor = section == RequestSection::Body
-                && (operation.request_body.is_some() || allow_adhoc_body);
+                && (operation.request_body.is_some() || allow_adhoc_body)
+                && !is_form_body;
             let left_body: AnyElement = if show_body_editor {
                 // Let the body editor own the remaining pane height and scroll
                 // internally; an outer scroll container would leave its height

@@ -16,7 +16,21 @@ pub fn curl_snippet(request: &BuiltRequest) -> String {
         };
         snippet.push_str(&format!(" \\\n  -H '{}'", shell_quote(&format!("{name}: {value}"))));
     }
-    if let Some(body) = &request.body {
+    if !request.multipart_fields.is_empty() {
+        for (name, value, is_file) in &request.multipart_fields {
+            let safe_value = if !*is_file && is_sensitive_name(name) {
+                "<REDACTED>".to_string()
+            } else if *is_file {
+                format!("@{value}")
+            } else {
+                value.clone()
+            };
+            snippet.push_str(&format!(
+                " \\\n  -F '{}'",
+                shell_quote(&format!("{name}={safe_value}"))
+            ));
+        }
+    } else if let Some(body) = &request.body {
         let body = redact_json_body(body).unwrap_or_else(|| "<BODY OMITTED>".to_string());
         snippet.push_str(&format!(" \\\n  --data '{}'", shell_quote(&body)));
     }

@@ -66,6 +66,14 @@ impl Workspace {
             .unwrap_or_default();
         let content_type =
             selected_request_content_type(&operation, &self.selected_content_type);
+        let form_rows = build_initial_form_rows(
+            &operation,
+            &content_type,
+            &self.settings.ui_language,
+            window,
+            cx,
+            &mut subscriptions,
+        );
         let body_example =
             request_body_example(&operation, &schemas, &content_type).unwrap_or_default();
         let body_language = if content_type.contains("yaml") {
@@ -199,6 +207,7 @@ impl Workspace {
             server_var_inputs,
             params,
             headers,
+            form_rows,
             body_input,
             response_input,
             content_type,
@@ -746,7 +755,196 @@ impl Workspace {
                 state.set_highlighter(language, cx);
             });
         }
+        if content_type.eq_ignore_ascii_case("multipart/form-data")
+            || content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        {
+            let needs_seed = self
+                .request_tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .is_some_and(|tab| {
+                    tab.form_rows.is_empty()
+                        || (tab.form_rows.len() == 1
+                            && tab.form_rows[0].name_input.read(cx).value().trim().is_empty()
+                            && tab.form_rows[0].value_input.read(cx).value().trim().is_empty()
+                            && tab.form_rows[0].file_path.is_none())
+                });
+            if needs_seed {
+                if let Some(operation) = self
+                    .request_tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id)
+                    .and_then(|tab| self.request_tab_operation(tab))
+                    .map(|(_, op, _)| op)
+                {
+                    let mut subs = Vec::new();
+                    let seeded = build_initial_form_rows(
+                        &operation,
+                        content_type,
+                        &self.settings.ui_language,
+                        window,
+                        cx,
+                        &mut subs,
+                    );
+                    if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                        tab.form_rows = seeded;
+                        tab._subscriptions.extend(subs);
+                    }
+                }
+            }
+        }
         self.request_validation_message.clear();
+        cx.notify();
+    }
+
+    pub(super) fn add_request_form_row(
+        &mut self,
+        tab_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name_placeholder = ui_text(&self.settings.ui_language, "Field name");
+        let value_placeholder = ui_text(&self.settings.ui_language, "Field value");
+        let name_input = cx.new(|cx| InputState::new(window, cx).placeholder(name_placeholder));
+        let value_input = cx.new(|cx| InputState::new(window, cx).placeholder(value_placeholder));
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+            observe_request_input(&name_input, cx, &mut tab._subscriptions);
+            observe_request_input(&value_input, cx, &mut tab._subscriptions);
+            tab.form_rows.push(RequestFormRow {
+                name_input,
+                value_input,
+                kind: FormFieldKind::Text,
+                file_path: None,
+                enabled: true,
+            });
+        }
+        self.request_validation_message.clear();
+        cx.notify();
+    }
+
+    pub(super) fn remove_request_form_row(
+        &mut self,
+        tab_id: u64,
+        row_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+            && row_index < tab.form_rows.len()
+        {
+            tab.form_rows.remove(row_index);
+        }
+        self.request_validation_message.clear();
+        cx.notify();
+    }
+
+    pub(super) fn set_request_form_row_enabled(
+        &mut self,
+        tab_id: u64,
+        row_index: usize,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+            && let Some(row) = tab.form_rows.get_mut(row_index)
+        {
+            row.enabled = enabled;
+        }
+        self.request_validation_message.clear();
+        cx.notify();
+    }
+
+    pub(super) fn toggle_request_form_row_kind(
+        &mut self,
+        tab_id: u64,
+        row_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+            && let Some(row) = tab.form_rows.get_mut(row_index)
+        {
+            row.kind = match row.kind {
+                FormFieldKind::Text => FormFieldKind::File,
+                FormFieldKind::File => FormFieldKind::Text,
+            };
+        }
+        self.request_validation_message.clear();
+        cx.notify();
+    }
+
+    pub(super) fn pick_request_form_file(
+        &mut self,
+        tab_id: u64,
+        row_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = cx.entity();
+        cx.spawn(async move |_, cx| {
+            let picked = tokio::task::spawn_blocking(move || rfd::FileDialog::new().pick_file())
+                .await
+                .ok()
+                .flatten();
+            let Some(path) = picked else {
+                return;
+            };
+            let _ = workspace.update(cx, |this, cx| {
+                if let Some(tab) = this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+                    && let Some(row) = tab.form_rows.get_mut(row_index)
+                {
+                    row.kind = FormFieldKind::File;
+                    row.file_path = Some(path);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn add_manual_cookie(
+        &mut self,
+        default_domain: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let domain_raw = self.new_cookie_domain_input.read(cx).value().trim().to_string();
+        let name = self.new_cookie_name_input.read(cx).value().trim().to_string();
+        let value = self.new_cookie_value_input.read(cx).value().trim().to_string();
+        let domain = if domain_raw.is_empty() {
+            default_domain.to_ascii_lowercase()
+        } else {
+            domain_raw.trim_start_matches('.').to_ascii_lowercase()
+        };
+        if domain.is_empty() || name.is_empty() {
+            self.status = "Enter a domain and cookie name".to_string();
+            cx.notify();
+            return;
+        }
+        self.cookie_jar.upsert(api::StoredCookie {
+            domain,
+            host_only: true,
+            path: "/".to_string(),
+            name: name.clone(),
+            value,
+            secure: false,
+            http_only: false,
+            expires_at: None,
+        });
+        self.new_cookie_name_input
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.new_cookie_value_input
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.status = format!("Saved cookie `{name}`");
+        cx.notify();
+    }
+
+    pub(super) fn remove_cookie(&mut self, domain: &str, path: &str, name: &str, cx: &mut Context<Self>) {
+        self.cookie_jar.remove(domain, path, name);
+        self.status = format!("Removed cookie `{name}`");
+        cx.notify();
+    }
+
+    pub(super) fn clear_cookies(&mut self, cx: &mut Context<Self>) {
+        self.cookie_jar.clear();
+        self.status = "Cleared all session cookies".to_string();
         cx.notify();
     }
 
@@ -776,7 +974,8 @@ impl Workspace {
             server,
             parameter_values,
             extra_query,
-            body,
+            raw_body_text,
+            form_fields,
             content_type,
             auth_mode,
             auth_name,
@@ -862,8 +1061,26 @@ impl Workspace {
                     }
                 })
                 .collect::<Vec<_>>();
-            let body = api::substitute_env_vars(&tab.body_input.read(cx).value(), &env_vars);
-            let content_type = selected_request_content_type(&operation, &tab.content_type);
+            let raw_body_text = api::substitute_env_vars(&tab.body_input.read(cx).value(), &env_vars);
+            let content_type = if !tab.content_type.trim().is_empty() {
+                tab.content_type.clone()
+            } else {
+                selected_request_content_type(&operation, &tab.content_type)
+            };
+            let form_fields: Vec<(String, String, FormFieldKind, Option<PathBuf>)> = tab
+                .form_rows
+                .iter()
+                .filter(|row| row.enabled)
+                .filter_map(|row| {
+                    let name = row.name_input.read(cx).value().trim().to_string();
+                    if name.is_empty() {
+                        None
+                    } else {
+                        let val = api::substitute_env_vars(&row.value_input.read(cx).value(), &env_vars);
+                        Some((name, val, row.kind, row.file_path.clone()))
+                    }
+                })
+                .collect();
             let auth_mode = tab.auth_mode.clone();
             let auth_name = api::substitute_env_vars(&tab.auth_name_input.read(cx).value(), &env_vars);
             let bearer_value = api::substitute_env_vars(&tab.bearer_input.read(cx).value(), &env_vars);
@@ -871,13 +1088,86 @@ impl Workspace {
                 server,
                 parameter_values,
                 extra_query,
-                body,
+                raw_body_text,
+                form_fields,
                 content_type,
                 auth_mode,
                 auth_name,
                 bearer_value,
                 extra_headers,
             )
+        };
+
+        let is_multipart = content_type.eq_ignore_ascii_case("multipart/form-data");
+        let is_urlencoded = content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded");
+
+        let (body, multipart_payload) = if is_multipart {
+            let mut fields = Vec::new();
+            let mut snippet_fields = Vec::new();
+            for (name, val, kind, file_path) in &form_fields {
+                match kind {
+                    FormFieldKind::Text => {
+                        fields.push(api::MultipartField {
+                            name: name.clone(),
+                            value: api::MultipartValue::Text(val.clone()),
+                        });
+                        snippet_fields.push((name.clone(), val.clone(), false));
+                    }
+                    FormFieldKind::File => {
+                        let Some(path) = file_path else {
+                            self.request_tabs[tab_position].request_validation_message =
+                                format!("Choose a file for multipart field `{name}`");
+                            self.status = "Select a file before sending".to_string();
+                            cx.notify();
+                            return;
+                        };
+                        let bytes = match fs::read(path) {
+                            Ok(b) => b,
+                            Err(err) => {
+                                self.request_tabs[tab_position].request_validation_message =
+                                    format!("Could not read `{}`: {err}", path.display());
+                                self.status = "Could not read file for upload".to_string();
+                                cx.notify();
+                                return;
+                            }
+                        };
+                        let filename = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("file")
+                            .to_string();
+                        let mime = api::guess_mime_type(&filename).to_string();
+                        fields.push(api::MultipartField {
+                            name: name.clone(),
+                            value: api::MultipartValue::File {
+                                filename: filename.clone(),
+                                content_type: mime,
+                                bytes,
+                            },
+                        });
+                        snippet_fields.push((name.clone(), path.display().to_string(), true));
+                    }
+                }
+            }
+            if fields.is_empty() {
+                (String::new(), None)
+            } else {
+                let nanos = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                let boundary = format!("----ApiaryBoundary{nanos:x}");
+                let bytes = api::encode_multipart_form(&fields, &boundary);
+                (String::new(), Some((boundary, bytes, snippet_fields)))
+            }
+        } else if is_urlencoded {
+            let pairs: Vec<(String, String)> = form_fields
+                .iter()
+                .map(|(k, v, _, _)| (k.clone(), v.clone()))
+                .collect();
+            (api::encode_form_urlencoded(&pairs), None)
+        } else {
+            (raw_body_text, None)
         };
 
         let auth = match auth_mode.as_str() {
@@ -904,11 +1194,17 @@ impl Workspace {
             }
         };
 
-        let request = match api::build_request_with_extras(
+        let body_for_builder = if multipart_payload.is_some() {
+            "__multipart__"
+        } else {
+            &body
+        };
+
+        let mut request = match api::build_request_with_extras(
             &operation,
             &server,
             &parameter_values,
-            &body,
+            body_for_builder,
             &content_type,
             auth,
             &extra_query,
@@ -925,6 +1221,45 @@ impl Workspace {
                 return;
             }
         };
+
+        if let Some((boundary, bytes, snippet_fields)) = multipart_payload {
+            request.body = None;
+            request.raw_body_bytes = Some(bytes);
+            request.multipart_fields = snippet_fields;
+            request
+                .headers
+                .retain(|(name, _)| name != reqwest::header::CONTENT_TYPE);
+            if let Ok(ct_val) = reqwest::header::HeaderValue::from_str(&format!(
+                "multipart/form-data; boundary={boundary}"
+            )) {
+                request
+                    .headers
+                    .push((reqwest::header::CONTENT_TYPE, ct_val));
+            }
+        }
+
+        // Inject matching session cookies from the Cookie Jar.
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if let Some(jar_cookie) = self.cookie_jar.cookie_header_for_url(&request.url, now_secs) {
+            if let Some((_, existing_val)) = request
+                .headers
+                .iter_mut()
+                .find(|(name, _)| name == reqwest::header::COOKIE)
+            {
+                let merged = format!(
+                    "{jar_cookie}; {}",
+                    existing_val.to_str().unwrap_or_default()
+                );
+                if let Ok(val) = reqwest::header::HeaderValue::from_str(&merged) {
+                    *existing_val = val;
+                }
+            } else if let Ok(val) = reqwest::header::HeaderValue::from_str(&jar_cookie) {
+                request.headers.push((reqwest::header::COOKIE, val));
+            }
+        }
 
         let snippets = api::request_snippets(&request);
         let client = self.streaming_http_client_for_url(&request.url);
@@ -995,12 +1330,16 @@ impl Workspace {
                 raw_body: String,
                 status: String,
                 contract: Option<api::ResponseContractReport>,
+                response_url: url::Url,
+                set_cookies: Vec<String>,
             },
             SseStart {
                 status: String,
                 status_reason: String,
                 headers: String,
                 elapsed_ms: u128,
+                response_url: url::Url,
+                set_cookies: Vec<String>,
             },
             SseChunk {
                 events: Vec<api::SseEvent>,
@@ -1035,7 +1374,9 @@ impl Workspace {
             for (name, value) in request.headers {
                 builder = builder.header(name, value);
             }
-            if let Some(body) = request.body {
+            if let Some(bytes) = request.raw_body_bytes {
+                builder = builder.body(bytes);
+            } else if let Some(body) = request.body {
                 builder = builder.body(body);
             }
 
@@ -1057,6 +1398,13 @@ impl Workspace {
             };
 
             let status = response.status();
+            let response_url = response.url().clone();
+            let set_cookies: Vec<String> = response
+                .headers()
+                .get_all(reqwest::header::SET_COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok().map(str::to_string))
+                .collect();
             let status_code = status.as_u16().to_string();
             let status_reason = status.canonical_reason().unwrap_or("Response").to_string();
             let content_type_header = response
@@ -1087,6 +1435,8 @@ impl Workspace {
                     status_reason: status_reason.clone(),
                     headers: headers.clone(),
                     elapsed_ms: started.elapsed().as_millis(),
+                    response_url,
+                    set_cookies,
                 });
                 let mut response = response;
                 let mut parser = api::SseParser::new();
@@ -1231,6 +1581,8 @@ impl Workspace {
                 raw_body: raw_preserved,
                 status: status_code,
                 contract,
+                response_url,
+                set_cookies,
             });
         });
         self.request_tabs[tab_position].active_request = Some(request_task);
@@ -1251,10 +1603,10 @@ impl Workspace {
             while let Some(update) = rx.recv().await {
                 let mut record_history_status: Option<String> = None;
                 let updated = workspace.update(cx, |workspace, cx| {
-                    let Some(tab) = workspace
+                    let Some(tab_pos) = workspace
                         .request_tabs
-                        .iter_mut()
-                        .find(|tab| tab.id == tab_id && tab.request_generation == generation)
+                        .iter()
+                        .position(|tab| tab.id == tab_id && tab.request_generation == generation)
                     else {
                         return false;
                     };
@@ -1264,7 +1616,19 @@ impl Workspace {
                             raw_body,
                             status,
                             contract,
+                            response_url,
+                            set_cookies,
                         } => {
+                            if !set_cookies.is_empty() {
+                                let now = SystemTime::now()
+                                    .duration_since(UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_secs();
+                                workspace
+                                    .cookie_jar
+                                    .store_from_headers(&response_url, &set_cookies, now);
+                            }
+                            let tab = &mut workspace.request_tabs[tab_pos];
                             tab.active_request = None;
                             tab.is_sse = false;
                             tab.sse_streaming = false;
@@ -1283,7 +1647,19 @@ impl Workspace {
                             status_reason,
                             headers,
                             elapsed_ms,
+                            response_url,
+                            set_cookies,
                         } => {
+                            if !set_cookies.is_empty() {
+                                let now = SystemTime::now()
+                                    .duration_since(UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_secs();
+                                workspace
+                                    .cookie_jar
+                                    .store_from_headers(&response_url, &set_cookies, now);
+                            }
+                            let tab = &mut workspace.request_tabs[tab_pos];
                             tab.is_sse = true;
                             tab.sse_streaming = true;
                             tab.request_result = format!(
@@ -1301,6 +1677,7 @@ impl Workspace {
                             status_reason,
                             headers,
                         } => {
+                            let tab = &mut workspace.request_tabs[tab_pos];
                             tab.is_sse = true;
                             tab.sse_streaming = true;
                             tab.sse_events.extend(events);
@@ -1321,6 +1698,7 @@ impl Workspace {
                             elapsed_ms,
                             truncated,
                         } => {
+                            let tab = &mut workspace.request_tabs[tab_pos];
                             tab.active_request = None;
                             tab.is_sse = true;
                             tab.sse_streaming = false;
@@ -1337,6 +1715,7 @@ impl Workspace {
                             );
                         }
                         RequestStreamUpdate::Failed(error) => {
+                            let tab = &mut workspace.request_tabs[tab_pos];
                             tab.active_request = None;
                             if tab.is_sse && !tab.sse_events.is_empty() {
                                 tab.sse_streaming = false;
@@ -1875,5 +2254,78 @@ impl Workspace {
             cx.notify();
         }
     }
+}
 
+fn build_initial_form_rows(
+    operation: &Operation,
+    content_type: &str,
+    ui_language: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+    subscriptions: &mut Vec<Subscription>,
+) -> Vec<RequestFormRow> {
+    let name_placeholder = ui_text(ui_language, "Field name");
+    let value_placeholder = ui_text(ui_language, "Field value");
+    let mut rows = Vec::new();
+
+    if let Some(props) = operation
+        .request_body
+        .as_ref()
+        .and_then(|rb| rb.get("content"))
+        .and_then(|c| c.get(content_type))
+        .and_then(|m| m.get("schema"))
+        .and_then(|s| s.get("properties"))
+        .and_then(serde_json::Value::as_object)
+    {
+        for (prop_name, prop_schema) in props {
+            let is_binary = prop_schema
+                .get("format")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|f| f.eq_ignore_ascii_case("binary") || f.eq_ignore_ascii_case("byte"));
+            let default_val = prop_schema
+                .get("example")
+                .or_else(|| prop_schema.get("default"))
+                .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
+                .unwrap_or_default();
+            let name_input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(name_placeholder.clone())
+                    .default_value(prop_name.clone())
+            });
+            let value_input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(value_placeholder.clone())
+                    .default_value(default_val)
+            });
+            observe_request_input(&name_input, cx, subscriptions);
+            observe_request_input(&value_input, cx, subscriptions);
+            rows.push(RequestFormRow {
+                name_input,
+                value_input,
+                kind: if is_binary && content_type.eq_ignore_ascii_case("multipart/form-data") {
+                    FormFieldKind::File
+                } else {
+                    FormFieldKind::Text
+                },
+                file_path: None,
+                enabled: true,
+            });
+        }
+    }
+
+    if rows.is_empty() {
+        let name_input = cx.new(|cx| InputState::new(window, cx).placeholder(name_placeholder));
+        let value_input = cx.new(|cx| InputState::new(window, cx).placeholder(value_placeholder));
+        observe_request_input(&name_input, cx, subscriptions);
+        observe_request_input(&value_input, cx, subscriptions);
+        rows.push(RequestFormRow {
+            name_input,
+            value_input,
+            kind: FormFieldKind::Text,
+            file_path: None,
+            enabled: true,
+        });
+    }
+
+    rows
 }
