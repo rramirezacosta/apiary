@@ -45,6 +45,7 @@
                                 DiskId='1'
                                 Source='target\$(var.Profile)\apiary.exe'/>
                             <RemoveFolder Id='RemoveAppFolder' On='uninstall'/>
+                            <RemoveFolder Id='RemoveProgramsFolder' Directory='ProgramsFolder' On='uninstall'/>
                             <RegistryValue
                                 Root='HKCU'
                                 Key='Software\Apiary'
