@@ -1,0 +1,116 @@
+name: Release Linux binaries
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    name: Debian (.deb)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev \
+            libx11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-x11-dev libvulkan-dev
+      - name: Install cargo-deb
+        run: cargo install cargo-deb --locked
+      - name: Build .deb package
+        run: cargo deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apiary-deb
+          path: target/debian/*.deb
+          if-no-files-found: error
+
+  rpm:
+    name: Fedora (.rpm)
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Fedora native dependencies
+        run: |
+          dnf install -y \
+            curl gcc gcc-c++ binutils pkgconf-pkg-config \
+            alsa-lib-devel fontconfig-devel wayland-devel \
+            libxkbcommon-devel libxkbcommon-x11-devel \
+            libX11-devel libxcb-devel vulkan-loader-devel
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-generate-rpm
+        run: cargo install cargo-generate-rpm --locked
+      - name: Build release binary and .rpm package
+        run: |
+          cargo build --release
+          strip --strip-all target/release/apiary
+          cargo generate-rpm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apiary-rpm
+          path: target/generate-rpm/*.rpm
+          if-no-files-found: error
+
+  appimage:
+    name: AppImage
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            file libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev \
+            libx11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-x11-dev libvulkan-dev
+      - name: Build release binary
+        run: |
+          cargo build --release
+          strip --strip-all target/release/apiary
+      - name: Build AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          curl -fSL -o linuxdeploy-x86_64.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage
+          install -Dm644 build/icons/app_256.png target/AppDir/usr/share/icons/hicolor/256x256/apps/apiary.png
+          ./linuxdeploy-x86_64.AppImage \
+            --appdir target/AppDir \
+            --executable target/release/apiary \
+            --desktop-file installer/apiary.desktop \
+            --output appimage
+          mkdir -p dist
+          mv ./*.AppImage dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apiary-appimage
+          path: dist/*.AppImage
+          if-no-files-found: error
+
+  publish:
+    name: Attach binaries to GitHub Release
+    runs-on: ubuntu-latest
+    needs: [deb, rpm, appimage]
+    if: github.event_name == 'release'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" release-assets/* --clobber

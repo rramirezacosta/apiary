@@ -1,0 +1,67 @@
+name: Native packages
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev \
+            libx11-dev libx11-xcb-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-x11-dev libvulkan-dev
+      - run: cargo install cargo-bundle --locked
+      - run: cargo bundle --release --no-default-features --format deb
+      - run: cargo bundle --release --no-default-features --format appimage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apiary-linux
+          path: target/release/bundle/**
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-bundle --locked
+      - run: cargo bundle --release --no-default-features --format osx
+      - name: Create DMG
+        run: hdiutil create -volname Apiary -srcfolder target/release/bundle/osx/Apiary.app -ov -format UDZO target/release/bundle/osx/Apiary.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apiary-macos
+          path: target/release/bundle/osx/**
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --no-default-features
+      - name: Build NSIS installer and portable archive
+        shell: pwsh
+        run: |
+          $version = ((Get-Content Cargo.toml | Select-String '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value)
+          choco install nsis --yes --no-progress
+          New-Item -ItemType Directory -Force target/release/bundle/nsis | Out-Null
+          New-Item -ItemType Directory -Force target/release/bundle/zip | Out-Null
+          makensis "/DAPP_VERSION=$version" installer/windows.nsi
+          Compress-Archive -Path target/release/apiary.exe -DestinationPath target/release/bundle/zip/Apiary-windows-x86_64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apiary-windows
+          path: target/release/bundle/**
+          if-no-files-found: error
