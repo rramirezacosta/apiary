@@ -1,15 +1,61 @@
 # Apiary
 
-Apiary is a native desktop editor and API explorer for OpenAPI specifications.
+**A native desktop editor and API explorer for OpenAPI specifications.**
 
-- Edit and validate OpenAPI YAML and JSON.
-- Explore API operations, schemas, and documentation.
-- Send requests and inspect responses.
+[![CI](https://github.com/rramirezacosta/apiary/actions/workflows/ci.yml/badge.svg)](https://github.com/rramirezacosta/apiary/actions/workflows/ci.yml)
 
-## Run
+![Apiary showing an OpenAPI document on the left and the API preview on the right](docs/screenshots/editor.png)
 
-Install [Rust](https://www.rust-lang.org/tools/install), then run:
+Apiary turns an OpenAPI document into something you can actually work with: edit and validate the spec, browse it as living documentation, and call the API it describes, all from one window.
+
+## Features
+
+### Edit with confidence
+
+OpenAPI 3.0 and 3.1 in YAML or JSON, with syntax highlighting, formatting, completions, and live validation. Problems land in a single panel, so one broken reference doesn't stop you from reading the rest of the document.
+
+### Explore your API at a glance
+
+The API preview builds a browsable reference straight from the document: endpoints grouped by tag, filterable by method, and searchable, with schemas, request history, and connection details alongside. "Follow cursor" keeps the preview in sync with what you're editing, and every operation card shows its parameters, responses, and documentation.
+
+### Call endpoints without leaving the spec
+
+Try any operation from the preview or open a request tab: query and path parameters, bodies, headers, auth, and reusable variables. Responses come back with headers, timing, pretty and raw views, and a contract check that compares the response against your schema and flags mismatches. Copy the request as cURL, or save the response for later.
+
+![Apiary request tab with parameters on the left and a JSON response on the right](docs/screenshots/request.png)
+
+### Make it yours
+
+Choose from 35 built-in light and dark themes, switch on Vim mode, and use the interface in English, Spanish, Portuguese (Brazil), French, German, Japanese, or Simplified Chinese.
+
+![A selection of Apiary themes in light and dark variants](docs/screenshots/themes.png)
+
+## Install
+
+Download a build for your platform from [Releases](https://github.com/rramirezacosta/apiary/releases):
+
+- **macOS** &mdash; `.dmg`
+- **Windows** &mdash; installer or `.msi`
+- **Linux** &mdash; `.deb` package or AppImage
+
+## Quick start
+
+1. Open a document: drop in a YAML or JSON file, open a URL, or start from a blank API.
+2. Browse the endpoints in the API preview and pick an operation.
+3. Hit **Try it out**, fill in the parameters, and send the request.
+
+## Development
+
+Apiary is written in Rust. Install the toolchain from [rustup.rs](https://rustup.rs), then:
 
 ```sh
+git clone https://github.com/rramirezacosta/apiary.git
+cd apiary
 cargo run
 ```
+
+Run the test suite with `cargo test`. On Linux you'll need the usual Wayland, Vulkan, and fontconfig development packages. Native installers are produced with `cargo-bundle`; see `.github/workflows/packages.yml` for the exact commands.
+
+## Translating
+
+The interface is translated at runtime from JSON tables in `locales/`. To add or update a language, see [docs/TRANSLATING.md](docs/TRANSLATING.md).
