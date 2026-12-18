@@ -652,61 +652,55 @@ impl Workspace {
                             }),
                     )
                 })
-                .when(!narrow_request_layout, |this| {
-                    this.child(
-                        Clipboard::new(format!("copy-request-url-{tab_id}"))
-                            .label(ui_text(&ui_language, "Copy URL"))
-                            .value(url_preview.clone()),
-                    )
-                })
-                .when(!tab_snippets.is_empty(), |this| {
+                .child({
                     let snippets_for_menu = tab_snippets.clone();
                     let snippet_ws = workspace.clone();
                     let url_for_menu = url_preview.clone();
-                    let include_url = narrow_request_layout;
-                    this.child(
-                        Button::new(format!("copy-request-snippets-{tab_id}"))
-                            .label(ui_text(&ui_language, "Copy as"))
-                            .outline()
-                            .dropdown_caret(true)
-                            .tooltip(ui_text(&ui_language, "Copy request snippet in another language"))
-                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                                let menu = if include_url {
-                                    let ws = snippet_ws.clone();
-                                    let url = url_for_menu.clone();
-                                    menu.item(PopupMenuItem::new("URL").on_click(move |_, _, app| {
-                                        app.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                    Button::new(format!("copy-request-snippets-{tab_id}"))
+                        .label(ui_text(&ui_language, "Copy as"))
+                        .icon(assets::IconName::Copy)
+                        .outline()
+                        .dropdown_caret(true)
+                        .tooltip(ui_text(&ui_language, "Copy request snippet in another language"))
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                            let ws = snippet_ws.clone();
+                            let url = url_for_menu.clone();
+                            let menu = menu.item(PopupMenuItem::new("URL").on_click(
+                                move |_, _, app| {
+                                    app.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                                    let _ = ws.update(app, |this, cx| {
+                                        this.status =
+                                            ui_text(&this.settings.ui_language, "Copied URL");
+                                        cx.notify();
+                                    });
+                                },
+                            ));
+                            let menu = if snippets_for_menu.is_empty() {
+                                menu
+                            } else {
+                                menu.separator()
+                            };
+                            snippets_for_menu.iter().fold(menu, |menu, (lang, code)| {
+                                let code_copy = code.clone();
+                                let lang_label = *lang;
+                                let ws = snippet_ws.clone();
+                                menu.item(PopupMenuItem::new(lang_label).on_click(
+                                    move |_, _, app| {
+                                        app.write_to_clipboard(ClipboardItem::new_string(
+                                            code_copy.clone(),
+                                        ));
                                         let _ = ws.update(app, |this, cx| {
-                                            this.status = ui_text(&this.settings.ui_language, "Copied URL");
+                                            this.status = ui_text_with(
+                                                &this.settings.ui_language,
+                                                "Copied {lang} snippet",
+                                                &[("{lang}", lang_label)],
+                                            );
                                             cx.notify();
                                         });
-                                    }))
-                                    .separator()
-                                } else {
-                                    menu
-                                };
-                                snippets_for_menu.iter().fold(menu, |menu, (lang, code)| {
-                                    let code_copy = code.clone();
-                                    let lang_label = *lang;
-                                    let ws = snippet_ws.clone();
-                                    menu.item(PopupMenuItem::new(lang_label).on_click(
-                                        move |_, _, app| {
-                                            app.write_to_clipboard(ClipboardItem::new_string(
-                                                code_copy.clone(),
-                                            ));
-                                            let _ = ws.update(app, |this, cx| {
-                                                this.status = ui_text_with(
-                                                    &this.settings.ui_language,
-                                                    "Copied {lang} snippet",
-                                                    &[("{lang}", lang_label)],
-                                                );
-                                                cx.notify();
-                                            });
-                                        },
-                                    ))
-                                })
-                            }),
-                    )
+                                    },
+                                ))
+                            })
+                        })
                 })
                 .child(
                     Button::new(format!("request-tab-send-{tab_id}"))
