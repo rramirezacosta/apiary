@@ -5,6 +5,9 @@ fn main() {
         return;
     }
 
+    // Embed only the application icon and version metadata here; gpui_platform
+    // already links gpui's Windows manifest (DPI awareness + Common Controls v6),
+    // so adding a manifest here would cause a duplicate RT_MANIFEST link error.
     let mut resource = winresource::WindowsResource::new();
     resource.set_icon("build/icons/app.ico");
     resource.set("ProductName", "Apiary");

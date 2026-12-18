@@ -547,5 +547,12 @@
   "Response matches OpenAPI contract": "响应符合 OpenAPI 契约",
   "Request dispatched to server": "请求已发送至服务器",
   "Toggle endpoint sidebar": "切换接口侧边栏",
-  "Copied {lang} snippet": "已复制 {lang} 代码片段"
+  "Copied {lang} snippet": "已复制 {lang} 代码片段",
+  "Tab close button": "标签页关闭按钮",
+  "Choose which side of each tab shows the close button.": "选择每个标签页关闭按钮显示在哪一侧。",
+  "Follows system window controls · {side}": "跟随系统窗口控制按钮 · {side}",
+  "Tab close button · {position}": "标签页关闭按钮 · {position}",
+  "System": "系统",
+  "Left": "左侧",
+  "Right": "右侧"
 }

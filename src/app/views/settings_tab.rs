@@ -732,8 +732,14 @@ impl Workspace {
         };
         let show_preview = self.settings.show_preview;
         let follow_cursor = self.settings.follow_cursor;
+        let tab_close_position = self.settings.tab_close_button_position;
+        let resolved_side = match self.window_controls_layout.position {
+            WindowControlsPosition::Left => ui_text(&ui_language, "Left"),
+            WindowControlsPosition::Right => ui_text(&ui_language, "Right"),
+        };
         let preview_workspace = workspace.clone();
         let follow_workspace = workspace.clone();
+        let tab_close_workspace = workspace.clone();
         let theme = cx.theme();
 
         let show_lang = setting_matches(
@@ -742,6 +748,13 @@ impl Workspace {
             "Interface language",
             "Choose the language used by the interface",
             "language locale i18n translation",
+        );
+        let show_tab_close_row = setting_matches(
+            search,
+            &ui_language,
+            "Tab close button",
+            "Choose which side of each tab shows the close button.",
+            "tab close button left right system auto position",
         );
         let show_preview_row = setting_matches(
             search,
@@ -757,7 +770,8 @@ impl Workspace {
             "Sync the preview pane to the operation or schema under the cursor by default.",
             "follow cursor sync scroll preview",
         );
-        let show_all_rows = !show_lang && !show_preview_row && !show_follow_row;
+        let show_all_rows =
+            !show_lang && !show_tab_close_row && !show_preview_row && !show_follow_row;
 
         let mut card = panel_card(theme).w_full().gap_3().p_4().child(
             self.settings_card_header(
@@ -782,9 +796,72 @@ impl Workspace {
             ));
         }
 
-        if show_preview_row || show_follow_row || show_all_rows {
+        if show_tab_close_row || show_preview_row || show_follow_row || show_all_rows {
             if show_lang || show_all_rows {
                 card = card.child(div().w_full().h(px(1.)).bg(theme.border));
+            }
+            if show_tab_close_row || show_all_rows {
+                let description = if tab_close_position == TabCloseButtonPosition::Auto {
+                    ui_text_with(
+                        &ui_language,
+                        "Follows system window controls · {side}",
+                        &[("{side}", &resolved_side)],
+                    )
+                } else {
+                    ui_text(
+                        &ui_language,
+                        "Choose which side of each tab shows the close button.",
+                    )
+                };
+                let tab_close_control = h_flex().items_center().gap_1().children(
+                    [
+                        (
+                            "settings-tab-close-auto",
+                            TabCloseButtonPosition::Auto,
+                            ui_text(&ui_language, "System"),
+                        ),
+                        (
+                            "settings-tab-close-left",
+                            TabCloseButtonPosition::Left,
+                            ui_text(&ui_language, "Left"),
+                        ),
+                        (
+                            "settings-tab-close-right",
+                            TabCloseButtonPosition::Right,
+                            ui_text(&ui_language, "Right"),
+                        ),
+                    ]
+                    .into_iter()
+                    .map(|(id, position, label)| {
+                        let selected = tab_close_position == position;
+                        let ws = tab_close_workspace.clone();
+                        let button = Button::new(id)
+                            .label(label.clone())
+                            .small()
+                            .selected(selected)
+                            .aria_selected(selected)
+                            .accessibility_label(format!(
+                                "{}: {label}",
+                                ui_text(&ui_language, "Tab close button")
+                            ))
+                            .on_click(move |_, _, cx| {
+                                let _ = ws.update(cx, |this, cx| {
+                                    this.on_set_tab_close_button_position(position, cx);
+                                });
+                            });
+                        if selected {
+                            button.primary()
+                        } else {
+                            button.outline()
+                        }
+                    }),
+                );
+                card = card.child(settings_row(
+                    theme,
+                    ui_text(&ui_language, "Tab close button"),
+                    Some(description),
+                    tab_close_control,
+                ));
             }
             if show_preview_row || show_all_rows {
                 card = card.child(settings_row(
@@ -1785,6 +1862,12 @@ fn section_matches(section: SettingsSection, query: &str, ui_language: &str) -> 
                 "Interface language",
                 "Choose the language used by the interface",
                 "language locale i18n translation",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Tab close button",
+                "Choose which side of each tab shows the close button.",
+                "tab close button left right system auto position",
             ) || setting_matches(
                 query,
                 ui_language,

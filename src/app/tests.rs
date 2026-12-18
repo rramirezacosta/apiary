@@ -25,7 +25,9 @@ use crate::ui::{
     xml_example_highlights, ExampleLanguage, RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
 };
 use crate::window_controls::{
-    gnome_button_layout, WindowControl, WindowControlsLayout, WindowControlsPosition,
+    default_window_controls_layout, gnome_button_layout, kde_button_layout,
+    resolve_tab_close_position, TabCloseButtonPosition, WindowControl, WindowControlsLayout,
+    WindowControlsPosition,
 };
 use gpui_kit::component::theme::Theme;
 use gpui_kit::{point, px, Hsla, ScrollDelta, TouchPhase};
@@ -517,6 +519,82 @@ fn follows_gnome_window_button_layout() {
         }),
     );
     assert_eq!(gnome_button_layout("'appmenu:'"), None);
+}
+
+#[test]
+fn follows_kde_window_button_layout() {
+    let left_kwinrc = "\
+[Windows]
+FocusPolicy=ClickToFocus
+
+[org.kde.kdecoration2]
+ButtonsOnLeft=XIA
+ButtonsOnRight=M
+";
+    assert_eq!(
+        kde_button_layout(left_kwinrc),
+        Some(WindowControlsLayout {
+            position: WindowControlsPosition::Left,
+            order: vec![
+                WindowControl::Close,
+                WindowControl::Minimize,
+                WindowControl::Maximize,
+            ],
+        }),
+    );
+
+    let right_kwinrc = "\
+[org.kde.kdecoration2]
+ButtonsOnLeft=M
+ButtonsOnRight=IAX
+";
+    assert_eq!(
+        kde_button_layout(right_kwinrc),
+        Some(WindowControlsLayout {
+            position: WindowControlsPosition::Right,
+            order: vec![
+                WindowControl::Minimize,
+                WindowControl::Maximize,
+                WindowControl::Close,
+            ],
+        }),
+    );
+
+    assert_eq!(kde_button_layout("[Windows]\nBorderlessMaximizedWindows=true\n"), None);
+}
+
+#[test]
+fn resolves_tab_close_button_position_from_setting_and_platform() {
+    let left_system = default_window_controls_layout(WindowControlsPosition::Left);
+    let right_system = default_window_controls_layout(WindowControlsPosition::Right);
+
+    assert_eq!(
+        resolve_tab_close_position(TabCloseButtonPosition::Auto, &left_system),
+        WindowControlsPosition::Left,
+    );
+    assert_eq!(
+        resolve_tab_close_position(TabCloseButtonPosition::Auto, &right_system),
+        WindowControlsPosition::Right,
+    );
+    assert_eq!(
+        resolve_tab_close_position(TabCloseButtonPosition::Left, &right_system),
+        WindowControlsPosition::Left,
+    );
+    assert_eq!(
+        resolve_tab_close_position(TabCloseButtonPosition::Right, &left_system),
+        WindowControlsPosition::Right,
+    );
+
+    // Older settings files without the field default to Auto, and explicit
+    // values round-trip cleanly.
+    let legacy: AppSettings = serde_json::from_str("{}").unwrap();
+    assert_eq!(legacy.tab_close_button_position, TabCloseButtonPosition::Auto);
+
+    let mut custom = AppSettings::default();
+    custom.tab_close_button_position = TabCloseButtonPosition::Left;
+    let json = serde_json::to_string(&custom).unwrap();
+    let parsed: AppSettings = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed.tab_close_button_position, TabCloseButtonPosition::Left);
 }
 
 #[test]

@@ -547,5 +547,12 @@
   "Response matches OpenAPI contract": "A resposta corresponde ao contrato OpenAPI",
   "Request dispatched to server": "Requisição enviada ao servidor",
   "Toggle endpoint sidebar": "Alternar barra lateral de endpoints",
-  "Copied {lang} snippet": "Trecho {lang} copiado"
+  "Copied {lang} snippet": "Trecho {lang} copiado",
+  "Tab close button": "Botão de fechar aba",
+  "Choose which side of each tab shows the close button.": "Escolha em qual lado de cada aba o botão de fechar aparece.",
+  "Follows system window controls · {side}": "Segue os controles de janela do sistema · {side}",
+  "Tab close button · {position}": "Botão de fechar aba · {position}",
+  "System": "Sistema",
+  "Left": "Esquerda",
+  "Right": "Direita"
 }

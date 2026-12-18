@@ -83,6 +83,8 @@ pub(crate) struct AppSettings {    pub dark_theme: bool,
     pub editor_font_size: u8,
     pub editor_line_spacing_percent: u8,
     pub ui_language: String,
+    #[serde(default)]
+    pub tab_close_button_position: TabCloseButtonPosition,
     pub show_preview: bool,
     pub follow_cursor: bool,
     pub recent_files: Vec<PathBuf>,
@@ -117,6 +119,7 @@ impl Default for AppSettings {
             editor_font_size: 14,
             editor_line_spacing_percent: 150,
             ui_language: "en".to_string(),
+            tab_close_button_position: TabCloseButtonPosition::Auto,
             show_preview: true,
             follow_cursor: false,
             recent_files: Vec::new(),
@@ -913,6 +916,29 @@ impl Workspace {
             cx.refresh_windows();
         }
 
+        pub(super) fn on_set_tab_close_button_position(
+            &mut self,
+            position: TabCloseButtonPosition,
+            cx: &mut Context<Self>,
+        ) {
+            if self.settings.tab_close_button_position == position {
+                return;
+            }
+            self.settings.tab_close_button_position = position;
+            save_settings(&self.settings);
+            let label = match position {
+                TabCloseButtonPosition::Auto => ui_text(&self.settings.ui_language, "System"),
+                TabCloseButtonPosition::Left => ui_text(&self.settings.ui_language, "Left"),
+                TabCloseButtonPosition::Right => ui_text(&self.settings.ui_language, "Right"),
+            };
+            self.status = ui_text_with(
+                &self.settings.ui_language,
+                "Tab close button · {position}",
+                &[("{position}", &label)],
+            );
+            cx.notify();
+        }
+
         pub(super) fn on_toggle_follow_cursor(&mut self, cx: &mut Context<Self>) {
             self.follow_cursor = !self.follow_cursor;
             self.settings.follow_cursor = self.follow_cursor;
@@ -1050,6 +1076,8 @@ impl Workspace {
                 }
                 SettingsSection::Interface => {
                     self.settings.ui_language != defaults.ui_language
+                        || self.settings.tab_close_button_position
+                            != defaults.tab_close_button_position
                         || self.settings.show_preview != defaults.show_preview
                         || self.settings.follow_cursor != defaults.follow_cursor
                 }
@@ -1142,6 +1170,7 @@ impl Workspace {
                 }
                 SettingsSection::Interface => {
                     self.settings.ui_language = defaults.ui_language.clone();
+                    self.settings.tab_close_button_position = defaults.tab_close_button_position;
                     self.settings.show_preview = defaults.show_preview;
                     self.settings.follow_cursor = defaults.follow_cursor;
                     self.follow_cursor = defaults.follow_cursor;

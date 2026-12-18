@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod response;
 mod formats;
 mod openapi_lsp;
@@ -68,7 +70,16 @@ fn main() {
                 window_decorations: Some(WindowDecorations::Client),
                 ..WindowOptions::default()
             };
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "windows")]
+            let window_options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Apiary".into()),
+                    appears_transparent: true,
+                    ..TitlebarOptions::default()
+                }),
+                ..WindowOptions::default()
+            };
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
             let window_options = WindowOptions::default();
 
             let targets = startup_targets.clone();

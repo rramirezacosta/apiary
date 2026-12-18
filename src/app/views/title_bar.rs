@@ -49,39 +49,47 @@ impl Workspace {
                     .order
                     .iter()
                     .map(|control| match control {
-                        WindowControl::Minimize => Button::new("window-minimize")
-                            .icon(assets::IconName::WindowMinimize)
-                            .ghost()
-                            .small()
-                            .w(px(chrome::WINDOW_CONTROL))
-                            .h(px(chrome::WINDOW_CONTROL))
-                            .rounded(px(crate::design::radius::WINDOW_CONTROL))
-                            .accessibility_label(ui_text(&ui_language, "Minimize window"))
-                            .tooltip(ui_text(&ui_language, "Minimize"))
-                            .on_click(|_, window, _| window.minimize_window())
+                        WindowControl::Minimize => div()
+                            .window_control_area(WindowControlArea::Min)
+                            .child(
+                                Button::new("window-minimize")
+                                    .icon(assets::IconName::WindowMinimize)
+                                    .ghost()
+                                    .small()
+                                    .w(px(chrome::WINDOW_CONTROL))
+                                    .h(px(chrome::WINDOW_CONTROL))
+                                    .rounded(px(crate::design::radius::WINDOW_CONTROL))
+                                    .accessibility_label(ui_text(&ui_language, "Minimize window"))
+                                    .tooltip(ui_text(&ui_language, "Minimize"))
+                                    .on_click(|_, window, _| window.minimize_window()),
+                            )
                             .into_any_element(),
-                        WindowControl::Maximize => Button::new("window-maximize")
-                            .icon(if is_maximized {
-                                assets::IconName::WindowRestore
-                            } else {
-                                assets::IconName::WindowMaximize
-                            })
-                            .ghost()
-                            .small()
-                            .w(px(chrome::WINDOW_CONTROL))
-                            .h(px(chrome::WINDOW_CONTROL))
-                            .rounded(px(crate::design::radius::WINDOW_CONTROL))
-                            .accessibility_label(if is_maximized {
-                                ui_text(&ui_language, "Restore window")
-                            } else {
-                                ui_text(&ui_language, "Maximize window")
-                            })
-                            .tooltip(if is_maximized {
-                                ui_text(&ui_language, "Restore")
-                            } else {
-                                ui_text(&ui_language, "Maximize")
-                            })
-                            .on_click(|_, window, _| window.zoom_window())
+                        WindowControl::Maximize => div()
+                            .window_control_area(WindowControlArea::Max)
+                            .child(
+                                Button::new("window-maximize")
+                                    .icon(if is_maximized {
+                                        assets::IconName::WindowRestore
+                                    } else {
+                                        assets::IconName::WindowMaximize
+                                    })
+                                    .ghost()
+                                    .small()
+                                    .w(px(chrome::WINDOW_CONTROL))
+                                    .h(px(chrome::WINDOW_CONTROL))
+                                    .rounded(px(crate::design::radius::WINDOW_CONTROL))
+                                    .accessibility_label(if is_maximized {
+                                        ui_text(&ui_language, "Restore window")
+                                    } else {
+                                        ui_text(&ui_language, "Maximize window")
+                                    })
+                                    .tooltip(if is_maximized {
+                                        ui_text(&ui_language, "Restore")
+                                    } else {
+                                        ui_text(&ui_language, "Maximize")
+                                    })
+                                    .on_click(|_, window, _| window.zoom_window()),
+                            )
                             .into_any_element(),
                         WindowControl::Close => Button::new("window-close")
                             .icon(assets::IconName::WindowClose)
@@ -99,6 +107,10 @@ impl Workspace {
                     }),
             );
         let workspace_entity = cx.entity();
+        let tab_close_on_left = resolve_tab_close_position(
+            self.settings.tab_close_button_position,
+            &self.window_controls_layout,
+        ) == WindowControlsPosition::Left;
         let settings_tab = self.settings_tab_open.then(|| {
             let active = self.settings_tab_active;
             let select_button = Button::new("select-settings-tab")
@@ -122,7 +134,15 @@ impl Workspace {
                     this.settings_tab_active = false;
                     cx.notify();
                 }));
-            tab_shell(active, cx.theme())
+            let settings_icon = Icon::new(assets::IconName::Cog)
+                .flex_none()
+                .small()
+                .text_color(if active {
+                    cx.theme().blue
+                } else {
+                    cx.theme().muted_foreground
+                });
+            let mut shell = tab_shell(active, cx.theme())
                 .id("settings-tab-shell")
                 .on_mouse_down(
                     MouseButton::Middle,
@@ -131,20 +151,19 @@ impl Workspace {
                         this.settings_tab_active = false;
                         cx.notify();
                     }),
-                )
-                .child(
-                    Icon::new(assets::IconName::Cog)
-                        .flex_none()
-                        .small()
-                        .text_color(if active {
-                            cx.theme().blue
-                        } else {
-                            cx.theme().muted_foreground
-                        }),
-                )
-                .child(select_button)
-                .child(close_button)
-                .into_any_element()
+                );
+            shell = if tab_close_on_left {
+                shell
+                    .child(close_button)
+                    .child(settings_icon)
+                    .child(select_button)
+            } else {
+                shell
+                    .child(settings_icon)
+                    .child(select_button)
+                    .child(close_button)
+            };
+            shell.into_any_element()
         });
         let tabs = h_flex()
             .min_w_0()
@@ -290,19 +309,27 @@ impl Workspace {
                                 .bg(dirty_color),
                         )
                     });
-                tab_shell(active, cx.theme())
-                    .child(
-                        Icon::new(tab_icon)
-                            .flex_none()
-                            .small()
-                            .text_color(if active {
-                                cx.theme().blue
-                            } else {
-                                cx.theme().muted_foreground
-                            }),
-                    )
-                    .child(select_button)
-                    .child(trailing_slot)
+                let doc_icon = Icon::new(tab_icon)
+                    .flex_none()
+                    .small()
+                    .text_color(if active {
+                        cx.theme().blue
+                    } else {
+                        cx.theme().muted_foreground
+                    });
+                let mut shell = tab_shell(active, cx.theme());
+                shell = if tab_close_on_left {
+                    shell
+                        .child(trailing_slot)
+                        .child(doc_icon)
+                        .child(select_button)
+                } else {
+                    shell
+                        .child(doc_icon)
+                        .child(select_button)
+                        .child(trailing_slot)
+                };
+                shell
                     .id(format!("document-tab-{id}"))
                     .on_mouse_down(
                         MouseButton::Middle,
@@ -367,18 +394,27 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_request_tab(tab_id, cx);
                     }));
-                tab_shell(active, cx.theme())
+                let badge = method_badge(&method, cx.theme());
+                let mut shell = tab_shell(active, cx.theme())
                     .id(format!("request-tab-shell-{tab_id}"))
                     .on_mouse_down(
                         MouseButton::Middle,
                         cx.listener(move |this, _, _, cx| {
                             this.close_request_tab(tab_id, cx);
                         }),
-                    )
-                    .child(method_badge(&method, cx.theme()))
-                    .child(select_button)
-                    .child(close_button)
-                    .into_any_element()
+                    );
+                shell = if tab_close_on_left {
+                    shell
+                        .child(close_button)
+                        .child(badge)
+                        .child(select_button)
+                } else {
+                    shell
+                        .child(badge)
+                        .child(select_button)
+                        .child(close_button)
+                };
+                shell.into_any_element()
             }))
             .when_some(settings_tab, |this, tab| this.child(tab));
         let total_open_tabs =
@@ -477,6 +513,7 @@ impl Workspace {
             .child(
                 div()
                     .id("tab-area-drag-region")
+                    .window_control_area(WindowControlArea::Drag)
                     .h_full()
                     .flex_1(),
             );
@@ -516,6 +553,7 @@ impl Workspace {
         };
         let title_bar_drag_region = div()
             .id("window-titlebar-drag-region")
+            .window_control_area(WindowControlArea::Drag)
             .h_full()
             .flex_none()
             .w(px(chrome::DRAG_REGION));

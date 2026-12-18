@@ -574,5 +574,12 @@
   "Navigation": "Navegación",
   "Request": "Solicitud",
   "Env": "Entorno",
-  "Sending…": "Enviando…"
+  "Sending…": "Enviando…",
+  "Tab close button": "Botón de cerrar pestaña",
+  "Choose which side of each tab shows the close button.": "Elige en qué lado de cada pestaña aparece el botón de cerrar.",
+  "Follows system window controls · {side}": "Sigue los controles de ventana del sistema · {side}",
+  "Tab close button · {position}": "Botón de cerrar pestaña · {position}",
+  "System": "Sistema",
+  "Left": "Izquierda",
+  "Right": "Derecha"
 }

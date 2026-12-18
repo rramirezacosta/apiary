@@ -547,5 +547,12 @@
   "Response matches OpenAPI contract": "レスポンスはOpenAPIコントラクトに一致します",
   "Request dispatched to server": "サーバーにリクエストを送信しました",
   "Toggle endpoint sidebar": "エンドポイントサイドバーを切り替え",
-  "Copied {lang} snippet": "{lang}スニペットをコピーしました"
+  "Copied {lang} snippet": "{lang}スニペットをコピーしました",
+  "Tab close button": "タブを閉じるボタン",
+  "Choose which side of each tab shows the close button.": "各タブのどちら側に閉じるボタンを表示するか選択します。",
+  "Follows system window controls · {side}": "システムのウィンドウ操作に従う · {side}",
+  "Tab close button · {position}": "タブを閉じるボタン · {position}",
+  "System": "システム",
+  "Left": "左",
+  "Right": "右"
 }

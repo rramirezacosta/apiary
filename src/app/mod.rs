@@ -76,7 +76,8 @@ use crate::{
         status_color, tab_shell, visible_schema_tree_lines, RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
     },
     window_controls::{
-        WindowControl, WindowControlsLayout, WindowControlsPosition, system_window_controls_layout,
+        TabCloseButtonPosition, WindowControl, WindowControlsLayout, WindowControlsPosition,
+        resolve_tab_close_position, system_window_controls_layout,
     },
 };
 

@@ -547,5 +547,12 @@
   "Response matches OpenAPI contract": "Antwort entspricht dem OpenAPI-Vertrag",
   "Request dispatched to server": "Anfrage an Server gesendet",
   "Toggle endpoint sidebar": "Endpunkt-Seitenleiste umschalten",
-  "Copied {lang} snippet": "{lang}-Snippet kopiert"
+  "Copied {lang} snippet": "{lang}-Snippet kopiert",
+  "Tab close button": "Tab-Schließen-Schaltfläche",
+  "Choose which side of each tab shows the close button.": "Wähle, auf welcher Seite jedes Tabs die Schließen-Schaltfläche angezeigt wird.",
+  "Follows system window controls · {side}": "Folgt den System-Fenstersteuerungen · {side}",
+  "Tab close button · {position}": "Tab-Schließen-Schaltfläche · {position}",
+  "System": "System",
+  "Left": "Links",
+  "Right": "Rechts"
 }
