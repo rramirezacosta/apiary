@@ -678,8 +678,8 @@ mod title_bar;
 mod welcome;
 
 pub(crate) use document_tools::{
-    clickable_row, diagnostics_badge, format_menu, toolbar_button, toolbar_divider, toolbar_tier,
-    validation_indicator, ToolbarTier,
+    clickable_row, diagnostics_badge, format_menu, pane_tab, selectable_chip, toolbar_button,
+    toolbar_divider, toolbar_tier, validation_indicator, ToolbarTier,
 };
 #[cfg(test)]
 pub(crate) use request_tab::build_curl_command;

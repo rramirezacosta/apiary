@@ -37,12 +37,13 @@ impl Workspace {
         let muted_bg = cx.theme().muted;
         let muted_foreground = cx.theme().muted_foreground;
         let mono_font = cx.theme().mono_font_family.clone();
+        let workspace = cx.entity();
 
             let contract_issue_count = tab_contract_report
                 .as_ref()
                 .map(|r| r.issues.len())
                 .unwrap_or(0);
-            let mut response_tabs = h_flex().items_center().gap_1();
+            let mut response_tabs = h_flex().items_end().gap_1();
             for (tab_section, label) in [
                 (
                     RequestResponseSection::Response,
@@ -74,26 +75,28 @@ impl Workspace {
                 ),
             ] {
                 let selected_section = response_section == tab_section;
-                response_tabs = response_tabs.child(
-                    Button::new(format!("request-response-section-{tab_id}-{tab_section:?}"))
-                        .label(label.clone())
-                        .ghost()
-                        .selected(selected_section)
-                        .aria_selected(selected_section)
-                        .accessibility_label(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                let tab_ws = workspace.clone();
+                response_tabs = response_tabs.child(pane_tab(
+                    format!("request-response-section-{tab_id}-{tab_section:?}"),
+                    label,
+                    selected_section,
+                    cx.theme(),
+                    move |_, cx| {
+                        let _ = tab_ws.update(cx, |this, cx| {
                             if let Some(tab) =
                                 this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
                             {
                                 tab.response_section = tab_section;
                             }
                             cx.notify();
-                        })),
-                );
+                        });
+                    },
+                ));
             }
             let response_header_right = h_flex()
                 .items_center()
                 .gap_2()
+                .pb_1p5()
                 .when(is_sse, |this| {
                     let count = sse_events.len();
                     let label = if sse_streaming {
@@ -169,11 +172,11 @@ impl Workspace {
                 .child(response_status_chips(&parsed, cx.theme(), muted_bg, true));
             let response_header = h_flex()
                 .w_full()
-                .items_center()
+                .items_end()
                 .justify_between()
                 .gap_2()
                 .px_3()
-                .py_2()
+                .pt_1p5()
                 .border_b_1()
                 .border_color(border)
                 .bg(muted_bg)
@@ -359,46 +362,52 @@ impl Workspace {
                                                     .text_color(muted_foreground)
                                                     .child(ui_text(&ui_language, "Response body")),
                                             )
-                                            .child(
-                                                Button::new(format!("response-pretty-{tab_id}"))
-                                                    .label(if is_sse {
+                                            .child({
+                                                let pretty_ws = workspace.clone();
+                                                selectable_chip(
+                                                    format!("response-pretty-{tab_id}"),
+                                                    if is_sse {
                                                         ui_text(&ui_language, "Events")
                                                     } else {
                                                         ui_text(&ui_language, "Pretty")
-                                                    })
-                                                    .ghost()
-                                                    .small()
-                                                    .selected(!response_raw_mode)
-                                                    .aria_selected(!response_raw_mode)
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if let Some(tab) = this
-                                                            .request_tabs
-                                                            .iter_mut()
-                                                            .find(|tab| tab.id == tab_id)
-                                                        {
-                                                            tab.response_raw_mode = false;
-                                                        }
-                                                        cx.notify();
-                                                    })),
-                                            )
-                                            .child(
-                                                Button::new(format!("response-raw-{tab_id}"))
-                                                    .label(ui_text(&ui_language, "Raw"))
-                                                    .ghost()
-                                                    .small()
-                                                    .selected(response_raw_mode)
-                                                    .aria_selected(response_raw_mode)
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if let Some(tab) = this
-                                                            .request_tabs
-                                                            .iter_mut()
-                                                            .find(|tab| tab.id == tab_id)
-                                                        {
-                                                            tab.response_raw_mode = true;
-                                                        }
-                                                        cx.notify();
-                                                    })),
-                                            ),
+                                                    },
+                                                    !response_raw_mode,
+                                                    cx.theme(),
+                                                    move |_, cx| {
+                                                        let _ = pretty_ws.update(cx, |this, cx| {
+                                                            if let Some(tab) = this
+                                                                .request_tabs
+                                                                .iter_mut()
+                                                                .find(|tab| tab.id == tab_id)
+                                                            {
+                                                                tab.response_raw_mode = false;
+                                                            }
+                                                            cx.notify();
+                                                        });
+                                                    },
+                                                )
+                                            })
+                                            .child({
+                                                let raw_ws = workspace.clone();
+                                                selectable_chip(
+                                                    format!("response-raw-{tab_id}"),
+                                                    ui_text(&ui_language, "Raw"),
+                                                    response_raw_mode,
+                                                    cx.theme(),
+                                                    move |_, cx| {
+                                                        let _ = raw_ws.update(cx, |this, cx| {
+                                                            if let Some(tab) = this
+                                                                .request_tabs
+                                                                .iter_mut()
+                                                                .find(|tab| tab.id == tab_id)
+                                                            {
+                                                                tab.response_raw_mode = true;
+                                                            }
+                                                            cx.notify();
+                                                        });
+                                                    },
+                                                )
+                                            }),
                                     )
                                     .child(
                                         h_flex()

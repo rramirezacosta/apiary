@@ -97,7 +97,7 @@ impl Workspace {
                                     div()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(muted_foreground)
+                                        .text_color(cx.theme().foreground)
                                         .child(format!("{group_title} · {}", rows.len())),
                                 )
                                 .child(make_group_table_header())
@@ -432,7 +432,7 @@ impl Workspace {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(muted_foreground)
+                            .text_color(cx.theme().foreground)
                             .child(ui_text(&ui_language, "Documented headers")),
                     );
                     if documented.is_empty() {
@@ -458,7 +458,7 @@ impl Workspace {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(muted_foreground)
+                            .text_color(cx.theme().foreground)
                             .child(ui_text(&ui_language, "Custom headers")),
                     );
                     if header_rows.is_empty() {
@@ -1096,20 +1096,17 @@ impl Workspace {
                                     let target_input = var_input.clone();
                                     let opt_val = opt.clone();
                                     let selected = current_val == *opt;
-                                    chips = chips.child(
-                                        Button::new(format!(
-                                            "server-var-opt-{tab_id}-{var_idx}-{opt_idx}"
-                                        ))
-                                        .label(opt.clone())
-                                        .ghost()
-                                        .small()
-                                        .selected(selected)
-                                        .on_click(move |_, window, cx| {
+                                    chips = chips.child(selectable_chip(
+                                        format!("server-var-opt-{tab_id}-{var_idx}-{opt_idx}"),
+                                        opt.clone(),
+                                        selected,
+                                        cx.theme(),
+                                        move |window, cx| {
                                             target_input.update(cx, |state, cx| {
                                                 state.set_value(opt_val.clone(), window, cx);
                                             });
-                                        }),
-                                    );
+                                        },
+                                    ));
                                 }
                                 var_box = var_box.child(chips);
                             }
@@ -1123,17 +1120,18 @@ impl Workspace {
                     for env_name in env_names {
                         let is_active = env_name == active_env_name;
                         let name_for_click = env_name.clone();
-                        env_selector_row = env_selector_row.child(
-                            Button::new(format!("env-select-{tab_id}-{env_name}"))
-                                .label(env_name)
-                                .ghost()
-                                .small()
-                                .selected(is_active)
-                                .aria_selected(is_active)
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                        let env_ws = workspace.clone();
+                        env_selector_row = env_selector_row.child(selectable_chip(
+                            format!("env-select-{tab_id}-{env_name}"),
+                            env_name,
+                            is_active,
+                            cx.theme(),
+                            move |_, cx| {
+                                let _ = env_ws.update(cx, |this, cx| {
                                     this.set_active_environment(name_for_click.clone(), cx);
-                                })),
-                        );
+                                });
+                            },
+                        ));
                     }
                     if can_delete_env && !active_env_name.is_empty() {
                         let del_name = active_env_name.clone();
@@ -1408,10 +1406,10 @@ impl Workspace {
             let active_env_tag = self.settings.active_environment.clone();
             let mut left_tabs = h_flex()
                 .w_full()
-                .items_center()
+                .items_end()
                 .gap_1()
                 .px_3()
-                .pt_2()
+                .pt_1p5()
                 .border_b_1()
                 .border_color(border)
                 .bg(muted_bg);
@@ -1469,14 +1467,14 @@ impl Workspace {
                 ),
             ] {
                 let selected_section = section == tab_section;
-                left_tabs = left_tabs.child(
-                    Button::new(format!("request-section-{tab_id}-{tab_section:?}"))
-                        .label(label.clone())
-                        .ghost()
-                        .selected(selected_section)
-                        .aria_selected(selected_section)
-                        .accessibility_label(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                let tab_ws = workspace.clone();
+                left_tabs = left_tabs.child(pane_tab(
+                    format!("request-section-{tab_id}-{tab_section:?}"),
+                    label,
+                    selected_section,
+                    cx.theme(),
+                    move |_, cx| {
+                        let _ = tab_ws.update(cx, |this, cx| {
                             if let Some(tab) =
                                 this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
                             {
@@ -1484,8 +1482,9 @@ impl Workspace {
                             }
                             this.request_validation_message.clear();
                             cx.notify();
-                        })),
-                );
+                        });
+                    },
+                ));
             }
             let is_form_body = tab_content_type.eq_ignore_ascii_case("multipart/form-data")
                 || tab_content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded");

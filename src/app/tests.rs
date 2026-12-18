@@ -452,6 +452,97 @@ fn high_contrast_theme_keeps_text_at_wcag_aaa_contrast() {
 }
 
 #[test]
+fn all_themes_maintain_wcag_aa_contrast_on_request_page() {
+    fn parse_rgb(hex: &str) -> (f64, f64, f64) {
+        let hex = hex.strip_prefix('#').unwrap();
+        (
+            u8::from_str_radix(&hex[0..2], 16).unwrap() as f64,
+            u8::from_str_radix(&hex[2..4], 16).unwrap() as f64,
+            u8::from_str_radix(&hex[4..6], 16).unwrap() as f64,
+        )
+    }
+    fn luminance(rgb: (f64, f64, f64)) -> f64 {
+        let lin = |c: f64| {
+            let v = c / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(rgb.0) + 0.7152 * lin(rgb.1) + 0.0722 * lin(rgb.2)
+    }
+    fn contrast_ratio(fg: (f64, f64, f64), bg: (f64, f64, f64)) -> f64 {
+        let (l1, l2) = (luminance(fg), luminance(bg));
+        let (lighter, darker) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
+        (lighter + 0.05) / (darker + 0.05)
+    }
+    fn blend(fg: (f64, f64, f64), bg: (f64, f64, f64), alpha: f64) -> (f64, f64, f64) {
+        (
+            fg.0 * alpha + bg.0 * (1.0 - alpha),
+            fg.1 * alpha + bg.1 * (1.0 - alpha),
+            fg.2 * alpha + bg.2 * (1.0 - alpha),
+        )
+    }
+
+    for preset in ThemePreset::all() {
+        let config = preset.config();
+        let json = serde_json::to_value(config.as_ref()).unwrap();
+        let colors = &json["colors"];
+        let id = preset.id();
+
+        let bg = parse_rgb(colors["background"].as_str().unwrap());
+        let fg = parse_rgb(colors["foreground"].as_str().unwrap());
+        let muted_bg = parse_rgb(colors["muted.background"].as_str().unwrap());
+        let muted_fg = parse_rgb(colors["muted.foreground"].as_str().unwrap());
+        let blue = parse_rgb(colors["base.blue"].as_str().unwrap());
+
+        // Active tab text on active tab surface (`background`)
+        assert!(
+            contrast_ratio(fg, bg) >= 4.5,
+            "{id}: active tab fg/bg contrast {:.2} < 4.5",
+            contrast_ratio(fg, bg)
+        );
+        // Inactive tab text (`muted_foreground`) on tab bar (`muted`)
+        assert!(
+            contrast_ratio(muted_fg, muted_bg) >= 4.5,
+            "{id}: inactive tab muted_fg/muted_bg contrast {:.2} < 4.5",
+            contrast_ratio(muted_fg, muted_bg)
+        );
+        // Table headers & descriptions (`muted_foreground`) on pane (`background`)
+        assert!(
+            contrast_ratio(muted_fg, bg) >= 4.5,
+            "{id}: muted_fg/bg contrast {:.2} < 4.5",
+            contrast_ratio(muted_fg, bg)
+        );
+        // Active tab accent underline (`blue`) against both tab bar & pane surface
+        assert!(
+            contrast_ratio(blue, muted_bg) >= 4.5,
+            "{id}: active tab underline blue/muted_bg contrast {:.2} < 4.5",
+            contrast_ratio(blue, muted_bg)
+        );
+        assert!(
+            contrast_ratio(blue, bg) >= 4.5,
+            "{id}: active tab underline blue/bg contrast {:.2} < 4.5",
+            contrast_ratio(blue, bg)
+        );
+        // Selected chip (`foreground` on 12% blue tint over both `background` and `muted`)
+        let chip_over_bg = blend(blue, bg, 0.12);
+        let chip_over_muted = blend(blue, muted_bg, 0.12);
+        assert!(
+            contrast_ratio(fg, chip_over_bg) >= 4.5,
+            "{id}: selected chip over bg contrast {:.2} < 4.5",
+            contrast_ratio(fg, chip_over_bg)
+        );
+        assert!(
+            contrast_ratio(fg, chip_over_muted) >= 4.5,
+            "{id}: selected chip over muted contrast {:.2} < 4.5",
+            contrast_ratio(fg, chip_over_muted)
+        );
+    }
+}
+
+#[test]
 fn normalize_settings_derives_theme_preset_from_dark_flag() {
     let dark = normalize_settings(AppSettings {
         dark_theme: true,
@@ -1440,6 +1531,9 @@ fn renders_workspace_snapshots_inner() {
         if let Some(background) = config.colors.background.as_deref().and_then(parse_rgb_hex) {
             expected.push(background);
         }
+        if let Some(muted) = config.colors.muted.as_deref().and_then(parse_rgb_hex) {
+            expected.push(muted);
+        }
         if let Some(editor) = config
             .highlight
             .as_ref()
@@ -1627,6 +1721,45 @@ fn renders_workspace_snapshots_inner() {
         "request-tab-ayu-dark",
         (1440., 900.),
         ThemePreset::AyuDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            let document_id = workspace.documents[workspace.active_document].id;
+            workspace.open_request_tab(document_id, 0, window, cx);
+        },
+    );
+    capture(
+        &mut cx,
+        "request-tab-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            let document_id = workspace.documents[workspace.active_document].id;
+            workspace.open_request_tab(document_id, 0, window, cx);
+        },
+    );
+    capture(
+        &mut cx,
+        "request-tab-vscode-light",
+        (1440., 900.),
+        ThemePreset::VscodeLight,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            let document_id = workspace.documents[workspace.active_document].id;
+            workspace.open_request_tab(document_id, 0, window, cx);
+        },
+    );
+    capture(
+        &mut cx,
+        "request-tab-high-contrast",
+        (1440., 900.),
+        ThemePreset::HighContrast,
         &runtime,
         &client,
         |workspace, window, cx| {
