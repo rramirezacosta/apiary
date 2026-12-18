@@ -562,16 +562,18 @@ impl Workspace {
             "response.txt"
         };
         let ui_language = self.settings.ui_language.clone();
+        let runtime = self.runtime.clone();
         let workspace = cx.entity();
         cx.spawn(async move |_, cx| {
-            let picked = tokio::task::spawn_blocking(move || {
-                rfd::FileDialog::new()
-                    .set_file_name(default_name)
-                    .save_file()
-            })
-            .await
-            .ok()
-            .flatten();
+            let picked = runtime
+                .spawn_blocking(move || {
+                    rfd::FileDialog::new()
+                        .set_file_name(default_name)
+                        .save_file()
+                })
+                .await
+                .ok()
+                .flatten();
             let Some(path) = picked else {
                 return;
             };
@@ -877,9 +879,11 @@ impl Workspace {
         row_index: usize,
         cx: &mut Context<Self>,
     ) {
+        let runtime = self.runtime.clone();
         let workspace = cx.entity();
         cx.spawn(async move |_, cx| {
-            let picked = tokio::task::spawn_blocking(move || rfd::FileDialog::new().pick_file())
+            let picked = runtime
+                .spawn_blocking(move || rfd::FileDialog::new().pick_file())
                 .await
                 .ok()
                 .flatten();
