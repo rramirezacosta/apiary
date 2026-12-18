@@ -86,11 +86,13 @@ jobs:
           curl -fSL -o linuxdeploy-x86_64.AppImage \
             https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           chmod +x linuxdeploy-x86_64.AppImage
-          install -Dm644 build/icons/app_256.png target/AppDir/usr/share/icons/hicolor/256x256/apps/apiary.png
+          cp build/icons/app_256.png target/apiary.png
+          install -Dm644 build/icons/app_512.png target/AppDir/usr/share/icons/hicolor/512x512/apps/apiary.png
           ./linuxdeploy-x86_64.AppImage \
             --appdir target/AppDir \
             --executable target/release/apiary \
             --desktop-file installer/apiary.desktop \
+            --icon-file target/apiary.png \
             --output appimage
           mkdir -p dist
           mv ./*.AppImage dist/

@@ -8,3 +8,4 @@ Type=Application
 Categories=Development;
 MimeType=application/x-yaml;text/yaml;application/yaml;application/json;
 StartupNotify=true
+StartupWMClass=apiary

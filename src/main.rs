@@ -66,6 +66,7 @@ fn main() {
 
             #[cfg(target_os = "linux")]
             let window_options = WindowOptions {
+                app_id: Some("apiary".to_string()),
                 window_background: WindowBackgroundAppearance::Transparent,
                 window_decorations: Some(WindowDecorations::Client),
                 ..WindowOptions::default()
