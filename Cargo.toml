@@ -85,7 +85,7 @@ reqwest = {
     default-features = false,
     features = ["rustls-tls", "system-proxy", "stream", "blocking"],
 }
-tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 directories = "6"
 notify = "9"
 rfd = "0.15"

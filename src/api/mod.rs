@@ -1,13 +1,17 @@
 //! OpenAPI model extraction, request building, snippets, schema examples, and contract validation.
 
 mod contract;
+mod curl;
 mod model;
 mod request;
 mod schema;
 mod snippets;
+mod sse;
 
 #[allow(unused_imports)]
 pub use contract::{ContractIssue, ResponseContractReport, validate_response_against_operation};
+#[allow(unused_imports)]
+pub use curl::{ParsedCurl, ParsedCurlAuth, curl_to_openapi_yaml, parse_curl};
 #[allow(unused_imports)]
 pub use model::{
     ApiInfo, OAuthFlow, Operation, Parameter, Response, SecurityScheme, ServerInfo,
@@ -22,6 +26,8 @@ pub use schema::{
     format_example_for_media_type, media_type_example, operation_schema_references, schema_lines,
 };
 pub use snippets::{curl_snippet, request_snippets};
+#[allow(unused_imports)]
+pub use sse::{SseEvent, SseParser, is_sse_content_type};
 
 #[cfg(test)]
 mod tests {
@@ -582,5 +588,109 @@ mod tests {
 
         let wrong_status = validate_response_against_operation(op, &info.schemas, "500", &headers, "{}");
         assert!(wrong_status.issues.iter().any(|i| i.path == "status"));
+    }
+
+    #[test]
+    fn parses_multiline_curl_with_headers_auth_query_and_json_body() {
+        let cmd = r#"
+            curl -sSL -X POST 'https://api.example.com:8443/v1/chat/completions?stream=true&model=gpt' \
+              -H 'Authorization: Bearer secret-token-123' \
+              -H 'Content-Type: application/json' \
+              -H 'Accept: text/event-stream' \
+              --compressed \
+              --data-raw '{"model":"gpt","stream":true,"temperature":0.7}'
+        "#;
+        let parsed = super::parse_curl(cmd).expect("curl should parse");
+        assert_eq!(parsed.method, "POST");
+        assert_eq!(parsed.server_url, "https://api.example.com:8443");
+        assert_eq!(parsed.path, "/v1/chat/completions");
+        assert_eq!(
+            parsed.query_params,
+            vec![
+                ("stream".to_string(), "true".to_string()),
+                ("model".to_string(), "gpt".to_string()),
+            ]
+        );
+        assert_eq!(
+            parsed.auth,
+            super::ParsedCurlAuth::Bearer("secret-token-123".to_string())
+        );
+        assert_eq!(parsed.content_type.as_deref(), Some("application/json"));
+        assert_eq!(
+            parsed.headers,
+            vec![("Accept".to_string(), "text/event-stream".to_string())]
+        );
+        assert!(parsed.body.as_deref().unwrap().contains("\"stream\":true"));
+
+        let yaml = super::curl_to_openapi_yaml(&parsed);
+        let doc: serde_json::Value = serde_yaml::from_str(&yaml).expect("valid yaml");
+        let info = api_info(&doc);
+        assert_eq!(info.servers, vec!["https://api.example.com:8443"]);
+        let ops = operations(&doc);
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0].method, "POST");
+        assert_eq!(ops[0].path, "/v1/chat/completions");
+        assert_eq!(ops[0].parameters.len(), 2);
+        assert_eq!(ops[0].responses[0].content[0].0, "text/event-stream");
+    }
+
+    #[test]
+    fn parses_curl_get_flag_basic_auth_and_json_shorthand() {
+        let get_cmd = "curl -G -u alice:wonderland https://api.example.com/search -d 'q=rust+sse&limit=10'";
+        let parsed = super::parse_curl(get_cmd).expect("get curl should parse");
+        assert_eq!(parsed.method, "GET");
+        assert_eq!(
+            parsed.auth,
+            super::ParsedCurlAuth::Basic("alice:wonderland".to_string())
+        );
+        assert_eq!(parsed.body, None);
+        assert_eq!(
+            parsed.query_params,
+            vec![
+                ("q".to_string(), "rust sse".to_string()),
+                ("limit".to_string(), "10".to_string()),
+            ]
+        );
+
+        let json_cmd = r#"curl --json '{"ok":true}' https://api.example.com/ping"#;
+        let parsed = super::parse_curl(json_cmd).expect("json curl should parse");
+        assert_eq!(parsed.method, "POST");
+        assert_eq!(parsed.content_type.as_deref(), Some("application/json"));
+        assert!(parsed.headers.iter().any(|(k, v)| k == "Accept" && v == "application/json"));
+
+        assert!(super::parse_curl("").is_err());
+        assert!(super::parse_curl("curl -H 'X-Test: 1'").is_err());
+        assert!(super::parse_curl("curl 'https://unterminated").is_err());
+    }
+
+    #[test]
+    fn parses_incremental_sse_stream_across_chunk_boundaries() {
+        assert!(super::is_sse_content_type(Some("text/event-stream")));
+        assert!(super::is_sse_content_type(Some("Text/Event-Stream; charset=utf-8")));
+        assert!(!super::is_sse_content_type(Some("application/json")));
+        assert!(!super::is_sse_content_type(None));
+
+        let mut parser = super::SseParser::new();
+        // UTF-8 BOM + comment + split CRLF + multi-line data
+        let c1 = b"\xEF\xBB\xBF: keep-alive\r\nevent: delta\r\nid: 42\r";
+        let c2 = b"\ndata: {\"text\":\"hi\"}\r\ndata: second line\r\n\r\n";
+        let c3 = b"retry: 3000\ndata: [DONE]";
+
+        assert!(parser.feed(c1, 10).is_empty());
+        let evs = parser.feed(c2, 25);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].index, 1);
+        assert_eq!(evs[0].event_type, "delta");
+        assert_eq!(evs[0].id.as_deref(), Some("42"));
+        assert_eq!(evs[0].data, "{\"text\":\"hi\"}\nsecond line");
+        assert_eq!(evs[0].elapsed_ms, 25);
+
+        assert!(parser.feed(c3, 40).is_empty());
+        let tail = parser.finish(50);
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].index, 2);
+        assert_eq!(tail[0].event_type, "message");
+        assert_eq!(tail[0].data, "[DONE]");
+        assert_eq!(tail[0].retry, Some(3000));
     }
 }

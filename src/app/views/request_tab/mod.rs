@@ -244,7 +244,7 @@ impl Workspace {
                     header_rows,
                 )
             };
-            let (tab_raw_body, editing_server_url, allow_adhoc_body) = self
+            let (tab_raw_body, editing_server_url, allow_adhoc_body, is_sse, sse_streaming, sse_events, sse_truncated) = self
                 .request_tabs
                 .iter()
                 .find(|tab| tab.id == tab_id)
@@ -253,6 +253,10 @@ impl Workspace {
                         tab.raw_response_body.clone(),
                         tab.editing_server_url,
                         tab.allow_adhoc_body,
+                        tab.is_sse,
+                        tab.sse_streaming,
+                        tab.sse_events.clone(),
+                        tab.sse_truncated,
                     )
                 })
                 .unwrap_or_default();
@@ -790,6 +794,10 @@ impl Workspace {
                     status_metrics,
                     tab_contract_report,
                     editor_preset,
+                    is_sse,
+                    sse_streaming,
+                    sse_events,
+                    sse_truncated,
                 },
                 cx,
             );
@@ -898,4 +906,8 @@ pub(super) struct RequestResponsePaneProps {
     pub status_metrics: Vec<String>,
     pub tab_contract_report: Option<api::ResponseContractReport>,
     pub editor_preset: Option<ThemePreset>,
+    pub is_sse: bool,
+    pub sse_streaming: bool,
+    pub sse_events: Vec<api::SseEvent>,
+    pub sse_truncated: bool,
 }

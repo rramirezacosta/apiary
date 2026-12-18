@@ -32,6 +32,7 @@ impl Workspace {
                     .menu(ui_text(&menu_language, "New"), Box::new(NewDocument))
                     .menu(ui_text(&menu_language, "Open"), Box::new(OpenDocument))
                     .menu(ui_text(&menu_language, "Open URL…"), Box::new(OpenUrl))
+                    .menu(ui_text(&menu_language, "Import cURL…"), Box::new(ImportCurl))
                     .menu(ui_text(&menu_language, "Load Pet Store sample"), Box::new(LoadSample))
                     .separator()
                     .menu(ui_text(&menu_language, "Save"), Box::new(SaveDocument))

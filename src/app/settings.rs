@@ -61,6 +61,22 @@ pub(crate) fn build_http_client(
         .build()
 }
 
+pub(crate) fn build_streaming_http_client(
+    settings: &AppSettings,
+    insecure_tls: bool,
+) -> Result<reqwest::Client, reqwest::Error> {
+    let redirect = if settings.follow_redirects {
+        reqwest::redirect::Policy::default()
+    } else {
+        reqwest::redirect::Policy::none()
+    };
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(settings.request_timeout_seconds))
+        .redirect(redirect)
+        .danger_accept_invalid_certs(insecure_tls)
+        .build()
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct AppSettings {    pub dark_theme: bool,
@@ -1309,7 +1325,21 @@ impl Workspace {
         }
 
         pub(super) fn http_client_for_url(&self, url: &url::Url) -> reqwest::Client {
-            if self.settings.allow_insecure_localhost_tls
+            if self.is_insecure_localhost_url(url) {
+                self.localhost_insecure_client.clone()
+            } else {
+                self.http_client.clone()
+            }
+        }
+
+        pub(super) fn streaming_http_client_for_url(&self, url: &url::Url) -> reqwest::Client {
+            let insecure = self.is_insecure_localhost_url(url);
+            build_streaming_http_client(&self.settings, insecure)
+                .unwrap_or_else(|_| self.http_client_for_url(url))
+        }
+
+        fn is_insecure_localhost_url(&self, url: &url::Url) -> bool {
+            self.settings.allow_insecure_localhost_tls
                 && url.scheme() == "https"
                 && url.host_str().is_some_and(|host| {
                     let h = host.trim_end_matches('.').to_ascii_lowercase();
@@ -1319,11 +1349,6 @@ impl Workspace {
                         || h == "::1"
                         || h == "[::1]"
                 })
-            {
-                self.localhost_insecure_client.clone()
-            } else {
-                self.http_client.clone()
-            }
         }
 
         pub(super) fn set_follow_redirects(&mut self, enabled: bool, cx: &mut Context<Self>) {

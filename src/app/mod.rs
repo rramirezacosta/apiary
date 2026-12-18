@@ -155,6 +155,7 @@ actions!(apiary, [
     NewDocument,
     OpenDocument,
     OpenUrl,
+    ImportCurl,
     SaveDocument,
     SaveDocumentAs,
     ExportJson,
@@ -567,6 +568,11 @@ struct RequestTab {
     active_request: Option<tokio::task::JoinHandle<()>>,
     request_generation: u64,
     contract_report: Option<api::ResponseContractReport>,
+    is_sse: bool,
+    sse_streaming: bool,
+    sse_events: Vec<api::SseEvent>,
+    sse_bytes: usize,
+    sse_truncated: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1026,6 +1032,7 @@ pub(crate) fn install_application_commands(cx: &mut App) {
             MenuItem::action("Load Pet Store sample", LoadSample),
             MenuItem::action("Open…", OpenDocument),
             MenuItem::action("Open URL…", OpenUrl),
+            MenuItem::action("Import cURL…", ImportCurl),
             MenuItem::separator(),
             MenuItem::action("Save", SaveDocument),
             MenuItem::action("Save As…", SaveDocumentAs),
@@ -1446,6 +1453,10 @@ impl Workspace {
 
     fn on_open_url(&mut self, _: &OpenUrl, window: &mut Window, cx: &mut Context<Self>) {
         self.open_url_dialog(window, cx);
+    }
+
+    fn on_import_curl(&mut self, _: &ImportCurl, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_import_curl_dialog(window, cx);
     }
 
     pub(super) fn document_tab_is_active(&self) -> bool {
@@ -2018,6 +2029,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_new))
             .on_action(cx.listener(Self::on_open))
             .on_action(cx.listener(Self::on_open_url))
+            .on_action(cx.listener(Self::on_import_curl))
             .on_action(cx.listener(Self::on_save))
             .on_action(cx.listener(Self::on_save_as))
             .on_action(cx.listener(Self::on_export_json))

@@ -221,6 +221,11 @@ impl Workspace {
             active_request: None,
             request_generation: 0,
             contract_report: None,
+            is_sse: false,
+            sse_streaming: false,
+            sse_events: Vec::new(),
+            sse_bytes: 0,
+            sse_truncated: false,
             _subscriptions: subscriptions,
         }
     }
@@ -922,7 +927,8 @@ impl Workspace {
         };
 
         let snippets = api::request_snippets(&request);
-        let client = self.http_client_for_url(&request.url);
+        let client = self.streaming_http_client_for_url(&request.url);
+        let request_timeout = Duration::from_secs(self.settings.request_timeout_seconds);
         let request_url = request.safe_url.clone();
         let method = request.method.to_string();
         let operation_path = operation.path.clone();
@@ -963,7 +969,13 @@ impl Workspace {
             let tab = &mut self.request_tabs[tab_position];
             tab.request_snippets = snippets;
             tab.request_result = ui_text(&self.settings.ui_language, "Waiting for server response…");
+            tab.raw_response_body.clear();
             tab.contract_report = None;
+            tab.is_sse = false;
+            tab.sse_streaming = false;
+            tab.sse_events.clear();
+            tab.sse_bytes = 0;
+            tab.sse_truncated = false;
             tab.response_section = RequestResponseSection::Response;
             tab.request_generation += 1;
             if let Some(old_task) = tab.active_request.take() {
@@ -977,7 +989,44 @@ impl Workspace {
             &[("{method}", &method), ("{url}", &request_url)],
         );
 
-        let (sender, receiver) = tokio::sync::oneshot::channel();
+        enum RequestStreamUpdate {
+            Complete {
+                display: String,
+                raw_body: String,
+                status: String,
+                contract: Option<api::ResponseContractReport>,
+            },
+            SseStart {
+                status: String,
+                status_reason: String,
+                headers: String,
+                elapsed_ms: u128,
+            },
+            SseChunk {
+                events: Vec<api::SseEvent>,
+                raw_delta: String,
+                total_bytes: usize,
+                elapsed_ms: u128,
+                status: String,
+                status_reason: String,
+                headers: String,
+            },
+            SseDone {
+                events: Vec<api::SseEvent>,
+                status: String,
+                status_reason: String,
+                headers: String,
+                total_bytes: usize,
+                elapsed_ms: u128,
+                truncated: bool,
+            },
+            Failed(String),
+        }
+
+        const TRY_IT_SSE_BYTE_LIMIT: usize = 4 * 1024 * 1024;
+        const TRY_IT_SSE_EVENT_LIMIT: usize = 2000;
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<RequestStreamUpdate>();
         let op_for_contract = operation.clone();
         let schemas_for_contract = schemas;
         let request_task = self.runtime.spawn(async move {
@@ -989,69 +1038,200 @@ impl Workspace {
             if let Some(body) = request.body {
                 builder = builder.body(body);
             }
-            let result = async {
-                let response = builder
-                    .send()
-                    .await
-                    .map_err(|error| error.without_url().to_string())?;
-                let status = response.status();
-                let header_pairs: Vec<(String, String)> = response
-                    .headers()
-                    .iter()
-                    .filter(|(name, _)| !matches!(name.as_str(), "set-cookie" | "authorization" | "cookie"))
-                    .map(|(name, value)| {
-                        (
-                            name.to_string(),
-                            value.to_str().unwrap_or("<non-text value>").to_string(),
-                        )
-                    })
-                    .collect();
-                let headers = header_pairs
-                    .iter()
-                    .map(|(name, value)| format!("{name}: {value}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let (body_bytes, truncated) = read_bounded_response(response, TRY_IT_RESPONSE_LIMIT).await?;
-                let duration = started.elapsed().as_millis();
-                let body_size = body_bytes.len();
-                let raw_body = String::from_utf8_lossy(&body_bytes).into_owned();
-                let contract = if truncated {
-                    None
-                } else {
-                    Some(api::validate_response_against_operation(
-                        &op_for_contract,
-                        &schemas_for_contract,
-                        &status.as_u16().to_string(),
-                        &header_pairs,
-                        &raw_body,
-                    ))
-                };
-                let mut raw_preserved = raw_body;
-                if truncated {
-                    raw_preserved.push_str("\n… response truncated at 1 MiB …");
+
+            let response = match tokio::time::timeout(request_timeout, builder.send()).await {
+                Ok(Ok(resp)) => resp,
+                Ok(Err(error)) => {
+                    let _ = tx.send(RequestStreamUpdate::Failed(
+                        error.without_url().to_string(),
+                    ));
+                    return;
                 }
-                let body = serde_json::from_str::<serde_json::Value>(&raw_preserved)
-                    .ok()
-                    .and_then(|json| serde_json::to_string_pretty(&json).ok())
-                    .unwrap_or_else(|| raw_preserved.clone());
-                let body_size_summary = if truncated {
-                    format!("at least {body_size} bytes")
-                } else {
-                    format!("{body_size} bytes")
-                };
-                let display = format!(
-                    "HTTP {} {} · {} ms · {}\n{}\n\n{}",
-                    status.as_u16(),
-                    status.canonical_reason().unwrap_or("Response"),
-                    duration,
-                    body_size_summary,
+                Err(_) => {
+                    let _ = tx.send(RequestStreamUpdate::Failed(format!(
+                        "Request timed out after {}s",
+                        request_timeout.as_secs()
+                    )));
+                    return;
+                }
+            };
+
+            let status = response.status();
+            let status_code = status.as_u16().to_string();
+            let status_reason = status.canonical_reason().unwrap_or("Response").to_string();
+            let content_type_header = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let header_pairs: Vec<(String, String)> = response
+                .headers()
+                .iter()
+                .filter(|(name, _)| !matches!(name.as_str(), "set-cookie" | "authorization" | "cookie"))
+                .map(|(name, value)| {
+                    (
+                        name.to_string(),
+                        value.to_str().unwrap_or("<non-text value>").to_string(),
+                    )
+                })
+                .collect();
+            let headers = header_pairs
+                .iter()
+                .map(|(name, value)| format!("{name}: {value}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            if api::is_sse_content_type(content_type_header.as_deref()) {
+                let _ = tx.send(RequestStreamUpdate::SseStart {
+                    status: status_code.clone(),
+                    status_reason: status_reason.clone(),
+                    headers: headers.clone(),
+                    elapsed_ms: started.elapsed().as_millis(),
+                });
+                let mut response = response;
+                let mut parser = api::SseParser::new();
+                let mut total_bytes = 0usize;
+                let mut total_events = 0usize;
+                let mut truncated = false;
+
+                loop {
+                    match response.chunk().await {
+                        Ok(Some(chunk)) => {
+                            let elapsed_ms = started.elapsed().as_millis();
+                            let remaining = TRY_IT_SSE_BYTE_LIMIT.saturating_sub(total_bytes);
+                            let slice = if chunk.len() > remaining {
+                                truncated = true;
+                                &chunk[..remaining]
+                            } else {
+                                &chunk[..]
+                            };
+                            total_bytes += slice.len();
+                            let raw_delta = String::from_utf8_lossy(slice).into_owned();
+                            let mut events = parser.feed(slice, elapsed_ms);
+                            if total_events + events.len() > TRY_IT_SSE_EVENT_LIMIT {
+                                let keep = TRY_IT_SSE_EVENT_LIMIT.saturating_sub(total_events);
+                                events.truncate(keep);
+                                truncated = true;
+                            }
+                            total_events += events.len();
+                            if tx
+                                .send(RequestStreamUpdate::SseChunk {
+                                    events,
+                                    raw_delta,
+                                    total_bytes,
+                                    elapsed_ms,
+                                    status: status_code.clone(),
+                                    status_reason: status_reason.clone(),
+                                    headers: headers.clone(),
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                            if truncated {
+                                break;
+                            }
+                        }
+                        Ok(None) => {
+                            let elapsed_ms = started.elapsed().as_millis();
+                            let mut tail = parser.finish(elapsed_ms);
+                            if total_events + tail.len() > TRY_IT_SSE_EVENT_LIMIT {
+                                let keep = TRY_IT_SSE_EVENT_LIMIT.saturating_sub(total_events);
+                                tail.truncate(keep);
+                                truncated = true;
+                            }
+                            let _ = tx.send(RequestStreamUpdate::SseDone {
+                                events: tail,
+                                status: status_code,
+                                status_reason,
+                                headers,
+                                total_bytes,
+                                elapsed_ms,
+                                truncated,
+                            });
+                            return;
+                        }
+                        Err(error) => {
+                            let _ = tx.send(RequestStreamUpdate::Failed(
+                                error.without_url().to_string(),
+                            ));
+                            return;
+                        }
+                    }
+                }
+                let _ = tx.send(RequestStreamUpdate::SseDone {
+                    events: Vec::new(),
+                    status: status_code,
+                    status_reason,
                     headers,
-                    body
-                );
-                Ok::<_, String>((display, raw_preserved, status.as_u16().to_string(), contract))
+                    total_bytes,
+                    elapsed_ms: started.elapsed().as_millis(),
+                    truncated,
+                });
+                return;
             }
+
+            let read_result = tokio::time::timeout(
+                request_timeout,
+                read_bounded_response(response, TRY_IT_RESPONSE_LIMIT),
+            )
             .await;
-            let _ = sender.send(result);
+            let (body_bytes, truncated) = match read_result {
+                Ok(Ok(pair)) => pair,
+                Ok(Err(error)) => {
+                    let _ = tx.send(RequestStreamUpdate::Failed(error));
+                    return;
+                }
+                Err(_) => {
+                    let _ = tx.send(RequestStreamUpdate::Failed(format!(
+                        "Response body timed out after {}s",
+                        request_timeout.as_secs()
+                    )));
+                    return;
+                }
+            };
+            let duration = started.elapsed().as_millis();
+            let body_size = body_bytes.len();
+            let raw_body = String::from_utf8_lossy(&body_bytes).into_owned();
+            let contract = if truncated {
+                None
+            } else {
+                Some(api::validate_response_against_operation(
+                    &op_for_contract,
+                    &schemas_for_contract,
+                    &status_code,
+                    &header_pairs,
+                    &raw_body,
+                ))
+            };
+            let mut raw_preserved = raw_body;
+            if truncated {
+                raw_preserved.push_str("\n… response truncated at 1 MiB …");
+            }
+            let body = serde_json::from_str::<serde_json::Value>(&raw_preserved)
+                .ok()
+                .and_then(|json| serde_json::to_string_pretty(&json).ok())
+                .unwrap_or_else(|| raw_preserved.clone());
+            let body_size_summary = if truncated {
+                format!("at least {body_size} bytes")
+            } else {
+                format!("{body_size} bytes")
+            };
+            let display = format!(
+                "HTTP {} {} · {} ms · {}\n{}\n\n{}",
+                status_code,
+                status_reason,
+                duration,
+                body_size_summary,
+                headers,
+                body
+            );
+            let _ = tx.send(RequestStreamUpdate::Complete {
+                display,
+                raw_body: raw_preserved,
+                status: status_code,
+                contract,
+            });
         });
         self.request_tabs[tab_position].active_request = Some(request_task);
         if let Some(document_position) = self
@@ -1067,18 +1247,27 @@ impl Workspace {
         }
         let workspace = cx.entity();
         cx.spawn(async move |_, cx| {
-            if let Ok(result) = receiver.await {
-                let _ = workspace.update(cx, |workspace, cx| {
+            let mut history_recorded = false;
+            while let Some(update) = rx.recv().await {
+                let mut record_history_status: Option<String> = None;
+                let updated = workspace.update(cx, |workspace, cx| {
                     let Some(tab) = workspace
                         .request_tabs
                         .iter_mut()
                         .find(|tab| tab.id == tab_id && tab.request_generation == generation)
                     else {
-                        return;
+                        return false;
                     };
-                    tab.active_request = None;
-                    match result {
-                        Ok((display, raw_body, status, contract)) => {
+                    match update {
+                        RequestStreamUpdate::Complete {
+                            display,
+                            raw_body,
+                            status,
+                            contract,
+                        } => {
+                            tab.active_request = None;
+                            tab.is_sse = false;
+                            tab.sse_streaming = false;
                             tab.request_result = display;
                             tab.raw_response_body = raw_body;
                             tab.contract_report = contract;
@@ -1087,41 +1276,116 @@ impl Workspace {
                                 "Request completed with HTTP {status}",
                                 &[("{status}", &status)],
                             );
-                            let timestamp = SystemTime::now()
-                                .duration_since(UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_secs();
-                            workspace.request_history.insert(
-                                0,
-                                RequestHistoryEntry {
-                                    method,
-                                    url: request_url,
-                                    status,
-                                    timestamp,
-                                    operation_path,
-                                    server_url: safe_server_url,
-                                    content_type: history_content_type,
-                                    query_params: safe_query,
-                                    headers: safe_headers,
-                                    body_preview: safe_body_preview,
-                                },
-                            );
-                            workspace.request_history.truncate(100);
-                            save_request_history(&workspace.request_history);
+                            record_history_status = Some(status);
                         }
-                        Err(error) => {
-                            tab.request_result = ui_text_with(
-                                &workspace.settings.ui_language,
-                                "Request failed: {error}",
-                                &[("{error}", &error)],
+                        RequestStreamUpdate::SseStart {
+                            status,
+                            status_reason,
+                            headers,
+                            elapsed_ms,
+                        } => {
+                            tab.is_sse = true;
+                            tab.sse_streaming = true;
+                            tab.request_result = format!(
+                                "HTTP {status} {status_reason} · {elapsed_ms} ms · Streaming…\n{headers}\n\n"
                             );
-                            tab.contract_report = None;
-                            workspace.status =
-                                ui_text(&workspace.settings.ui_language, "Request failed");
+                            workspace.status = format!("Streaming SSE (HTTP {status})…");
+                            record_history_status = Some(status);
+                        }
+                        RequestStreamUpdate::SseChunk {
+                            events,
+                            raw_delta,
+                            total_bytes,
+                            elapsed_ms,
+                            status,
+                            status_reason,
+                            headers,
+                        } => {
+                            tab.is_sse = true;
+                            tab.sse_streaming = true;
+                            tab.sse_events.extend(events);
+                            tab.raw_response_body.push_str(&raw_delta);
+                            tab.sse_bytes = total_bytes;
+                            let count = tab.sse_events.len();
+                            tab.request_result = format!(
+                                "HTTP {status} {status_reason} · {elapsed_ms} ms · {total_bytes} bytes · {count} events\n{headers}\n\n{}",
+                                tab.raw_response_body
+                            );
+                        }
+                        RequestStreamUpdate::SseDone {
+                            events,
+                            status,
+                            status_reason,
+                            headers,
+                            total_bytes,
+                            elapsed_ms,
+                            truncated,
+                        } => {
+                            tab.active_request = None;
+                            tab.is_sse = true;
+                            tab.sse_streaming = false;
+                            tab.sse_events.extend(events);
+                            tab.sse_bytes = total_bytes;
+                            tab.sse_truncated = truncated;
+                            let count = tab.sse_events.len();
+                            tab.request_result = format!(
+                                "HTTP {status} {status_reason} · {elapsed_ms} ms · {total_bytes} bytes · {count} events\n{headers}\n\n{}",
+                                tab.raw_response_body
+                            );
+                            workspace.status = format!(
+                                "SSE stream ended (HTTP {status}, {count} events)"
+                            );
+                        }
+                        RequestStreamUpdate::Failed(error) => {
+                            tab.active_request = None;
+                            if tab.is_sse && !tab.sse_events.is_empty() {
+                                tab.sse_streaming = false;
+                                workspace.status = format!("SSE stream interrupted: {error}");
+                            } else {
+                                tab.sse_streaming = false;
+                                tab.request_result = ui_text_with(
+                                    &workspace.settings.ui_language,
+                                    "Request failed: {error}",
+                                    &[("{error}", &error)],
+                                );
+                                tab.contract_report = None;
+                                workspace.status =
+                                    ui_text(&workspace.settings.ui_language, "Request failed");
+                            }
                         }
                     }
+                    if let Some(status) = record_history_status.take()
+                        && !history_recorded
+                    {
+                        history_recorded = true;
+                        let timestamp = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs();
+                        workspace.request_history.insert(
+                            0,
+                            RequestHistoryEntry {
+                                method: method.clone(),
+                                url: request_url.clone(),
+                                status,
+                                timestamp,
+                                operation_path: operation_path.clone(),
+                                server_url: safe_server_url.clone(),
+                                content_type: history_content_type.clone(),
+                                query_params: safe_query.clone(),
+                                headers: safe_headers.clone(),
+                                body_preview: safe_body_preview.clone(),
+                            },
+                        );
+                        workspace.request_history.truncate(100);
+                        save_request_history(&workspace.request_history);
+                    }
                     cx.notify();
+                    true
                 });
+                if !updated {
+                    break;
+                }
             }
         })
         .detach();
@@ -1134,11 +1398,17 @@ impl Workspace {
         {
             task.abort();
             tab.request_generation += 1;
-            let canceled = ui_text(&self.settings.ui_language, "Request canceled");
-            tab.request_result = canceled.clone();
-            tab.raw_response_body.clear();
-            tab.contract_report = None;
-            self.status = canceled;
+            if tab.sse_streaming {
+                tab.sse_streaming = false;
+                let count = tab.sse_events.len();
+                self.status = format!("SSE stream stopped ({count} events received)");
+            } else {
+                let canceled = ui_text(&self.settings.ui_language, "Request canceled");
+                tab.request_result = canceled.clone();
+                tab.raw_response_body.clear();
+                tab.contract_report = None;
+                self.status = canceled;
+            }
             cx.notify();
         }
     }

@@ -1457,6 +1457,210 @@ impl Workspace {
         });
     }
 
+    pub(super) fn open_import_curl_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let initial_curl = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .filter(|text| {
+                let trimmed = text.trim_start();
+                trimmed.len() >= 4
+                    && trimmed[..4].eq_ignore_ascii_case("curl")
+                    && trimmed
+                        .as_bytes()
+                        .get(4)
+                        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'.')
+            })
+            .unwrap_or_default();
+        let curl_editor = cx.new(|cx| {
+            let state = EditorState::new(window, cx)
+                .line_number(false)
+                .soft_wrap(true)
+                .folding(false)
+                .default_value(initial_curl);
+            state.focus(window, cx);
+            state
+        });
+        let error_message = cx.new(|_| String::new());
+        let workspace = cx.entity();
+        let ui_language = self.settings.ui_language.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let workspace = workspace.clone();
+            let dialog_language = ui_language.clone();
+            let editor_for_ok = curl_editor.clone();
+            let error_for_ok = error_message.clone();
+            let current_error = error_message.read(cx).clone();
+            let border = cx.theme().border;
+            let muted_foreground = cx.theme().muted_foreground;
+            dialog
+                .title(ui_text(&dialog_language, "Import cURL"))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_foreground)
+                                .child(ui_text(
+                                    &dialog_language,
+                                    "Paste a cURL command to create an OpenAPI document and open a ready-to-send request tab.",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(160.))
+                                .rounded_md()
+                                .border_1()
+                                .border_color(border)
+                                .overflow_hidden()
+                                .child(Editor::new(&curl_editor).size_full()),
+                        )
+                        .when(!current_error.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().red)
+                                    .child(current_error),
+                            )
+                        }),
+                )
+                .on_ok(move |_, window, cx| {
+                    let raw = editor_for_ok.read(cx).value().to_string();
+                    let result = workspace.update(cx, |workspace, cx| {
+                        workspace.import_curl_command(&raw, window, cx)
+                    });
+                    match result {
+                        Ok(()) => {
+                            error_for_ok.update(cx, |err, _| err.clear());
+                            true
+                        }
+                        Err(message) => {
+                            error_for_ok.update(cx, |err, cx| {
+                                *err = message;
+                                cx.notify();
+                            });
+                            false
+                        }
+                    }
+                })
+                .footer({
+                    let cancel_label = ui_text(&dialog_language, "Cancel");
+                    let import_label = ui_text(&dialog_language, "Import");
+                    DialogFooter::new()
+                        .child(
+                            DialogClose::new()
+                                .trigger(move |button| button.label(cancel_label)),
+                        )
+                        .child(
+                            DialogAction::new().child(
+                                Button::new("submit-import-curl")
+                                    .primary()
+                                    .label(import_label),
+                            ),
+                        )
+                })
+        });
+    }
+
+    pub(super) fn import_curl_command(
+        &mut self,
+        raw: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let parsed = api::parse_curl(raw)?;
+        let yaml = api::curl_to_openapi_yaml(&parsed);
+        let title = format!("{} {}.yaml", parsed.method, parsed.path.trim_start_matches('/'))
+            .replace(" .yaml", " root.yaml");
+        self.add_document(title, None, yaml.clone(), "yaml", window, cx);
+        let Some(doc_index) = self.documents.len().checked_sub(1) else {
+            return Err("Could not create document".to_string());
+        };
+        let document_id = self.documents[doc_index].id;
+        if let Ok(value) = serde_yaml::from_str::<serde_json::Value>(&yaml) {
+            self.documents[doc_index].api_info = Some(api::api_info(&value));
+            self.documents[doc_index].operations = api::operations(&value);
+        }
+        self.open_request_tab(document_id, 0, window, cx);
+        let Some(tab_id) = self.active_request_tab else {
+            return Ok(());
+        };
+
+        // Apply server URL, auth, headers, content-type, and body onto the opened request tab.
+        let tab_entities = self
+            .request_tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| {
+                (
+                    tab.server_input.clone(),
+                    tab.body_input.clone(),
+                    tab.bearer_input.clone(),
+                )
+            });
+        if let Some((server_input, body_input, bearer_input)) = tab_entities {
+            let server_url = parsed.server_url.clone();
+            server_input.update(cx, |state, cx| state.set_value(server_url, window, cx));
+
+            if let Some(ct) = parsed.content_type.as_deref() {
+                self.set_request_tab_content_type(tab_id, ct, window, cx);
+            }
+
+            if let Some(body) = parsed.body.as_ref() {
+                let formatted = serde_json::from_str::<serde_json::Value>(body)
+                    .ok()
+                    .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                    .unwrap_or_else(|| body.clone());
+                body_input.update(cx, |state, cx| state.set_value(formatted, window, cx));
+                if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                    tab.allow_adhoc_body = true;
+                }
+            }
+
+            match &parsed.auth {
+                api::ParsedCurlAuth::None => {}
+                api::ParsedCurlAuth::Bearer(token) => {
+                    self.set_request_tab_auth_mode(tab_id, "bearer", window, cx);
+                    let token = token.clone();
+                    bearer_input.update(cx, |state, cx| state.set_value(token, window, cx));
+                }
+                api::ParsedCurlAuth::Basic(creds) => {
+                    self.set_request_tab_auth_mode(tab_id, "basic", window, cx);
+                    let creds = creds.clone();
+                    bearer_input.update(cx, |state, cx| state.set_value(creds, window, cx));
+                }
+            }
+
+            if !parsed.headers.is_empty() {
+                let mut header_rows = Vec::new();
+                let mut new_subs = Vec::new();
+                for (name, value) in &parsed.headers {
+                    let name_input = cx.new(|cx| InputState::new(window, cx).default_value(name.clone()));
+                    let value_input = cx.new(|cx| InputState::new(window, cx).default_value(value.clone()));
+                    observe_request_input(&name_input, cx, &mut new_subs);
+                    observe_request_input(&value_input, cx, &mut new_subs);
+                    header_rows.push(RequestHeaderRow {
+                        name_input,
+                        value_input,
+                        enabled: true,
+                    });
+                }
+                if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                    tab.headers = header_rows;
+                    tab._subscriptions.extend(new_subs);
+                }
+            }
+        }
+
+        self.status = format!(
+            "Imported cURL: {} {}{}",
+            parsed.method, parsed.server_url, parsed.path
+        );
+        cx.notify();
+        Ok(())
+    }
+
     pub(super) fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(document_id) = self.active().map(|document| document.id) else {
             return;

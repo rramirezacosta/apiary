@@ -27,6 +27,10 @@ impl Workspace {
             status_metrics,
             tab_contract_report,
             editor_preset,
+            is_sse,
+            sse_streaming,
+            sse_events,
+            sse_truncated,
         } = props;
         let background = cx.theme().background;
         let border = cx.theme().border;
@@ -90,6 +94,50 @@ impl Workspace {
             let response_header_right = h_flex()
                 .items_center()
                 .gap_2()
+                .when(is_sse, |this| {
+                    let count = sse_events.len();
+                    let label = if sse_streaming {
+                        format!("SSE · {count} event{}", if count == 1 { "" } else { "s" })
+                    } else {
+                        format!("SSE done · {count} event{}", if count == 1 { "" } else { "s" })
+                    };
+                    let color = if sse_streaming {
+                        cx.theme().blue
+                    } else {
+                        cx.theme().green
+                    };
+                    this.child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(color.opacity(0.14))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color)
+                            .when(sse_streaming, |row| {
+                                row.child(
+                                    Icon::new(assets::IconName::LoaderCircle)
+                                        .xsmall()
+                                        .text_color(color),
+                                )
+                            })
+                            .child(label),
+                    )
+                    .when(sse_streaming, |row| {
+                        row.child(
+                            Button::new(format!("sse-stop-{tab_id}"))
+                                .label(ui_text(&ui_language, "Stop"))
+                                .danger()
+                                .small()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.cancel_request_tab(tab_id, cx);
+                                })),
+                        )
+                    })
+                })
                 .when_some(tab_contract_report.as_ref(), |this, report| {
                     let ok = report.issues.is_empty();
                     let pill_color = if ok { cx.theme().green } else { cx.theme().yellow };
@@ -132,7 +180,7 @@ impl Workspace {
                 .child(response_tabs)
                 .child(response_header_right);
 
-            let response_content: AnyElement = if pending {
+            let response_content: AnyElement = if pending && !is_sse {
                 panel_card(cx.theme())
                     .w_full()
                     .flex_1()
@@ -313,7 +361,11 @@ impl Workspace {
                                             )
                                             .child(
                                                 Button::new(format!("response-pretty-{tab_id}"))
-                                                    .label(ui_text(&ui_language, "Pretty"))
+                                                    .label(if is_sse {
+                                                        ui_text(&ui_language, "Events")
+                                                    } else {
+                                                        ui_text(&ui_language, "Pretty")
+                                                    })
                                                     .ghost()
                                                     .small()
                                                     .selected(!response_raw_mode)
@@ -390,7 +442,137 @@ impl Workspace {
                                             )),
                                     ),
                             )
-                            .child(
+                            .child(if is_sse && !response_raw_mode {
+                                let event_cards = sse_events
+                                    .iter()
+                                    .map(|ev| {
+                                        let formatted_data = serde_json::from_str::<serde_json::Value>(&ev.data)
+                                            .ok()
+                                            .and_then(|v| serde_json::to_string_pretty(&v).ok())
+                                            .unwrap_or_else(|| ev.data.clone());
+                                        let badge_color = if ev.event_type.eq_ignore_ascii_case("error") {
+                                            cx.theme().red
+                                        } else if ev.event_type == "message" {
+                                            cx.theme().blue
+                                        } else {
+                                            cx.theme().green
+                                        };
+                                        v_flex()
+                                            .w_full()
+                                            .gap_1()
+                                            .p_2()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(border)
+                                            .bg(muted_bg.opacity(0.45))
+                                            .child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_2()
+                                                    .child(
+                                                        h_flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .font_family(mono_font.clone())
+                                                                    .text_color(muted_foreground)
+                                                                    .child(format!("#{}", ev.index)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .px_1p5()
+                                                                    .py_0p5()
+                                                                    .rounded_sm()
+                                                                    .bg(badge_color.opacity(0.14))
+                                                                    .text_xs()
+                                                                    .font_family(mono_font.clone())
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_color(badge_color)
+                                                                    .child(ev.event_type.clone()),
+                                                            )
+                                                            .when_some(ev.id.as_ref(), |row, id| {
+                                                                row.child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .font_family(mono_font.clone())
+                                                                        .text_color(muted_foreground)
+                                                                        .child(format!("id: {id}")),
+                                                                )
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_family(mono_font.clone())
+                                                            .text_color(muted_foreground)
+                                                            .child(format!("+{} ms", ev.elapsed_ms)),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .text_xs()
+                                                    .font_family(mono_font.clone())
+                                                    .whitespace_normal()
+                                                    .child(formatted_data),
+                                            )
+                                    })
+                                    .collect::<Vec<_>>();
+                                div()
+                                    .id(format!("sse-events-scroll-{tab_id}"))
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .px_3()
+                                    .pb_3()
+                                    .child(
+                                        v_flex()
+                                            .w_full()
+                                            .gap_2()
+                                            .when(event_cards.is_empty() && sse_streaming, |col| {
+                                                col.child(
+                                                    h_flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .p_3()
+                                                        .rounded_md()
+                                                        .border_1()
+                                                        .border_color(cx.theme().blue.opacity(0.4))
+                                                        .child(
+                                                            Icon::new(assets::IconName::LoaderCircle)
+                                                                .small()
+                                                                .text_color(cx.theme().blue),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_sm()
+                                                                .text_color(muted_foreground)
+                                                                .child(ui_text(
+                                                                    &ui_language,
+                                                                    "Connected to event stream — waiting for events…",
+                                                                )),
+                                                        ),
+                                                )
+                                            })
+                                            .children(event_cards)
+                                            .when(sse_truncated, |col| {
+                                                col.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(cx.theme().yellow)
+                                                        .child(ui_text(
+                                                            &ui_language,
+                                                            "Stream reached display limit and was truncated.",
+                                                        )),
+                                                )
+                                            }),
+                                    )
+                                    .into_any_element()
+                            } else {
                                 div()
                                     .flex_1()
                                     .min_h_0()
@@ -409,8 +591,9 @@ impl Workspace {
                                         editor_preset,
                                         false,
                                         cx,
-                                    )),
-                            );
+                                    ))
+                                    .into_any_element()
+                            });
                         content.into_any_element()
                     }
                     RequestResponseSection::Headers => {
