@@ -1822,9 +1822,15 @@ impl Workspace {
                         .gap_2()
                         .py_3()
                         .child(
-                            Icon::new(assets::IconName::Hexagon)
-                                .large()
-                                .text_color(theme.blue),
+                            div()
+                                .size(px(welcome_layout::LOGO_SIZE))
+                                .rounded(px(18.))
+                                .overflow_hidden()
+                                .child(
+                                    img(app_logo_image())
+                                        .size_full()
+                                        .object_fit(ObjectFit::Contain),
+                                ),
                         )
                         .child(
                             div()

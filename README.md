@@ -1,6 +1,10 @@
-# Apiary
+<p align="center">
+  <img src="build/icons/app_256.png" alt="Apiary logo" width="96" height="96" />
+</p>
 
-**A native desktop editor and API explorer for OpenAPI specifications.**
+<h1 align="center">Apiary</h1>
+
+<p align="center"><strong>A native desktop editor and API explorer for OpenAPI specifications.</strong></p>
 
 ![Apiary showing an OpenAPI document on the left and the API preview on the right](docs/screenshots/editor.png)
 
