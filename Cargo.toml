@@ -3,6 +3,7 @@ name = "apiary"
 version = "0.1.0"
 edition = "2024"
 description = "Native OpenAPI editor and API explorer"
+license = "GPL-3.0-or-later"
 publish = false
 
 [package.metadata.bundle]

@@ -61,3 +61,7 @@ Run the test suite with `cargo test`. On Linux you'll need the usual Wayland, Vu
 ## Translating
 
 The interface is translated at runtime from JSON tables in `locales/`. To add or update a language, see [docs/TRANSLATING.md](docs/TRANSLATING.md).
+
+## License
+
+Apiary is licensed under the [GNU General Public License v3.0 or later](LICENSE) (`GPL-3.0-or-later`).
