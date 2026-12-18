@@ -12,10 +12,20 @@ impl Workspace {
         let menu_language = ui_language.clone();
         let window_corners = window_corner_radii(window, cx);
         let tab_border = cx.theme().border;
+        let effective_window_controls = resolve_window_controls_layout(
+            self.settings.window_controls_position,
+            &self.window_controls_layout,
+        );
+        let controls_on_left = effective_window_controls.position == WindowControlsPosition::Left;
+        let menu_anchor = if controls_on_left {
+            Anchor::TopRight
+        } else {
+            Anchor::TopLeft
+        };
         let actions_menu = Button::new("actions-menu")
             .icon(assets::IconName::Menu)
             .tooltip(ui_text(&ui_language, "Actions"))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(menu_anchor, move |menu, _, _| {
                 menu.accessibility_label(ui_text(&menu_language, "Actions"))
                     .menu(ui_text(&menu_language, "Quick jump"), Box::new(OpenQuickJump))
                     .separator()
@@ -45,7 +55,7 @@ impl Workspace {
             .items_center()
             .gap_1()
             .children(
-                self.window_controls_layout
+                effective_window_controls
                     .order
                     .iter()
                     .map(|control| match control {
@@ -109,7 +119,7 @@ impl Workspace {
         let workspace_entity = cx.entity();
         let tab_close_on_left = resolve_tab_close_position(
             self.settings.tab_close_button_position,
-            &self.window_controls_layout,
+            &effective_window_controls,
         ) == WindowControlsPosition::Left;
         let settings_tab = self.settings_tab_open.then(|| {
             let active = self.settings_tab_active;
@@ -155,8 +165,8 @@ impl Workspace {
             shell = if tab_close_on_left {
                 shell
                     .child(close_button)
-                    .child(settings_icon)
                     .child(select_button)
+                    .child(settings_icon)
             } else {
                 shell
                     .child(settings_icon)
@@ -321,8 +331,8 @@ impl Workspace {
                 shell = if tab_close_on_left {
                     shell
                         .child(trailing_slot)
-                        .child(doc_icon)
                         .child(select_button)
+                        .child(doc_icon)
                 } else {
                     shell
                         .child(doc_icon)
@@ -406,8 +416,8 @@ impl Workspace {
                 shell = if tab_close_on_left {
                     shell
                         .child(close_button)
-                        .child(badge)
                         .child(select_button)
+                        .child(badge)
                 } else {
                     shell
                         .child(badge)
@@ -517,7 +527,6 @@ impl Workspace {
                     .h_full()
                     .flex_1(),
             );
-        let controls_on_left = self.window_controls_layout.position == WindowControlsPosition::Left;
         let (left_content, right_content) = if controls_on_left {
             (
                 h_flex()
@@ -540,6 +549,7 @@ impl Workspace {
                     .h_full()
                     .items_center()
                     .gap_1()
+                    .child(actions_menu)
                     .child(tabs)
                     .flex_1()
                     .min_w_0(),
@@ -547,7 +557,6 @@ impl Workspace {
                     .h_full()
                     .items_center()
                     .gap_1()
-                    .child(actions_menu)
                     .child(window_controls),
             )
         };

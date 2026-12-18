@@ -554,5 +554,8 @@
   "Tab close button · {position}": "Botão de fechar aba · {position}",
   "System": "Sistema",
   "Left": "Esquerda",
-  "Right": "Direita"
+  "Right": "Direita",
+  "Window controls": "Controles de janela",
+  "Choose which side of the title bar shows the window buttons.": "Escolha em qual lado da barra de título os botões de janela aparecem.",
+  "Window controls · {position}": "Controles de janela · {position}"
 }

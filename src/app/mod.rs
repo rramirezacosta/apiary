@@ -77,7 +77,7 @@ use crate::{
     },
     window_controls::{
         TabCloseButtonPosition, WindowControl, WindowControlsLayout, WindowControlsPosition,
-        resolve_tab_close_position, system_window_controls_layout,
+        resolve_tab_close_position, resolve_window_controls_layout, system_window_controls_layout,
     },
 };
 

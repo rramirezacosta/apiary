@@ -554,5 +554,8 @@
   "Tab close button · {position}": "标签页关闭按钮 · {position}",
   "System": "系统",
   "Left": "左侧",
-  "Right": "右侧"
+  "Right": "右侧",
+  "Window controls": "窗口控制按钮",
+  "Choose which side of the title bar shows the window buttons.": "选择标题栏哪一侧显示窗口按钮。",
+  "Window controls · {position}": "窗口控制按钮 · {position}"
 }

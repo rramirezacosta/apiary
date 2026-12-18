@@ -17,6 +17,29 @@ pub(crate) enum WindowControlsPosition {
     Right,
 }
 
+pub(crate) fn resolve_window_controls_layout(
+    setting: TabCloseButtonPosition,
+    system_layout: &WindowControlsLayout,
+) -> WindowControlsLayout {
+    match setting {
+        TabCloseButtonPosition::Auto => system_layout.clone(),
+        TabCloseButtonPosition::Left => {
+            if system_layout.position == WindowControlsPosition::Left {
+                system_layout.clone()
+            } else {
+                default_window_controls_layout(WindowControlsPosition::Left)
+            }
+        }
+        TabCloseButtonPosition::Right => {
+            if system_layout.position == WindowControlsPosition::Right {
+                system_layout.clone()
+            } else {
+                default_window_controls_layout(WindowControlsPosition::Right)
+            }
+        }
+    }
+}
+
 pub(crate) fn resolve_tab_close_position(
     setting: TabCloseButtonPosition,
     window_controls: &WindowControlsLayout,

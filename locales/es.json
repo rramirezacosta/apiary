@@ -581,5 +581,8 @@
   "Tab close button · {position}": "Botón de cerrar pestaña · {position}",
   "System": "Sistema",
   "Left": "Izquierda",
-  "Right": "Derecha"
+  "Right": "Derecha",
+  "Window controls": "Controles de ventana",
+  "Choose which side of the title bar shows the window buttons.": "Elige en qué lado de la barra de título aparecen los botones de ventana.",
+  "Window controls · {position}": "Controles de ventana · {position}"
 }

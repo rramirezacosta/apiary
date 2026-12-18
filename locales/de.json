@@ -554,5 +554,8 @@
   "Tab close button · {position}": "Tab-Schließen-Schaltfläche · {position}",
   "System": "System",
   "Left": "Links",
-  "Right": "Rechts"
+  "Right": "Rechts",
+  "Window controls": "Fenstersteuerungen",
+  "Choose which side of the title bar shows the window buttons.": "Wähle, auf welcher Seite der Titelleiste die Fensterschaltflächen angezeigt werden.",
+  "Window controls · {position}": "Fenstersteuerungen · {position}"
 }

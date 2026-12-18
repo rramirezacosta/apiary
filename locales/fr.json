@@ -554,5 +554,8 @@
   "Tab close button · {position}": "Bouton de fermeture d'onglet · {position}",
   "System": "Système",
   "Left": "Gauche",
-  "Right": "Droite"
+  "Right": "Droite",
+  "Window controls": "Contrôles de fenêtre",
+  "Choose which side of the title bar shows the window buttons.": "Choisissez de quel côté de la barre de titre afficher les boutons de fenêtre.",
+  "Window controls · {position}": "Contrôles de fenêtre · {position}"
 }

@@ -26,8 +26,8 @@ use crate::ui::{
 };
 use crate::window_controls::{
     default_window_controls_layout, gnome_button_layout, kde_button_layout,
-    resolve_tab_close_position, TabCloseButtonPosition, WindowControl, WindowControlsLayout,
-    WindowControlsPosition,
+    resolve_tab_close_position, resolve_window_controls_layout, TabCloseButtonPosition,
+    WindowControl, WindowControlsLayout, WindowControlsPosition,
 };
 use gpui_kit::component::theme::Theme;
 use gpui_kit::{point, px, Hsla, ScrollDelta, TouchPhase};
@@ -588,13 +588,39 @@ fn resolves_tab_close_button_position_from_setting_and_platform() {
     // Older settings files without the field default to Auto, and explicit
     // values round-trip cleanly.
     let legacy: AppSettings = serde_json::from_str("{}").unwrap();
+    assert_eq!(legacy.window_controls_position, TabCloseButtonPosition::Auto);
     assert_eq!(legacy.tab_close_button_position, TabCloseButtonPosition::Auto);
 
     let mut custom = AppSettings::default();
-    custom.tab_close_button_position = TabCloseButtonPosition::Left;
+    custom.window_controls_position = TabCloseButtonPosition::Left;
+    custom.tab_close_button_position = TabCloseButtonPosition::Right;
     let json = serde_json::to_string(&custom).unwrap();
     let parsed: AppSettings = serde_json::from_str(&json).unwrap();
-    assert_eq!(parsed.tab_close_button_position, TabCloseButtonPosition::Left);
+    assert_eq!(parsed.window_controls_position, TabCloseButtonPosition::Left);
+    assert_eq!(parsed.tab_close_button_position, TabCloseButtonPosition::Right);
+
+    // Overriding window controls switches side and default button order, while
+    // keeping a custom system order when the requested side already matches.
+    let custom_right = WindowControlsLayout {
+        position: WindowControlsPosition::Right,
+        order: vec![WindowControl::Close, WindowControl::Maximize],
+    };
+    assert_eq!(
+        resolve_window_controls_layout(TabCloseButtonPosition::Auto, &custom_right),
+        custom_right,
+    );
+    assert_eq!(
+        resolve_window_controls_layout(TabCloseButtonPosition::Right, &custom_right),
+        custom_right,
+    );
+    assert_eq!(
+        resolve_window_controls_layout(TabCloseButtonPosition::Left, &custom_right),
+        left_system,
+    );
+    assert_eq!(
+        resolve_window_controls_layout(TabCloseButtonPosition::Right, &left_system),
+        right_system,
+    );
 }
 
 #[test]

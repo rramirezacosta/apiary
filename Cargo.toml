@@ -2,6 +2,7 @@
 name = "apiary"
 version = "0.1.0"
 edition = "2024"
+description = "Native OpenAPI editor and API explorer"
 publish = false
 
 [package.metadata.bundle]
@@ -23,6 +24,37 @@ deb_depends = [
     "libwayland-client0",
     "libxkbcommon0",
 ]
+
+[package.metadata.deb]
+name = "apiary"
+section = "devel"
+priority = "optional"
+depends = "$auto, libvulkan1, libwayland-client0, libxkbcommon0"
+extended-description = "A native desktop editor, validator, documentation explorer, and HTTP client for OpenAPI specifications."
+assets = [
+    ["target/release/apiary", "usr/bin/apiary", "755"],
+    ["installer/apiary.desktop", "usr/share/applications/apiary.desktop", "644"],
+    ["build/icons/app_256.png", "usr/share/icons/hicolor/256x256/apps/apiary.png", "644"],
+    ["build/icons/app_512.png", "usr/share/icons/hicolor/512x512/apps/apiary.png", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/apiary", dest = "/usr/bin/apiary", mode = "755" },
+    { source = "installer/apiary.desktop", dest = "/usr/share/applications/apiary.desktop", mode = "644" },
+    { source = "build/icons/app_256.png", dest = "/usr/share/icons/hicolor/256x256/apps/apiary.png", mode = "644" },
+    { source = "build/icons/app_512.png", dest = "/usr/share/icons/hicolor/512x512/apps/apiary.png", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+alsa-lib = "*"
+fontconfig = "*"
+vulkan-loader = "*"
+wayland-libs-client = "*"
+libxkbcommon = "*"
+libxkbcommon-x11 = "*"
+libX11 = "*"
+libxcb = "*"
 
 [features]
 default = ["x11"]

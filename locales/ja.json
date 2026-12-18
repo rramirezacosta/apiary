@@ -554,5 +554,8 @@
   "Tab close button · {position}": "タブを閉じるボタン · {position}",
   "System": "システム",
   "Left": "左",
-  "Right": "右"
+  "Right": "右",
+  "Window controls": "ウィンドウ操作ボタン",
+  "Choose which side of the title bar shows the window buttons.": "タイトルバーのどちら側にウィンドウボタンを表示するか選択します。",
+  "Window controls · {position}": "ウィンドウ操作ボタン · {position}"
 }
