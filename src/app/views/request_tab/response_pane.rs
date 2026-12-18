@@ -211,6 +211,9 @@ impl Workspace {
                                     .unwrap_or(&result_text)
                                     .to_string(),
                             )
+                            // Keep the variant tint and border, but paint the
+                            // copy with the accent text color.
+                            .text_color(cx.theme().yellow)
                             .title(ui_text(&ui_language, "Request canceled"))
                             .w_full(),
                         )
@@ -239,6 +242,9 @@ impl Workspace {
                         .gap_3()
                         .child(
                             Alert::error(format!("request-tab-failed-{tab_id}"), error_detail)
+                                // Keep the variant tint and border, but paint
+                                // the copy with the accent text color.
+                                .text_color(cx.theme().red)
                                 .title(ui_text(&ui_language, "Request failed"))
                                 .w_full(),
                         )
@@ -552,6 +558,9 @@ impl Workspace {
                                             &[("{count}", &report.issues.len().to_string())],
                                         ),
                                     )
+                                    // Keep the variant tint and border, but
+                                    // paint the copy with the accent text color.
+                                    .text_color(cx.theme().yellow)
                                     .w_full(),
                                 )
                                 .children(report.issues.iter().map(|issue| {

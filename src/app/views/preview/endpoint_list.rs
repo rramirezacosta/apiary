@@ -362,7 +362,11 @@ impl Workspace {
                                 .pr_2()
                                 .rounded(theme.radius)
                                 .bg(if selected {
-                                    theme.list_active
+                                    // gpui-component clamps list.active to 20%
+                                    // alpha, which leaves the selected row
+                                    // almost indistinguishable from the
+                                    // sidebar. Use the authored surface.
+                                    theme.list_active.alpha(1.0)
                                 } else {
                                     theme.transparent
                                 })

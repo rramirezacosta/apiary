@@ -111,6 +111,9 @@ impl Workspace {
                             format!("request-tab-unavailable-{tab_id}"),
                             ui_text(&ui_language, "This operation is no longer in the document. Close this tab and reopen Try it out."),
                         )
+                        // Keep the variant tint and border, but paint the
+                        // copy with the accent text color.
+                        .text_color(cx.theme().yellow)
                         .w_full(),
                     )
                     .child(
@@ -803,6 +806,9 @@ impl Workspace {
                                 format!("request-tab-validation-{tab_id}"),
                                 validation_message.clone(),
                             )
+                            // Keep the variant tint and border, but paint the
+                            // copy with the accent text color.
+                            .text_color(cx.theme().red)
                             .title(ui_text(&ui_language, "Request needs attention"))
                             .w_full(),
                         ),

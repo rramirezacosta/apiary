@@ -13,7 +13,7 @@
     "caret": "#ffffff", "danger.active.background": "#ff8080", "danger.background": "#ff8080", "danger.foreground": "#000000", "danger.hover.background": "#ff8080",
     "foreground": "#ffffff", "info.active.background": "#00ffff", "info.background": "#00ffff", "info.foreground": "#000000", "info.hover.background": "#00ffff",
     "input.background": "#000000", "input.border": "#ffffff", "link": "#00ffff", "link.active": "#00ffff", "link.hover": "#00ffff",
-    "list.active.background": "#222222", "list.active.border": "#ffff00", "list.background": "#000000", "list.highlight.foreground": "#00ffff", "list.hover.background": "#222222",
+    "list.active.background": "#232323", "list.active.border": "#ffff00", "list.background": "#000000", "list.highlight.foreground": "#00ffff", "list.hover.background": "#222222",
     "muted.background": "#111111", "muted.foreground": "#dddddd", "overlay": "#000000cc", "popover.background": "#000000", "popover.foreground": "#ffffff",
     "primary.active.background": "#ffff00", "primary.background": "#ffff00", "primary.foreground": "#000000", "primary.hover.background": "#ffff00", "progress.bar.background": "#ffff00", "ring": "#00ffff",
     "scrollbar.background": "#00000000", "scrollbar.thumb.background": "#aaaaaa", "scrollbar.thumb.hover.background": "#ffffff", "secondary.background": "#111111", "secondary.foreground": "#ffffff", "selection.background": "#00ffff66",
