@@ -2,8 +2,6 @@
 
 **A native desktop editor and API explorer for OpenAPI specifications.**
 
-[![CI](https://github.com/rramirezacosta/apiary/actions/workflows/ci.yml/badge.svg)](https://github.com/rramirezacosta/apiary/actions/workflows/ci.yml)
-
 ![Apiary showing an OpenAPI document on the left and the API preview on the right](docs/screenshots/editor.png)
 
 Apiary turns an OpenAPI document into something you can actually work with: edit and validate the spec, browse it as living documentation, and call the API it describes, all from one window.
