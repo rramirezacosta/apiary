@@ -37,6 +37,7 @@
   "Show line numbers": "Mostrar números de linha",
   "Show line numbers in document and request-body editors.": "Mostra números de linha nos editores de documento e de corpo de requisição.",
   "Editor font size": "Tamanho da fonte do editor",
+  "Change editor font size": "Alterar tamanho da fonte do editor",
   "Font size in pixels (10–24).": "Tamanho da fonte em pixels (10–24).",
   "Line spacing": "Espaçamento entre linhas",
   "Line height as a percentage of the font size (100–200).": "Altura da linha como porcentagem do tamanho da fonte (100–200).",

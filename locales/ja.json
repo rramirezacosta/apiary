@@ -37,6 +37,7 @@
   "Show line numbers": "行番号を表示",
   "Show line numbers in document and request-body editors.": "ドキュメントエディターとリクエストボディエディターに行番号を表示します。",
   "Editor font size": "エディターのフォントサイズ",
+  "Change editor font size": "エディターのフォントサイズを変更",
   "Font size in pixels (10–24).": "フォントサイズ（ピクセル単位、10–24）。",
   "Line spacing": "行間",
   "Line height as a percentage of the font size (100–200).": "フォントサイズに対する行の高さの割合（100–200）。",

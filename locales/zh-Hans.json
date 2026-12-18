@@ -37,6 +37,7 @@
   "Show line numbers": "显示行号",
   "Show line numbers in document and request-body editors.": "在文档和请求正文编辑器中显示行号。",
   "Editor font size": "编辑器字体大小",
+  "Change editor font size": "更改编辑器字体大小",
   "Font size in pixels (10–24).": "字体大小（像素，10–24）。",
   "Line spacing": "行距",
   "Line height as a percentage of the font size (100–200).": "行高为字体大小的百分比（100–200）。",

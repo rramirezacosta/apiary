@@ -37,6 +37,7 @@
   "Show line numbers": "Zeilennummern anzeigen",
   "Show line numbers in document and request-body editors.": "Zeilennummern in Dokument- und Anfragekörper-Editoren anzeigen.",
   "Editor font size": "Editor-Schriftgröße",
+  "Change editor font size": "Editor-Schriftgröße ändern",
   "Font size in pixels (10–24).": "Schriftgröße in Pixeln (10–24).",
   "Line spacing": "Zeilenabstand",
   "Line height as a percentage of the font size (100–200).": "Zeilenhöhe als Prozentsatz der Schriftgröße (100–200).",

@@ -564,6 +564,21 @@ impl Workspace {
                             .child(Kbd::label(shortcut)),
                     );
                 }
+                if *group_name == "Editor" {
+                    body = body.child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .py_0p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .child(ui_text(&ui_language, "Change editor font size")),
+                            )
+                            .child(Kbd::label("Ctrl+Scroll")),
+                    );
+                }
             }
             body = body.child(div().w_full().h(px(1.)).bg(border.opacity(0.6))).child(
                 h_flex()

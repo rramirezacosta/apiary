@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::documents::{save_button_state, SaveButtonState};
+use crate::app::settings::{accumulate_zoom_scroll_delta, step_editor_font_size};
 use gpui_kit::component::button::DropdownButton;
 
 /// Renders a code `Editor` under an optional separate editor theme (and/or
@@ -16,6 +17,7 @@ use gpui_kit::component::button::DropdownButton;
 pub(super) struct ThemedEditor {
     inner: AnyElement,
     scoped_theme: Option<Theme>,
+    ctrl_scroll_workspace: Option<Entity<Workspace>>,
 }
 
 impl ThemedEditor {
@@ -47,7 +49,13 @@ impl ThemedEditor {
         Self {
             inner: inner.into_any_element(),
             scoped_theme,
+            ctrl_scroll_workspace: None,
         }
+    }
+
+    pub(super) fn with_ctrl_scroll_zoom(mut self, workspace: Entity<Workspace>) -> Self {
+        self.ctrl_scroll_workspace = Some(workspace);
+        self
     }
 }
 
@@ -111,12 +119,26 @@ impl Element for ThemedEditor {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         _prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some(workspace) = self.ctrl_scroll_workspace.clone() {
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && bounds.contains(&event.position)
+                    && event.modifiers.control
+                    && !event.modifiers.alt
+                {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.on_editor_scroll_wheel(event, window, cx);
+                    });
+                    cx.stop_propagation();
+                }
+            });
+        }
         let inner = &mut self.inner;
         if let Some(scoped) = self.scoped_theme.as_ref() {
             let saved = Theme::global(cx).clone();
@@ -153,6 +175,28 @@ fn dispatch_editor_action(
 }
 
 impl Workspace {
+    pub(super) fn on_editor_scroll_wheel(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !event.modifiers.control || event.modifiers.alt {
+            self.editor_zoom_scroll_accum = 0.0;
+            return;
+        }
+        let step = accumulate_zoom_scroll_delta(
+            &mut self.editor_zoom_scroll_accum,
+            event.delta,
+            event.touch_phase,
+        );
+        if step != 0 {
+            let next = step_editor_font_size(self.settings.editor_font_size, step > 0);
+            self.apply_editor_font_size(next, false, window, cx);
+        }
+        cx.stop_propagation();
+    }
+
     pub(crate) fn render_editor_content(
         &mut self,
         window: &mut Window,
@@ -351,6 +395,7 @@ impl Workspace {
             self.settings.vim_mode,
             cx,
         )
+        .with_ctrl_scroll_zoom(workspace_entity.clone())
         .into_any_element();
         let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
         let preview_visible = is_preview_visible(

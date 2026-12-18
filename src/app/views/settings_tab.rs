@@ -1116,7 +1116,7 @@ impl Workspace {
                                 h_flex()
                                     .items_center()
                                     .gap_1()
-                                    .children([12u8, 14, 16, 18].into_iter().map(|preset| {
+                                    .children(EDITOR_FONT_SIZE_PRESETS.into_iter().map(|preset| {
                                         let ws = workspace.clone();
                                         Button::new(format!("font-preset-{preset}"))
                                             .label(format!("{preset} px"))

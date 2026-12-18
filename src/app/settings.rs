@@ -205,6 +205,71 @@ pub(super) fn bounded_setting_value(input: &str, current: u8, minimum: u8, maxim
     }
 }
 
+/// Steps the editor font size to the next fixed preset (`12`, `14`, `16`, `18`).
+/// Values already at or beyond the boundary in the requested direction are kept unchanged.
+pub(super) fn step_editor_font_size(current: u8, zoom_in: bool) -> u8 {
+    if zoom_in {
+        EDITOR_FONT_SIZE_PRESETS
+            .into_iter()
+            .find(|&preset| preset > current)
+            .unwrap_or(current)
+    } else {
+        EDITOR_FONT_SIZE_PRESETS
+            .into_iter()
+            .rev()
+            .find(|&preset| preset < current)
+            .unwrap_or(current)
+    }
+}
+
+/// Pixel-scroll threshold before a high-resolution wheel/trackpad gesture
+/// triggers a single font-size step.
+const EDITOR_ZOOM_PIXEL_THRESHOLD: f32 = 24.0;
+
+/// Converts a scroll-wheel delta into a discrete zoom step (`+1` = zoom in,
+/// `-1` = zoom out, `0` = no step yet), accumulating sub-threshold pixel deltas.
+pub(super) fn accumulate_zoom_scroll_delta(
+    accum: &mut f32,
+    delta: ScrollDelta,
+    touch_phase: TouchPhase,
+) -> i8 {
+    if matches!(touch_phase, TouchPhase::Ended) {
+        *accum = 0.0;
+        return 0;
+    }
+    match delta {
+        ScrollDelta::Lines(lines) => {
+            *accum = 0.0;
+            if lines.y > 0.0 {
+                1
+            } else if lines.y < 0.0 {
+                -1
+            } else {
+                0
+            }
+        }
+        ScrollDelta::Pixels(pixels) => {
+            let dy = pixels.y.as_f32();
+            if dy == 0.0 {
+                return 0;
+            }
+            if (*accum > 0.0 && dy < 0.0) || (*accum < 0.0 && dy > 0.0) {
+                *accum = 0.0;
+            }
+            *accum += dy;
+            if *accum >= EDITOR_ZOOM_PIXEL_THRESHOLD {
+                *accum = 0.0;
+                1
+            } else if *accum <= -EDITOR_ZOOM_PIXEL_THRESHOLD {
+                *accum = 0.0;
+                -1
+            } else {
+                0
+            }
+        }
+    }
+}
+
 pub(super) fn settings_path() -> Option<PathBuf> {
     ProjectDirs::from("com", "Apiary", "Apiary")
         .map(|dirs| dirs.config_dir().join("settings.json"))
@@ -674,6 +739,16 @@ impl Workspace {
             window: &mut Window,
             cx: &mut Context<Self>,
         ) {
+            self.apply_editor_font_size(size, true, window, cx);
+        }
+
+        pub(super) fn apply_editor_font_size(
+            &mut self,
+            size: u8,
+            show_settings_feedback: bool,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
             let clamped = size.clamp(EDITOR_FONT_SIZE_MIN, EDITOR_FONT_SIZE_MAX);
             if clamped == self.settings.editor_font_size {
                 return;
@@ -692,7 +767,9 @@ impl Workspace {
                     ("{spacing}", &self.settings.editor_line_spacing_percent.to_string()),
                 ],
             );
-            self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
+            if show_settings_feedback {
+                self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
+            }
             self.status = message;
             cx.notify();
             cx.refresh_windows();

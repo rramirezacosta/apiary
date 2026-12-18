@@ -90,6 +90,7 @@ const SCHEMA_PAGE_SIZE: usize = 100;
 const VIM_TIMEOUT: Duration = Duration::from_millis(1000);
 const EDITOR_FONT_SIZE_MIN: u8 = 10;
 const EDITOR_FONT_SIZE_MAX: u8 = 24;
+const EDITOR_FONT_SIZE_PRESETS: [u8; 4] = [12, 14, 16, 18];
 const EDITOR_LINE_SPACING_MIN: u8 = 100;
 const EDITOR_LINE_SPACING_MAX: u8 = 200;
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -630,6 +631,7 @@ pub struct Workspace {
     timeout_input: Entity<InputState>,
     vim_timeout_input: Entity<InputState>,
     editor_font_size_input: Entity<InputState>,
+    editor_zoom_scroll_accum: f32,
     editor_line_spacing_input: Entity<InputState>,
     settings_search_input: Entity<InputState>,
     settings_theme_filter: Entity<InputState>,
@@ -1314,6 +1316,7 @@ impl Workspace {
             timeout_input,
             vim_timeout_input,
             editor_font_size_input,
+            editor_zoom_scroll_accum: 0.0,
             editor_line_spacing_input,
             settings_search_input,
             settings_theme_filter,

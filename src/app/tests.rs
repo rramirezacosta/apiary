@@ -6,7 +6,9 @@ use super::{
     utc_date_from_timestamp, AppSettings, PaneLayout, RequestHistoryEntry, SettingsFeedback,
     EDITOR_FONT_SIZE_MIN, EDITOR_LINE_SPACING_MAX, SAMPLE_DOCUMENT,
 };
-use super::settings::{bounded_setting_value, normalize_settings};
+use super::settings::{
+    accumulate_zoom_scroll_delta, bounded_setting_value, normalize_settings, step_editor_font_size,
+};
 use super::documents::{save_button_state, SaveButtonState};
 use crate::api::Operation;
 use crate::formats::{
@@ -26,7 +28,7 @@ use crate::window_controls::{
     gnome_button_layout, WindowControl, WindowControlsLayout, WindowControlsPosition,
 };
 use gpui_kit::component::theme::Theme;
-use gpui_kit::Hsla;
+use gpui_kit::{point, px, Hsla, ScrollDelta, TouchPhase};
 use std::{fs, path::Path, time::{SystemTime, UNIX_EPOCH}};
 
 #[test]
@@ -138,6 +140,87 @@ fn editor_typography_settings_are_bounded_and_reject_non_numbers() {
     });
     assert_eq!(settings.editor_font_size, EDITOR_FONT_SIZE_MIN);
     assert_eq!(settings.editor_line_spacing_percent, EDITOR_LINE_SPACING_MAX);
+}
+
+#[test]
+fn editor_font_size_steps_through_fixed_presets() {
+    // Stepping up across presets 12 -> 14 -> 16 -> 18, clamping at 18.
+    assert_eq!(step_editor_font_size(12, true), 14);
+    assert_eq!(step_editor_font_size(14, true), 16);
+    assert_eq!(step_editor_font_size(16, true), 18);
+    assert_eq!(step_editor_font_size(18, true), 18);
+
+    // Stepping down across presets 18 -> 16 -> 14 -> 12, clamping at 12.
+    assert_eq!(step_editor_font_size(18, false), 16);
+    assert_eq!(step_editor_font_size(16, false), 14);
+    assert_eq!(step_editor_font_size(14, false), 12);
+    assert_eq!(step_editor_font_size(12, false), 12);
+
+    // Non-preset sizes move to the nearest preset in the requested direction
+    // and never jump backwards when already past a bound.
+    assert_eq!(step_editor_font_size(10, true), 12);
+    assert_eq!(step_editor_font_size(10, false), 10);
+    assert_eq!(step_editor_font_size(13, true), 14);
+    assert_eq!(step_editor_font_size(13, false), 12);
+    assert_eq!(step_editor_font_size(20, true), 20);
+    assert_eq!(step_editor_font_size(20, false), 18);
+}
+
+#[test]
+fn ctrl_wheel_scroll_delta_accumulates_pixels_and_steps_lines() {
+    let mut accum = 0.0;
+
+    // Discrete line ticks step immediately.
+    assert_eq!(
+        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Lines(point(0.0, 1.0)), TouchPhase::Moved),
+        1
+    );
+    assert_eq!(
+        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Lines(point(0.0, -1.0)), TouchPhase::Moved),
+        -1
+    );
+    assert_eq!(
+        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Lines(point(1.0, 0.0)), TouchPhase::Moved),
+        0
+    );
+
+    // High-resolution pixel deltas accumulate until threshold.
+    assert_eq!(
+        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(12.0))), TouchPhase::Moved),
+        0
+    );
+    assert_eq!(
+        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(12.0))), TouchPhase::Moved),
+        1
+    );
+
+    // Direction reversal resets prior partial accumulation.
+    assert_eq!(
+        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(15.0))), TouchPhase::Moved),
+        0
+    );
+    assert_eq!(
+        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(-15.0))), TouchPhase::Moved),
+        0
+    );
+    assert_eq!(
+        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(-10.0))), TouchPhase::Moved),
+        -1
+    );
+
+    // Gesture end resets partial accumulation.
+    assert_eq!(
+        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(20.0))), TouchPhase::Moved),
+        0
+    );
+    assert_eq!(
+        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(0.0))), TouchPhase::Ended),
+        0
+    );
+    assert_eq!(
+        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(10.0))), TouchPhase::Moved),
+        0
+    );
 }
 
 #[test]
