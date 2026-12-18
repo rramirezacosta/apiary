@@ -54,6 +54,8 @@ jobs:
           cargo build --release
           strip --strip-all target/release/apiary
           cargo generate-rpm
+      - name: Verify .rpm is installable
+        run: dnf install -y target/generate-rpm/*.rpm
       - uses: actions/upload-artifact@v4
         with:
           name: apiary-rpm
