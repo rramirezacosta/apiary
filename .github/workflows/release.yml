@@ -123,6 +123,8 @@ jobs:
         run: cargo install cargo-wix --locked
       - name: Build release binary
         run: cargo build --release --no-default-features
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
       - name: Build MSI installer and portable archive
         shell: pwsh
         run: |
