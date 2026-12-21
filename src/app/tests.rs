@@ -1,13 +1,14 @@
 use super::{
     append_bounded_chunk, atomic_write, auth_field_placeholders, auth_mode_label,
-    auth_mode_value, is_preview_visible,
+    auth_mode_value, format_reqwest_error, is_preview_visible,
     parameter_seed_value, relative_history_time, request_parameter_value,
     request_url_preview, sample_stats, should_send_escape_to_vim, toggle_preview_layout,
     utc_date_from_timestamp, AppSettings, PaneLayout, RequestHistoryEntry, SettingsFeedback,
     EDITOR_FONT_SIZE_MIN, EDITOR_LINE_SPACING_MAX, SAMPLE_DOCUMENT,
 };
 use super::settings::{
-    accumulate_zoom_scroll_delta, bounded_setting_value, normalize_settings, step_editor_font_size,
+    accumulate_zoom_scroll_delta, bounded_setting_value, build_http_client,
+    build_streaming_http_client, normalize_settings, step_editor_font_size,
 };
 use super::documents::{save_button_state, SaveButtonState};
 use crate::api::Operation;
@@ -2018,6 +2019,38 @@ fn settings_normalize_environments_and_http_client_options() {
     let normalized = normalize_settings(settings);
     assert!(!normalized.environments.is_empty());
     assert_eq!(normalized.active_environment, normalized.environments[0].name);
+    assert!(build_http_client(&normalized, false).is_ok());
+    assert!(build_http_client(&normalized, true).is_ok());
+    assert!(build_streaming_http_client(&normalized, false).is_ok());
+    assert!(build_streaming_http_client(&normalized, true).is_ok());
+}
+
+#[test]
+fn format_reqwest_error_preserves_cause_without_leaking_url() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    // Bind and drop a listener on localhost to obtain a port that refuses connections.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral port");
+    let port = listener.local_addr().expect("local addr").port();
+    drop(listener);
+
+    let client = build_streaming_http_client(&AppSettings::default(), false)
+        .expect("streaming client");
+    let secret_url = format!("http://127.0.0.1:{port}/health?api_key=super-secret-value");
+    let error = runtime
+        .block_on(client.get(&secret_url).send())
+        .expect_err("closed port must fail");
+    let formatted = format_reqwest_error(error);
+    assert!(
+        !formatted.contains("super-secret-value"),
+        "formatted error leaked query secret: {formatted}"
+    );
+    assert!(
+        formatted.contains("error sending request") && formatted.len() > "error sending request".len(),
+        "formatted error should include underlying cause, got: {formatted}"
+    );
 }
 
 #[test]

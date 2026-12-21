@@ -1388,7 +1388,7 @@ impl Workspace {
                 Ok(Ok(resp)) => resp,
                 Ok(Err(error)) => {
                     let _ = tx.send(RequestStreamUpdate::Failed(
-                        error.without_url().to_string(),
+                        format_reqwest_error(error),
                     ));
                     return;
                 }
@@ -1507,7 +1507,7 @@ impl Workspace {
                         }
                         Err(error) => {
                             let _ = tx.send(RequestStreamUpdate::Failed(
-                                error.without_url().to_string(),
+                                format_reqwest_error(error),
                             ));
                             return;
                         }
@@ -2004,7 +2004,7 @@ impl Workspace {
                     .body(form_body)
                     .send()
                     .await
-                    .map_err(|e| e.without_url().to_string())?;
+                    .map_err(format_reqwest_error)?;
                 let status = resp.status();
                 let (bytes, _) = read_bounded_response(resp, 256 * 1024).await?;
                 let json: serde_json::Value = serde_json::from_slice(&bytes)

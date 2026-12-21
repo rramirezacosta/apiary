@@ -97,6 +97,24 @@ const EDITOR_LINE_SPACING_MAX: u8 = 200;
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 
+/// Formats a `reqwest::Error` without exposing the request URL (which may
+/// contain sensitive query parameters) while preserving the underlying error
+/// cause chain (TLS, DNS, proxy, connection refused, etc.).
+fn format_reqwest_error(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut message = error.to_string();
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        let part = cause.to_string();
+        if !part.is_empty() && !message.contains(&part) {
+            message.push_str(": ");
+            message.push_str(&part);
+        }
+        source = cause.source();
+    }
+    message
+}
+
 async fn read_bounded_response(
     mut response: reqwest::Response,
     limit: usize,
@@ -105,7 +123,7 @@ async fn read_bounded_response(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|error| error.without_url().to_string())?
+        .map_err(format_reqwest_error)?
     {
         if append_bounded_chunk(&mut body, &chunk, limit) {
             return Ok((body, true));
@@ -672,6 +690,8 @@ pub struct Workspace {
     runtime: tokio::runtime::Handle,
     http_client: reqwest::Client,
     localhost_insecure_client: reqwest::Client,
+    streaming_http_client: reqwest::Client,
+    localhost_insecure_streaming_client: reqwest::Client,
     env_var_name_input: Entity<InputState>,
     env_var_value_input: Entity<InputState>,
     new_env_name_input: Entity<InputState>,
@@ -1305,6 +1325,10 @@ impl Workspace {
         let localhost_insecure_client =
             build_http_client(&settings, true).unwrap_or_else(|_| http_client.clone());
         let http_client = build_http_client(&settings, false).unwrap_or(http_client);
+        let streaming_http_client =
+            build_streaming_http_client(&settings, false).unwrap_or_else(|_| http_client.clone());
+        let localhost_insecure_streaming_client = build_streaming_http_client(&settings, true)
+            .unwrap_or_else(|_| localhost_insecure_client.clone());
         let initial_follow_cursor = settings.follow_cursor;
         let mut workspace = Self {
             documents: Vec::new(),
@@ -1368,6 +1392,8 @@ impl Workspace {
             runtime,
             http_client,
             localhost_insecure_client,
+            streaming_http_client,
+            localhost_insecure_streaming_client,
             env_var_name_input,
             env_var_value_input,
             new_env_name_input,
@@ -2399,7 +2425,7 @@ impl Render for Workspace {
 
 
 pub(crate) use self::settings::{AppSettings, load_settings};
-use self::settings::{build_http_client, save_settings, settings_path};
+use self::settings::{build_http_client, build_streaming_http_client, save_settings, settings_path};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StartupTarget {

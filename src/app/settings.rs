@@ -49,32 +49,40 @@ pub(crate) fn build_http_client(
     settings: &AppSettings,
     insecure_tls: bool,
 ) -> Result<reqwest::Client, reqwest::Error> {
-    let redirect = if settings.follow_redirects {
-        reqwest::redirect::Policy::default()
-    } else {
-        reqwest::redirect::Policy::none()
+    let build = |native_certs: bool| {
+        let redirect = if settings.follow_redirects {
+            reqwest::redirect::Policy::default()
+        } else {
+            reqwest::redirect::Policy::none()
+        };
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(settings.request_timeout_seconds))
+            .redirect(redirect)
+            .danger_accept_invalid_certs(insecure_tls)
+            .tls_built_in_native_certs(native_certs)
+            .build()
     };
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(settings.request_timeout_seconds))
-        .redirect(redirect)
-        .danger_accept_invalid_certs(insecure_tls)
-        .build()
+    build(true).or_else(|_| build(false))
 }
 
 pub(crate) fn build_streaming_http_client(
     settings: &AppSettings,
     insecure_tls: bool,
 ) -> Result<reqwest::Client, reqwest::Error> {
-    let redirect = if settings.follow_redirects {
-        reqwest::redirect::Policy::default()
-    } else {
-        reqwest::redirect::Policy::none()
+    let build = |native_certs: bool| {
+        let redirect = if settings.follow_redirects {
+            reqwest::redirect::Policy::default()
+        } else {
+            reqwest::redirect::Policy::none()
+        };
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(settings.request_timeout_seconds))
+            .redirect(redirect)
+            .danger_accept_invalid_certs(insecure_tls)
+            .tls_built_in_native_certs(native_certs)
+            .build()
     };
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(settings.request_timeout_seconds))
-        .redirect(redirect)
-        .danger_accept_invalid_certs(insecure_tls)
-        .build()
+    build(true).or_else(|_| build(false))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -434,6 +442,13 @@ impl Workspace {
                     self.http_client = client;
                     if let Ok(insecure) = build_http_client(&self.settings, true) {
                         self.localhost_insecure_client = insecure;
+                    }
+                    if let Ok(streaming) = build_streaming_http_client(&self.settings, false) {
+                        self.streaming_http_client = streaming;
+                    }
+                    if let Ok(insecure_streaming) = build_streaming_http_client(&self.settings, true)
+                    {
+                        self.localhost_insecure_streaming_client = insecure_streaming;
                     }
                     let message = ui_text_with(
                         &self.settings.ui_language,
@@ -883,6 +898,13 @@ impl Workspace {
                     if let Ok(insecure) = build_http_client(&self.settings, true) {
                         self.localhost_insecure_client = insecure;
                     }
+                    if let Ok(streaming) = build_streaming_http_client(&self.settings, false) {
+                        self.streaming_http_client = streaming;
+                    }
+                    if let Ok(insecure_streaming) = build_streaming_http_client(&self.settings, true)
+                    {
+                        self.localhost_insecure_streaming_client = insecure_streaming;
+                    }
                     let message = ui_text_with(
                         &self.settings.ui_language,
                         "Limits saved · validation {limit} MiB · timeout {timeout}s",
@@ -1322,6 +1344,12 @@ impl Workspace {
             if let Ok(insecure) = build_http_client(&self.settings, true) {
                 self.localhost_insecure_client = insecure;
             }
+            if let Ok(streaming) = build_streaming_http_client(&self.settings, false) {
+                self.streaming_http_client = streaming;
+            }
+            if let Ok(insecure_streaming) = build_streaming_http_client(&self.settings, true) {
+                self.localhost_insecure_streaming_client = insecure_streaming;
+            }
         }
 
         pub(super) fn http_client_for_url(&self, url: &url::Url) -> reqwest::Client {
@@ -1333,9 +1361,11 @@ impl Workspace {
         }
 
         pub(super) fn streaming_http_client_for_url(&self, url: &url::Url) -> reqwest::Client {
-            let insecure = self.is_insecure_localhost_url(url);
-            build_streaming_http_client(&self.settings, insecure)
-                .unwrap_or_else(|_| self.http_client_for_url(url))
+            if self.is_insecure_localhost_url(url) {
+                self.localhost_insecure_streaming_client.clone()
+            } else {
+                self.streaming_http_client.clone()
+            }
         }
 
         fn is_insecure_localhost_url(&self, url: &url::Url) -> bool {

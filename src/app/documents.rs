@@ -1331,9 +1331,9 @@ impl Workspace {
                     .get(&url_for_request)
                     .send()
                     .await
-                    .map_err(|error| error.without_url().to_string())?
+                    .map_err(format_reqwest_error)?
                     .error_for_status()
-                    .map_err(|error| error.without_url().to_string())?;
+                    .map_err(format_reqwest_error)?;
                 let (contents, truncated) = read_bounded_response(response, URL_IMPORT_RESPONSE_LIMIT).await?;
                 if truncated {
                     return Err("URL response exceeds the 5 MiB import limit".to_string());
