@@ -229,6 +229,7 @@ impl Workspace {
                         this.active_document = index;
                         this.active_request_tab = None;
                         this.settings_tab_active = false;
+                        this.status.clear();
                         this.persist_workspace();
                         cx.notify();
                     }))
@@ -379,6 +380,18 @@ impl Workspace {
                 let method = tab.method.clone();
                 let path = tab.operation_path.clone();
                 let full_label = format!("{method} {path}");
+                let in_flight = tab.active_request.is_some() || tab.sse_streaming;
+                let outcome_color = if !in_flight && !tab.request_result.trim().is_empty() {
+                    let parsed = parse_response(&tab.request_result);
+                    Some(
+                        parsed
+                            .status_code()
+                            .map(|code| status_color(code, cx.theme()))
+                            .unwrap_or(cx.theme().red),
+                    )
+                } else {
+                    None
+                };
                 let select_button = Button::new(format!("select-request-tab-{tab_id}"))
                     .label(if path.chars().count() > 28 {
                         format!("{}…", path.chars().take(27).collect::<String>())
@@ -406,6 +419,26 @@ impl Workspace {
                         this.close_request_tab(tab_id, cx);
                     }));
                 let badge = method_badge(&method, cx.theme());
+                let activity_indicator = if in_flight {
+                    Some(
+                        Icon::new(assets::IconName::LoaderCircle)
+                            .flex_none()
+                            .xsmall()
+                            .text_color(cx.theme().blue)
+                            .into_any_element(),
+                    )
+                } else if !active {
+                    outcome_color.map(|color| {
+                        div()
+                            .flex_none()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(color)
+                            .into_any_element()
+                    })
+                } else {
+                    None
+                };
                 let mut shell = tab_shell(active, cx.theme())
                     .id(format!("request-tab-shell-{tab_id}"))
                     .on_mouse_down(
@@ -417,11 +450,13 @@ impl Workspace {
                 shell = if tab_close_on_left {
                     shell
                         .child(close_button)
+                        .when_some(activity_indicator, |this, ind| this.child(ind))
                         .child(select_button)
                         .child(badge)
                 } else {
                     shell
                         .child(badge)
+                        .when_some(activity_indicator, |this, ind| this.child(ind))
                         .child(select_button)
                         .child(close_button)
                 };
@@ -528,6 +563,29 @@ impl Workspace {
                     .h_full()
                     .flex_1(),
             );
+        let compact_title_bar = window.bounds().size.width.as_f32() < breakpoint::NARROW;
+        let quick_jump_shortcut = if cfg!(target_os = "macos") {
+            "⌘K"
+        } else {
+            "Ctrl+K"
+        };
+        let quick_jump_trigger = {
+            let label = ui_text(&ui_language, "Quick jump");
+            let tooltip = format!("{label} ({quick_jump_shortcut})");
+            let mut btn = Button::new("title-bar-quick-jump")
+                .icon(assets::IconName::Search)
+                .ghost()
+                .small()
+                .accessibility_label(tooltip.clone())
+                .tooltip(tooltip)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.on_open_quick_jump(&OpenQuickJump, window, cx);
+                }));
+            if !compact_title_bar {
+                btn = btn.label(quick_jump_shortcut);
+            }
+            btn.into_any_element()
+        };
         let (left_content, right_content) = if controls_on_left {
             (
                 h_flex()
@@ -542,6 +600,7 @@ impl Workspace {
                     .h_full()
                     .items_center()
                     .gap_1()
+                    .child(quick_jump_trigger)
                     .child(actions_menu),
             )
         } else {
@@ -558,6 +617,7 @@ impl Workspace {
                     .h_full()
                     .items_center()
                     .gap_1()
+                    .child(quick_jump_trigger)
                     .child(window_controls),
             )
         };

@@ -58,6 +58,12 @@ impl Workspace {
             None
         };
         let active_env_name = self.settings.active_environment.clone();
+        let env_names: Vec<String> = self
+            .settings
+            .environments
+            .iter()
+            .map(|env| env.name.clone())
+            .collect();
         let send_hint = if cx.platform_info().is_mac() {
             "⌘Enter"
         } else {
@@ -123,16 +129,71 @@ impl Workspace {
                                         .px_1p5()
                                         .py_0p5(),
                                 )
-                                .when(!active_env_name.is_empty(), |this| {
+                                .when(!env_names.is_empty(), |this| {
+                                    let env_ws = workspace_entity.clone();
+                                    let manage_ws = workspace_entity.clone();
+                                    let current_env = active_env_name.clone();
+                                    let names = env_names.clone();
+                                    let menu_lang = ui_language.clone();
+                                    let env_label = if active_env_name.is_empty() {
+                                        ui_text(&ui_language, "No environment")
+                                    } else {
+                                        format!(
+                                            "{}: {}",
+                                            ui_text(&ui_language, "Env"),
+                                            active_env_name
+                                        )
+                                    };
                                     this.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!(
-                                                "{}: {}",
-                                                ui_text(&ui_language, "Env"),
-                                                active_env_name
-                                            )),
+                                        Button::new("status-bar-env-switcher")
+                                            .label(env_label)
+                                            .ghost()
+                                            .xsmall()
+                                            .dropdown_caret(true)
+                                            .tooltip(ui_text(&ui_language, "Active environment"))
+                                            .accessibility_label(ui_text(
+                                                &ui_language,
+                                                "Active environment",
+                                            ))
+                                            .dropdown_menu_with_anchor(
+                                                Anchor::BottomRight,
+                                                move |mut menu, _, _| {
+                                                    for name in &names {
+                                                        let ws = env_ws.clone();
+                                                        let value = name.clone();
+                                                        menu = menu.item(
+                                                            PopupMenuItem::new(name.clone())
+                                                                .checked(current_env == *name)
+                                                                .on_click(move |_, _, app| {
+                                                                    let _ = ws.update(
+                                                                        app,
+                                                                        |this, cx| {
+                                                                            this.set_active_environment(
+                                                                                value.clone(),
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                }),
+                                                        );
+                                                    }
+                                                    let ws = manage_ws.clone();
+                                                    menu.separator().item(
+                                                        PopupMenuItem::new(ui_text(
+                                                            &menu_lang,
+                                                            "Manage environments…",
+                                                        ))
+                                                        .on_click(move |_, _, app| {
+                                                            let _ = ws.update(app, |this, cx| {
+                                                                this.open_settings_section(
+                                                                    SettingsSection::Requests,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        }),
+                                                    )
+                                                },
+                                            ),
                                     )
                                 })
                                 .when(in_flight, |this| {
@@ -175,12 +236,14 @@ impl Workspace {
                                     )
                                 })
                                 .when_some(elapsed, |this, ms| {
+                                    let (formatted, _) =
+                                        crate::response::format_response_metric(&ms);
                                     this.child(
                                         div()
                                             .text_xs()
                                             .font_features(tabular_numbers())
                                             .text_color(cx.theme().muted_foreground)
-                                            .child(ms),
+                                            .child(formatted),
                                     )
                                 })
                                 .child(

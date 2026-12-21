@@ -1579,6 +1579,19 @@ impl Workspace {
         .detach();
     }
 
+    pub(crate) fn reset_split_layout(&mut self, cx: &mut Context<Self>) {
+        let defaults = AppSettings::default();
+        self.settings.preview_width = defaults.preview_width;
+        self.settings.problems_panel_height = defaults.problems_panel_height;
+        self.workspace_main_state = cx.new(|_| ResizableState::default());
+        self.request_main_state = cx.new(|_| ResizableState::default());
+        self.request_sidebar_collapsed = false;
+        self.pane_layout = PaneLayout::Split;
+        save_settings(&self.settings);
+        self.status = ui_text(&self.settings.ui_language, "Split pane layout reset");
+        cx.notify();
+    }
+
     fn on_save(&mut self, _: &SaveDocument, window: &mut Window, cx: &mut Context<Self>) {
         if !self.document_tab_is_active() {
             return;

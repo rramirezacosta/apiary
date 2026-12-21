@@ -54,7 +54,8 @@ impl Workspace {
         } else {
             cx.theme().blue
         };
-        let problems_hover_bg = cx.theme().list_hover;
+        let problems_hover_bg = cx.theme().blue.opacity(0.28);
+        let grip_color = cx.theme().muted_foreground.opacity(0.45);
         let diagnostics_panel = v_flex()
             .w_full()
             .h(px(self.settings.problems_panel_height))
@@ -62,17 +63,34 @@ impl Workspace {
             .border_color(tab_border)
             .bg(cx.theme().muted)
             .child(
-                div()
+                h_flex()
                     .id("problems-resize-handle")
                     .flex_none()
                     .w_full()
                     .h(px(7.))
+                    .items_center()
+                    .justify_center()
                     .cursor_ns_resize()
                     .aria_label(ui_text(&self.settings.ui_language, "Resize Problems panel"))
                     .hover(move |this| this.bg(problems_hover_bg))
+                    .child(
+                        div()
+                            .w(px(36.))
+                            .h(px(2.))
+                            .rounded_full()
+                            .bg(grip_color),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, _, _| {
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            if event.click_count >= 2 {
+                                this.problems_drag_origin = None;
+                                this.settings.problems_panel_height =
+                                    AppSettings::default().problems_panel_height;
+                                save_settings(&this.settings);
+                                cx.notify();
+                                return;
+                            }
                             this.problems_drag_origin =
                                 Some((event.position, this.settings.problems_panel_height));
                         }),
