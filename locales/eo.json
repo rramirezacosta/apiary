@@ -110,5 +110,19 @@
   "Close": "Fermi",
   "Completed": "Finita",
   "Failed": "Malsukcesis",
-  "Canceled": "Nuligita"
+  "Canceled": "Nuligita",
+  "Theme default": "Defaŭlto de la etoso",
+  "Interface font": "Tiparo de la fasado",
+  "Font family for menus, panels and labels. Leave empty to use the theme default.": "Tipara familio por menuoj, paneloj kaj etikedoj. Lasu malplena por uzi la defaŭlton de la etoso.",
+  "Reset interface font": "Restarigi la tiparon de la fasado",
+  "Use the theme default": "Uzi la defaŭlton de la etoso",
+  "Code font": "Tiparo de kodo",
+  "Font family for editors, code blocks and request bodies. Leave empty to use the theme default.": "Tipara familio por redaktiloj, kodblokoj kaj petokorpoj. Lasu malplena por uzi la defaŭlton de la etoso.",
+  "Reset code font": "Restarigi la tiparon de kodo",
+  "Font settings saved": "Tiparaj agordoj konservitaj",
+  "Compact rows": "Kompaktaj vicoj",
+  "Tighter row heights in endpoint lists, request tables and response headers.": "Pli densaj vicaj altoj en listoj de finpunktoj, petaj tabeloj kaj respondaj kapoj.",
+  "This operation documents no parameters. Add one below to send it anyway.": "Ĉi tiu operacio dokumentas neniujn parametrojn. Aldonu unu sube por tamen sendi ĝin.",
+  "No custom headers yet. Add one below.": "Ankoraŭ neniuj propraj kapoj. Aldonu unu sube.",
+  "Set-Cookie headers from responses are captured here automatically. You can also add one below.": "Set-Cookie-kapoj el respondoj aŭtomate kaptiĝas ĉi tie. Vi ankaŭ povas aldoni unu sube."
 }

@@ -110,5 +110,19 @@
   "Close": "닫기",
   "Completed": "완료됨",
   "Failed": "실패",
-  "Canceled": "취소됨"
+  "Canceled": "취소됨",
+  "Theme default": "테마 기본값",
+  "Interface font": "인터페이스 글꼴",
+  "Font family for menus, panels and labels. Leave empty to use the theme default.": "메뉴, 패널, 레이블에 사용할 글꼴 모음입니다. 비워 두면 테마 기본값을 사용합니다.",
+  "Reset interface font": "인터페이스 글꼴 초기화",
+  "Use the theme default": "테마 기본값 사용",
+  "Code font": "코드 글꼴",
+  "Font family for editors, code blocks and request bodies. Leave empty to use the theme default.": "편집기, 코드 블록, 요청 본문에 사용할 글꼴 모음입니다. 비워 두면 테마 기본값을 사용합니다.",
+  "Reset code font": "코드 글꼴 초기화",
+  "Font settings saved": "글꼴 설정 저장됨",
+  "Compact rows": "조밀한 행",
+  "Tighter row heights in endpoint lists, request tables and response headers.": "엔드포인트 목록, 요청 표, 응답 헤더의 행 높이를 좁힙니다.",
+  "This operation documents no parameters. Add one below to send it anyway.": "이 작업에는 문서화된 매개변수가 없습니다. 그래도 보내려면 아래에서 추가하세요.",
+  "No custom headers yet. Add one below.": "아직 사용자 지정 헤더가 없습니다. 아래에서 추가하세요.",
+  "Set-Cookie headers from responses are captured here automatically. You can also add one below.": "응답의 Set-Cookie 헤더가 여기에 자동으로 저장됩니다. 아래에서 직접 추가할 수도 있습니다."
 }

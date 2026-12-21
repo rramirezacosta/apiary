@@ -110,5 +110,19 @@
   "Close": "Закрыть",
   "Completed": "Завершено",
   "Failed": "Не выполнено",
-  "Canceled": "Отменено"
+  "Canceled": "Отменено",
+  "Theme default": "По умолчанию в теме",
+  "Interface font": "Шрифт интерфейса",
+  "Font family for menus, panels and labels. Leave empty to use the theme default.": "Семейство шрифтов для меню, панелей и подписей. Оставьте пустым, чтобы использовать шрифт темы.",
+  "Reset interface font": "Сбросить шрифт интерфейса",
+  "Use the theme default": "Использовать значение темы по умолчанию",
+  "Code font": "Шрифт кода",
+  "Font family for editors, code blocks and request bodies. Leave empty to use the theme default.": "Семейство шрифтов для редакторов, блоков кода и тел запросов. Оставьте пустым, чтобы использовать шрифт темы.",
+  "Reset code font": "Сбросить шрифт кода",
+  "Font settings saved": "Настройки шрифтов сохранены",
+  "Compact rows": "Компактные строки",
+  "Tighter row heights in endpoint lists, request tables and response headers.": "Более компактная высота строк в списках операций, таблицах запросов и заголовках ответов.",
+  "This operation documents no parameters. Add one below to send it anyway.": "В этой операции не описано параметров. Добавьте параметр ниже, чтобы всё равно отправить его.",
+  "No custom headers yet. Add one below.": "Пользовательских заголовков пока нет. Добавьте один ниже.",
+  "Set-Cookie headers from responses are captured here automatically. You can also add one below.": "Заголовки Set-Cookie из ответов автоматически сохраняются здесь. Вы также можете добавить cookie ниже."
 }

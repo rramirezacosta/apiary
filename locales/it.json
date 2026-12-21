@@ -110,5 +110,19 @@
   "Close": "Chiudi",
   "Completed": "Completato",
   "Failed": "Non riuscito",
-  "Canceled": "Annullato"
+  "Canceled": "Annullato",
+  "Theme default": "Predefinito del tema",
+  "Interface font": "Carattere dell'interfaccia",
+  "Font family for menus, panels and labels. Leave empty to use the theme default.": "Famiglia di caratteri per menu, pannelli ed etichette. Lascia vuoto per usare quella del tema.",
+  "Reset interface font": "Ripristina il carattere dell'interfaccia",
+  "Use the theme default": "Usa il predefinito del tema",
+  "Code font": "Carattere del codice",
+  "Font family for editors, code blocks and request bodies. Leave empty to use the theme default.": "Famiglia di caratteri per editor, blocchi di codice e corpi delle richieste. Lascia vuoto per usare quella del tema.",
+  "Reset code font": "Ripristina il carattere del codice",
+  "Font settings saved": "Impostazioni dei caratteri salvate",
+  "Compact rows": "Righe compatte",
+  "Tighter row heights in endpoint lists, request tables and response headers.": "Altezze di riga più compatte negli elenchi degli endpoint, nelle tabelle delle richieste e nelle intestazioni delle risposte.",
+  "This operation documents no parameters. Add one below to send it anyway.": "Questa operazione non documenta parametri. Aggiungine uno sotto per inviarlo comunque.",
+  "No custom headers yet. Add one below.": "Nessuna intestazione personalizzata. Aggiungine una sotto.",
+  "Set-Cookie headers from responses are captured here automatically. You can also add one below.": "Le intestazioni Set-Cookie delle risposte vengono acquisite qui automaticamente. Puoi anche aggiungere un cookie sotto."
 }
