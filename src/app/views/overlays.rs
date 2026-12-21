@@ -535,6 +535,11 @@ impl Workspace {
                     .text_color(muted_foreground)
                     .child(ui_text(&ui_language, "↑↓ Navigate · Enter Open · Esc Close")),
             )
+            .with_animation(
+                "quick-jump-overlay-fade",
+                Animation::new(motion::FAST),
+                |this, delta| this.opacity(delta),
+            )
             .into_any_element()
     }
 
@@ -646,6 +651,11 @@ impl Workspace {
                         .min_h_0()
                         .overflow_y_scrollbar()
                         .child(body),
+                )
+                .with_animation(
+                    "shortcuts-overlay-fade",
+                    Animation::new(motion::FAST),
+                    |this, delta| this.opacity(delta),
                 )
                 .into_any_element()
         } else {

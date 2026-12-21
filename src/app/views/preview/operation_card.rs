@@ -61,7 +61,8 @@ impl Workspace {
             .items_start()
             .gap_3()
             .px_3()
-            .py_2p5()
+            .when(self.settings.compact_rows, |this| this.py_2())
+            .when(!self.settings.compact_rows, |this| this.py_2p5())
             .bg(if expanded || selected { muted } else { background })
             .on_hover(move |hovered, _, app| {
                     let _ = header_workspace.update(app, |this, cx| {

@@ -17,7 +17,7 @@ use std::time::Duration;
 use app::{
     CliAction, Workspace, install_application_commands, load_settings, parse_startup_args,
 };
-use theme::{ThemePreset, apply_theme_preset};
+use theme::{ThemePreset, apply_font_overrides, apply_theme_preset};
 use gpui_kit::*;
 
 fn main() {
@@ -62,6 +62,7 @@ fn main() {
                 },
             );
             apply_theme_preset(cx, preset);
+            apply_font_overrides(cx, &settings.ui_font_family, &settings.editor_font_family);
             install_application_commands(cx);
 
             #[cfg(target_os = "linux")]

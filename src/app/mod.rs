@@ -69,11 +69,12 @@ use crate::{
     theme::{ThemePreset, apply_theme_preset},
     ui::{
         app_logo_image, code_block, empty_state, example_code_block, method_badge, method_color,
-        micro_label, page_title, panel_card, parameter_row, request_body_media_types,
+        micro_label, page_title, panel_card, pane_hint, pane_hint_row, parameter_row,
+        request_body_media_types,
         required_badge, response_body_preview, response_code_block, response_copy_buttons,
         response_status_chips, schema_node_has_children, section_label_owned,
         selected_request_content_type, settings_row, settings_section_header, status_chip,
-        status_color, tab_shell, visible_schema_tree_lines, RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
+        status_color, tab_shell, tabular_numbers, visible_schema_tree_lines, RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
     },
     window_controls::{
         TabCloseButtonPosition, WindowControl, WindowControlsLayout, WindowControlsPosition,
@@ -675,6 +676,8 @@ pub struct Workspace {
     editor_font_size_input: Entity<InputState>,
     editor_zoom_scroll_accum: f32,
     editor_line_spacing_input: Entity<InputState>,
+    ui_font_family_input: Entity<InputState>,
+    editor_font_family_input: Entity<InputState>,
     settings_search_input: Entity<InputState>,
     settings_theme_filter: Entity<InputState>,
     settings_theme_show_all: bool,
@@ -1173,6 +1176,22 @@ impl Workspace {
             InputState::new(window, cx)
                 .placeholder(format!("{}%", settings.editor_line_spacing_percent))
         });
+        let ui_font_placeholder = if settings.ui_font_family.trim().is_empty() {
+            ui_text(&ui_language, "Theme default")
+        } else {
+            settings.ui_font_family.clone()
+        };
+        let editor_font_placeholder = if settings.editor_font_family.trim().is_empty() {
+            ui_text(&ui_language, "Theme default")
+        } else {
+            settings.editor_font_family.clone()
+        };
+        let ui_font_family_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui_font_placeholder)
+        });
+        let editor_font_family_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(editor_font_placeholder)
+        });
         let settings_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(ui_text(&ui_language, "Search settings…"))
         });
@@ -1255,6 +1274,17 @@ impl Workspace {
                 |this, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         this.apply_editor_appearance(window, cx);
+                    }
+                },
+            ));
+        }
+        for input in [&ui_font_family_input, &editor_font_family_input] {
+            settings_subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        this.apply_font_families(window, cx);
                     }
                 },
             ));
@@ -1380,6 +1410,8 @@ impl Workspace {
             editor_font_size_input,
             editor_zoom_scroll_accum: 0.0,
             editor_line_spacing_input,
+            ui_font_family_input,
+            editor_font_family_input,
             settings_search_input,
             settings_theme_filter,
             settings_theme_show_all: false,

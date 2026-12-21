@@ -92,6 +92,9 @@ impl Workspace {
                 div()
                     .size(px(welcome_layout::LOGO_SIZE))
                     .rounded(px(18.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_sm()
                     .overflow_hidden()
                     .child(
                         img(app_logo_image())
@@ -147,7 +150,7 @@ impl Workspace {
             .py_4()
             .cursor_pointer()
             .aria_label(ui_text(&ui_language, "Open a file"))
-            .hover(move |this| this.bg(list_hover).border_color(border_hover))
+            .hover(move |this| this.bg(list_hover).border_color(border_hover).shadow_sm())
             .drag_over::<ExternalPaths>(move |style, _, _, _| {
                 style
                     .border_color(focus_ring)
@@ -247,7 +250,7 @@ impl Workspace {
             .gap_2()
             .cursor_pointer()
             .aria_label(ui_text(&ui_language, "Open URL"))
-            .hover(move |this| this.bg(list_hover).border_color(border_hover))
+            .hover(move |this| this.bg(list_hover).border_color(border_hover).shadow_sm())
             .focusable()
             .tab_stop(true)
             .focus_visible(move |style| {
@@ -304,7 +307,7 @@ impl Workspace {
             .gap_2()
             .cursor_pointer()
             .aria_label(ui_text(&ui_language, "Start with a blank API"))
-            .hover(move |this| this.bg(list_hover).border_color(border_hover))
+            .hover(move |this| this.bg(list_hover).border_color(border_hover).shadow_sm())
             .focusable()
             .tab_stop(true)
             .focus_visible(move |style| {
@@ -363,7 +366,7 @@ impl Workspace {
             .gap_2()
             .cursor_pointer()
             .aria_label(ui_text(&ui_language, "Load Pet Store sample"))
-            .hover(move |this| this.bg(list_hover).border_color(border_hover))
+            .hover(move |this| this.bg(list_hover).border_color(border_hover).shadow_sm())
             .focusable()
             .tab_stop(true)
             .focus_visible(move |style| {
@@ -391,6 +394,7 @@ impl Workspace {
                         div()
                             .font_family(theme.mono_font_family.clone())
                             .text_size(px(type_scale::MICRO))
+                            .font_features(tabular_numbers())
                             .text_color(theme.muted_foreground)
                             .child(sample_meta),
                     ),

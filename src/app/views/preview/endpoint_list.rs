@@ -70,6 +70,8 @@ impl Workspace {
             .value()
             .trim()
             .to_lowercase();
+        let compact_rows = self.settings.compact_rows;
+        let list_row_height = if compact_rows { 26. } else { 30. };
         let mut tagged_operations: Vec<(String, Vec<usize>)> = Vec::new();
         for (index, operation) in operations.iter().enumerate() {
             if !filter.is_empty()
@@ -165,6 +167,7 @@ impl Workspace {
                 div()
                     .flex_none()
                     .text_xs()
+                    .font_features(tabular_numbers())
                     .text_color(muted_foreground)
                     .child(format!("{}", operations.len())),
             );
@@ -271,7 +274,7 @@ impl Workspace {
                                     },
                                 )
                                 .w_full()
-                                .h(px(30.))
+                                .h(px(list_row_height))
                                 .items_center()
                                 .gap_1()
                                 .px_2()
@@ -300,6 +303,7 @@ impl Workspace {
                                     div()
                                         .flex_none()
                                         .text_xs()
+                                        .font_features(tabular_numbers())
                                         .text_color(muted_foreground)
                                         .child(format!("{count}")),
                                 )
@@ -309,7 +313,7 @@ impl Workspace {
                                 let url = url.clone();
                                 h_flex()
                                     .w_full()
-                                    .h(px(30.))
+                                    .h(px(list_row_height))
                                     .items_center()
                                     .px_2()
                                     .child(
@@ -355,7 +359,7 @@ impl Workspace {
                                     },
                                 )
                                 .w_full()
-                                .h(px(30.))
+                                .h(px(list_row_height))
                                 .items_center()
                                 .gap_2()
                                 .pl_6()

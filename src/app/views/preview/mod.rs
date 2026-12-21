@@ -7,6 +7,58 @@ mod schemas;
 
 use super::*;
 
+/// Compact filter pill used by the preview's method row and deprecated
+/// toggle: tinted fill and border in the item's own color when selected,
+/// quiet outline otherwise.
+fn filter_pill(
+    id: impl Into<ElementId>,
+    label: String,
+    count: Option<usize>,
+    color: Hsla,
+    selected: bool,
+    theme: &Theme,
+    activate: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let border = theme.border;
+    let idle_fg = theme.muted_foreground;
+    clickable_row(id, label.clone(), theme, None, activate)
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py_0p5()
+        .rounded_full()
+        .border_1()
+        .text_xs()
+        .font_features(tabular_numbers())
+        .when(selected, |this| {
+            this.bg(color.opacity(0.18))
+                .border_color(color.opacity(0.7))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color)
+        })
+        .when(!selected, |this| {
+            this.border_color(border.opacity(0.8))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(idle_fg)
+                .hover(move |this| {
+                    this.bg(color.opacity(0.12))
+                        .border_color(color.opacity(0.5))
+                        .text_color(color)
+                })
+        })
+        .child(label)
+        .when_some(count, |this, count| {
+            this.child(
+                div()
+                    .text_xs()
+                    .font_features(tabular_numbers())
+                    .text_color(if selected { color } else { idle_fg })
+                    .child(count.to_string()),
+            )
+        })
+        .into_any_element()
+}
+
 impl Workspace {
     pub(crate) fn render_preview_pane(
         &mut self,
@@ -47,31 +99,71 @@ impl Workspace {
         let deprecated_only = self.deprecated_only;
         let request_history = self.request_history.clone();
         let ui_language = self.settings.ui_language.clone();
-        let border = cx.theme().border;
-        let tab_border = cx.theme().border;
-        let tab_background = cx.theme().background;
-        let muted_foreground = cx.theme().muted_foreground;
-        let mono_font = cx.theme().mono_font_family.clone();
+        let theme = cx.theme().clone();
+        let border = theme.border;
+        let tab_border = theme.border;
+        let tab_background = theme.background;
+        let muted_foreground = theme.muted_foreground;
+        let mono_font = theme.mono_font_family.clone();
         let preview_nav = h_flex()
             .w_full()
             .gap_1()
             .p_1()
-            .rounded(cx.theme().radius_lg)
-            .bg(cx.theme().muted)
+            .rounded(theme.radius_lg)
+            .bg(theme.muted)
             .children([
                 (PreviewSection::Endpoints, "endpoints", ui_text(&self.settings.ui_language, "Endpoints"), operations.len()),
                 (PreviewSection::Schemas, "schemas", ui_text(&self.settings.ui_language, "Schemas"), api_info.as_ref().map(|info| info.schemas.len()).unwrap_or(0)),
                 (PreviewSection::History, "history", ui_text(&self.settings.ui_language, "History"), request_history.len()),
             ].into_iter().map(|(section, slug, label, count)| {
-                Button::new(format!("preview-section-{slug}"))
-                    .label(format!("{label} · {count}"))
-                    .ghost()
-                    .selected(self.preview_section == section)
-                    .aria_selected(self.preview_section == section)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.preview_section = section;
-                        cx.notify();
-                    }))
+                let selected = self.preview_section == section;
+                let nav_workspace = cx.entity();
+                let hover_bg = theme.list_hover;
+                let active_bg = theme.background;
+                let active_fg = theme.foreground;
+                let idle_fg = theme.muted_foreground;
+                let nav_border = theme.border;
+                let nav_radius = theme.radius;
+                clickable_row(
+                    format!("preview-section-{slug}"),
+                    label.clone(),
+                    &theme,
+                    None,
+                    move |_, cx| {
+                        let _ = nav_workspace.update(cx, |this, cx| {
+                            this.preview_section = section;
+                            cx.notify();
+                        });
+                    },
+                )
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .px_2()
+                .py_1()
+                .rounded(nav_radius)
+                .when(selected, |this| {
+                    this.bg(active_bg)
+                        .border_1()
+                        .border_color(nav_border)
+                        .shadow_2xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(active_fg)
+                })
+                .when(!selected, |this| {
+                    this.font_weight(FontWeight::MEDIUM)
+                        .text_color(idle_fg)
+                        .hover(move |this| this.bg(hover_bg).text_color(active_fg))
+                })
+                .child(label)
+                .child(
+                    div()
+                        .text_xs()
+                        .font_features(tabular_numbers())
+                        .text_color(if selected { active_fg } else { idle_fg })
+                        .child(count.to_string()),
+                )
             }));
 
         let mut preview = v_flex()
@@ -92,6 +184,7 @@ impl Workspace {
                     .child(
                         h_flex()
                             .w_full()
+                            .flex_wrap()
                             .items_center()
                             .gap_2()
                             .child(div().flex_1().min_w_0().truncate().child(page_title(api_title)))
@@ -736,64 +829,65 @@ impl Workspace {
             .flex_wrap()
             .items_center()
             .gap_1()
-            .child(
-                Button::new("method-chip-all")
-                    .label(format!(
-                        "{} · {}",
-                        ui_text(&self.settings.ui_language, "All"),
-                        operations.len()
-                    ))
-                    .ghost()
-                    .small()
-                    .selected(method_filter.is_empty())
-                    .aria_selected(method_filter.is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.method_filter.clear();
-                        cx.notify();
-                    })),
-            )
+            .child({
+                let selected = method_filter.is_empty();
+                let chip_workspace = cx.entity();
+                filter_pill(
+                    "method-chip-all",
+                    ui_text(&self.settings.ui_language, "All"),
+                    Some(operations.len()),
+                    theme.foreground,
+                    selected,
+                    &theme,
+                    move |_, cx| {
+                        let _ = chip_workspace.update(cx, |this, cx| {
+                            this.method_filter.clear();
+                            cx.notify();
+                        });
+                    },
+                )
+            })
             .children(method_counts.iter().map(|(method, count)| {
                 let selected = method_filter == *method;
                 let value = method.clone();
-                let color = method_color(method, cx.theme());
-                Button::new(format!("method-chip-{method}"))
-                    .label(format!("{method} · {count}"))
-                    .ghost()
-                    .small()
-                    .selected(selected)
-                    .aria_selected(selected)
-                    .text_color(color)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.method_filter == value {
-                            this.method_filter.clear();
-                        } else {
-                            this.method_filter = value.clone();
-                        }
+                let color = method_color(method, &theme);
+                let chip_workspace = cx.entity();
+                filter_pill(
+                    format!("method-chip-{method}"),
+                    method.clone(),
+                    Some(*count),
+                    color,
+                    selected,
+                    &theme,
+                    move |_, cx| {
+                        let _ = chip_workspace.update(cx, |this, cx| {
+                            if this.method_filter == value {
+                                this.method_filter.clear();
+                            } else {
+                                this.method_filter = value.clone();
+                            }
+                            cx.notify();
+                        });
+                    },
+                )
+            }));
+        let deprecated_filter_button = {
+            let deprecated_workspace = cx.entity();
+            filter_pill(
+                "deprecated-filter",
+                ui_text(&self.settings.ui_language, "Deprecated only"),
+                None,
+                theme.yellow,
+                deprecated_only,
+                &theme,
+                move |_, cx| {
+                    let _ = deprecated_workspace.update(cx, |this, cx| {
+                        this.deprecated_only = !this.deprecated_only;
                         cx.notify();
-                    }))
-            }));
-        let deprecated_filter_button = Button::new("deprecated-filter")
-            .label(ui_text(&self.settings.ui_language, "Deprecated only"))
-            .ghost()
-            .selected(deprecated_only)
-            .aria_selected(deprecated_only)
-            .accessibility_label(ui_text(&self.settings.ui_language, if deprecated_only {
-                "Show only deprecated endpoints, selected"
-            } else {
-                "Show only deprecated endpoints"
-            }))
-            .tooltip(ui_text(
-                &self.settings.ui_language,
-                if deprecated_only {
-                    "Show all endpoints"
-                } else {
-                    "Show only deprecated endpoints"
+                    });
                 },
-            ))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.deprecated_only = !this.deprecated_only;
-                cx.notify();
-            }));
+            )
+        };
         preview = preview.child(
             div()
                 .w_full()

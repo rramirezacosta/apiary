@@ -51,7 +51,7 @@ impl Workspace {
                         .and_then(|r| r.status_code().map(str::to_string));
                     let elapsed = parsed.as_ref().and_then(|r| r.metrics.first().cloned());
                     let in_flight = tab.active_request.is_some();
-                    (status_code, elapsed, in_flight)
+                    (tab.method.clone(), status_code, elapsed, in_flight)
                 })
             })
         } else {
@@ -117,8 +117,13 @@ impl Workspace {
                         h_flex()
                             .items_center()
                             .gap_2()
-                            .when_some(active_request_info, |this, (status_code, elapsed, in_flight)| {
-                                this.when(!active_env_name.is_empty(), |this| {
+                            .when_some(active_request_info, |this, (method, status_code, elapsed, in_flight)| {
+                                this.child(
+                                    method_badge(&method, cx.theme())
+                                        .px_1p5()
+                                        .py_0p5(),
+                                )
+                                .when(!active_env_name.is_empty(), |this| {
                                     this.child(
                                         div()
                                             .text_xs()
@@ -132,25 +137,48 @@ impl Workspace {
                                 })
                                 .when(in_flight, |this| {
                                     this.child(
-                                        div()
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1()
                                             .text_xs()
                                             .text_color(cx.theme().blue)
+                                            .child(
+                                                Icon::new(assets::IconName::LoaderCircle)
+                                                    .flex_none()
+                                                    .xsmall()
+                                                    .text_color(cx.theme().blue),
+                                            )
                                             .child(ui_text(&ui_language, "Sending…")),
                                     )
                                 })
                                 .when_some(status_code, |this, code| {
+                                    let color = status_color(&code, cx.theme());
                                     this.child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(status_color(&code, cx.theme()))
-                                            .child(format!("HTTP {code}")),
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .size(px(7.))
+                                                    .rounded_full()
+                                                    .bg(color),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .font_features(tabular_numbers())
+                                                    .text_color(color)
+                                                    .child(format!("HTTP {code}")),
+                                            ),
                                     )
                                 })
                                 .when_some(elapsed, |this, ms| {
                                     this.child(
                                         div()
                                             .text_xs()
+                                            .font_features(tabular_numbers())
                                             .text_color(cx.theme().muted_foreground)
                                             .child(ms),
                                     )
@@ -295,6 +323,7 @@ impl Workspace {
                                 .child(
                                     div()
                                         .text_xs()
+                                        .font_features(tabular_numbers())
                                         .text_color(cx.theme().muted_foreground)
                                         .child(editor_status.clone()),
                                 )

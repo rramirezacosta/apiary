@@ -536,3 +536,21 @@ pub(crate) fn apply_theme_preset(cx: &mut App, preset: ThemePreset) {
 pub(crate) fn set_window_corner_radius(cx: &mut App) {
     Theme::update(cx, |theme| theme.window_radius = px(16.));
 }
+
+/// Applies user-chosen font families on top of the active theme preset.
+/// Empty strings keep the theme's bundled defaults.
+pub(crate) fn apply_font_overrides(cx: &mut App, ui_font_family: &str, editor_font_family: &str) {
+    let ui_font = ui_font_family.trim().to_string();
+    let editor_font = editor_font_family.trim().to_string();
+    if ui_font.is_empty() && editor_font.is_empty() {
+        return;
+    }
+    Theme::update(cx, |theme| {
+        if !ui_font.is_empty() {
+            theme.font_family = ui_font.clone().into();
+        }
+        if !editor_font.is_empty() {
+            theme.mono_font_family = editor_font.clone().into();
+        }
+    });
+}

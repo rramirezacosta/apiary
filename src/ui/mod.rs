@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use crate::{
     api::{self, Operation},
-    design::{opacity, space, text as type_scale},
+    design::{chrome, opacity, space, text as type_scale},
     i18n::ui_text,
     response::ParsedResponse,
 };
@@ -39,24 +39,25 @@ pub(crate) fn app_logo_image() -> Arc<Image> {
     });
     Arc::clone(&LOGO)
 }
+/// Pill-shaped tab used by the document strip. The active tab lifts onto the
+/// editor surface with a hairline border; inactive tabs stay quiet until
+/// hovered, so the strip reads as one row instead of a patchwork of borders.
 pub(crate) fn tab_shell(active: bool, theme: &Theme) -> Div {
     h_flex()
-        .h_full()
+        .h(px(chrome::TAB))
         .items_center()
         .gap_1()
         .px_2()
+        .rounded(theme.radius)
+        .border_1()
         .when(active, |this| {
-            this.rounded_tl(theme.radius)
-                .rounded_tr(theme.radius)
-                .border_b_2()
-                .border_color(theme.blue)
+            this.border_color(theme.border)
                 .bg(theme.background)
+                .shadow_2xs()
         })
         .when(!active, |this| {
-            this.border_b_1()
-                .border_r_1()
-                .border_color(theme.border.opacity(0.6))
-                .bg(theme.muted)
+            this.border_color(transparent_black())
+                .bg(transparent_black())
                 .hover(|this| this.bg(theme.list_hover))
         })
 }
@@ -67,6 +68,75 @@ pub(crate) fn panel_card(theme: &Theme) -> Div {
         .border_1()
         .border_color(theme.border)
         .bg(theme.muted)
+}
+
+/// Centered zero-state card for a pane section: icon, short title and one line
+/// of guidance, matching the preview's empty-state language.
+pub(crate) fn pane_hint(
+    icon: assets::IconName,
+    title: String,
+    hint: String,
+    theme: &Theme,
+) -> AnyElement {
+    v_flex()
+        .w_full()
+        .items_center()
+        .gap_1()
+        .px_4()
+        .py_4()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_dashed()
+        .border_color(theme.border)
+        .bg(theme.muted.opacity(0.4))
+        .child(
+            div()
+                .flex_none()
+                .p_1()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .child(Icon::new(icon).small().text_color(theme.blue)),
+        )
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .max_w(px(340.))
+                .text_center()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(hint),
+        )
+        .into_any_element()
+}
+
+/// Slim inline zero-state for a subsection inside a pane.
+pub(crate) fn pane_hint_row(
+    icon: assets::IconName,
+    text: String,
+    theme: &Theme,
+) -> AnyElement {
+    h_flex()
+        .w_full()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_2()
+        .rounded(theme.radius)
+        .border_1()
+        .border_dashed()
+        .border_color(theme.border)
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(Icon::new(icon).flex_none().xsmall())
+        .child(text)
+        .into_any_element()
 }
 
 /// Shared zero-state block: icon, title, one-line explanation and an optional
@@ -211,10 +281,18 @@ pub(crate) fn tinted_pill(label: impl Into<String>, color: Hsla, radius: Option<
         .child(label.into())
 }
 
+/// Tabular figures for counts, timings and sizes, so numbers keep a fixed
+/// width while values update and columns line up across rows.
+pub(crate) fn tabular_numbers() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
+}
+
 pub(crate) fn method_badge(method: &str, theme: &Theme) -> Div {
     tinted_pill(method, method_color(method, theme), Some(theme.radius))
         .flex()
         .justify_center()
+        .font_family(theme.mono_font_family.clone())
+        .font_features(tabular_numbers())
 }
 
 pub(crate) fn status_chip(label: String, color: Hsla) -> Div {
@@ -249,6 +327,7 @@ pub(crate) fn response_status_chips(
                 .rounded_full()
                 .bg(metric_bg)
                 .text_xs()
+                .font_features(tabular_numbers())
                 .text_color(theme.muted_foreground)
                 .child(metric.clone()),
         );

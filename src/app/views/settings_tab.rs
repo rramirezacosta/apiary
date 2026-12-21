@@ -732,6 +732,7 @@ impl Workspace {
         };
         let show_preview = self.settings.show_preview;
         let follow_cursor = self.settings.follow_cursor;
+        let compact_rows = self.settings.compact_rows;
         let window_controls_position = self.settings.window_controls_position;
         let tab_close_position = self.settings.tab_close_button_position;
         let system_controls_side = match self.window_controls_layout.position {
@@ -748,6 +749,7 @@ impl Workspace {
         };
         let preview_workspace = workspace.clone();
         let follow_workspace = workspace.clone();
+        let density_workspace = workspace.clone();
         let window_controls_workspace = workspace.clone();
         let tab_close_workspace = workspace.clone();
         let theme = cx.theme();
@@ -787,11 +789,19 @@ impl Workspace {
             "Sync the preview pane to the operation or schema under the cursor by default.",
             "follow cursor sync scroll preview",
         );
+        let show_density_row = setting_matches(
+            search,
+            &ui_language,
+            "Compact rows",
+            "Tighter row heights in endpoint lists, request tables and response headers.",
+            "density compact spacing table list row height",
+        );
         let show_all_rows = !show_lang
             && !show_window_controls_row
             && !show_tab_close_row
             && !show_preview_row
-            && !show_follow_row;
+            && !show_follow_row
+            && !show_density_row;
 
         let mut card = panel_card(theme).w_full().gap_3().p_4().child(
             self.settings_card_header(
@@ -983,6 +993,24 @@ impl Workspace {
                         .on_change(move |_, _, cx| {
                             let _ = follow_workspace.update(cx, |this, cx| {
                                 this.on_toggle_follow_cursor(cx);
+                            });
+                        }),
+                ));
+            }
+            if show_density_row || show_all_rows {
+                card = card.child(settings_row(
+                    theme,
+                    ui_text(&ui_language, "Compact rows"),
+                    Some(ui_text(
+                        &ui_language,
+                        "Tighter row heights in endpoint lists, request tables and response headers.",
+                    )),
+                    Switch::new("settings-toggle-compact-rows")
+                        .checked(compact_rows)
+                        .accessibility_label(ui_text(&ui_language, "Compact rows"))
+                        .on_change(move |_, _, cx| {
+                            let _ = density_workspace.update(cx, |this, cx| {
+                                this.on_toggle_compact_rows(cx);
                             });
                         }),
                 ));
@@ -1360,6 +1388,71 @@ impl Workspace {
                                             })
                                     })),
                             ),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap_1p5()
+                            .child(settings_row(
+                                theme,
+                                ui_text(&ui_language, "Interface font"),
+                                Some(ui_text(
+                                    &ui_language,
+                                    "Font family for menus, panels and labels. Leave empty to use the theme default.",
+                                )),
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .w(px(220.))
+                                            .child(Input::new(&self.ui_font_family_input).small()),
+                                    )
+                                    .child(
+                                        Button::new("reset-ui-font")
+                                            .icon(assets::IconName::RotateCcw)
+                                            .ghost()
+                                            .small()
+                                            .tooltip(ui_text(&ui_language, "Use the theme default"))
+                                            .accessibility_label(ui_text(
+                                                &ui_language,
+                                                "Reset interface font",
+                                            ))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.reset_font_family(true, window, cx);
+                                            })),
+                                    ),
+                            ))
+                            .child(settings_row(
+                                theme,
+                                ui_text(&ui_language, "Code font"),
+                                Some(ui_text(
+                                    &ui_language,
+                                    "Font family for editors, code blocks and request bodies. Leave empty to use the theme default.",
+                                )),
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .w(px(220.))
+                                            .child(Input::new(&self.editor_font_family_input).small()),
+                                    )
+                                    .child(
+                                        Button::new("reset-editor-font")
+                                            .icon(assets::IconName::RotateCcw)
+                                            .ghost()
+                                            .small()
+                                            .tooltip(ui_text(&ui_language, "Use the theme default"))
+                                            .accessibility_label(ui_text(
+                                                &ui_language,
+                                                "Reset code font",
+                                            ))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.reset_font_family(false, window, cx);
+                                            })),
+                                    ),
+                            )),
                     )
                     .child(live_preview),
             );

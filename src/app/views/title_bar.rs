@@ -127,7 +127,7 @@ impl Workspace {
             let select_button = Button::new("select-settings-tab")
                 .label(ui_text(&ui_language, "Settings"))
                 .ghost()
-                .selected(active)
+                // Selection is painted by the tab shell so the pill spans the whole tab.
                 .aria_selected(active)
                 .accessibility_label(ui_text(&ui_language, "Settings tab"))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -221,7 +221,7 @@ impl Workspace {
                 let select_button = Button::new(format!("select-document-{id}"))
                     .label(label)
                     .ghost()
-                    .selected(active)
+                    // Selection is painted by the tab shell so the pill spans the whole tab.
                     .aria_selected(active)
                     .tooltip(tab_tooltip)
                     .accessibility_label(select_accessibility_label)
@@ -386,7 +386,7 @@ impl Workspace {
                         path.clone()
                     })
                     .ghost()
-                    .selected(active)
+                    // Selection is painted by the tab shell so the pill spans the whole tab.
                     .aria_selected(active)
                     .tooltip(full_label.clone())
                     .accessibility_label(format!(

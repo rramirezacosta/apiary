@@ -106,6 +106,12 @@ pub(crate) struct AppSettings {    pub dark_theme: bool,
     pub indent_size: u8,
     pub editor_font_size: u8,
     pub editor_line_spacing_percent: u8,
+    /// Interface font family; empty follows the active theme's default.
+    #[serde(default)]
+    pub ui_font_family: String,
+    /// Code font family for editors; empty follows the active theme's default.
+    #[serde(default)]
+    pub editor_font_family: String,
     pub ui_language: String,
     #[serde(default)]
     pub window_controls_position: TabCloseButtonPosition,
@@ -113,6 +119,9 @@ pub(crate) struct AppSettings {    pub dark_theme: bool,
     pub tab_close_button_position: TabCloseButtonPosition,
     pub show_preview: bool,
     pub follow_cursor: bool,
+    /// Tighter row heights in lists and request tables.
+    #[serde(default)]
+    pub compact_rows: bool,
     pub recent_files: Vec<PathBuf>,
     pub open_files: Vec<PathBuf>,
     pub active_file: Option<PathBuf>,
@@ -144,11 +153,14 @@ impl Default for AppSettings {
             indent_size: 2,
             editor_font_size: 14,
             editor_line_spacing_percent: 150,
+            ui_font_family: String::new(),
+            editor_font_family: String::new(),
             ui_language: "en".to_string(),
             window_controls_position: TabCloseButtonPosition::Auto,
             tab_close_button_position: TabCloseButtonPosition::Auto,
             show_preview: true,
             follow_cursor: false,
+            compact_rows: false,
             recent_files: Vec::new(),
             open_files: Vec::new(),
             active_file: None,
@@ -478,6 +490,84 @@ impl Workspace {
             cx.refresh_windows();
         }
 
+        /// Applies the font-family fields and re-paints the theme with the
+        /// overrides on top of the active preset.
+        pub(super) fn apply_font_families(
+            &mut self,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let ui_raw = self
+                .ui_font_family_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_string();
+            let editor_raw = self
+                .editor_font_family_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_string();
+            if ui_raw.is_empty() && editor_raw.is_empty() {
+                return;
+            }
+            let changed = (!ui_raw.is_empty() && ui_raw != self.settings.ui_font_family)
+                || (!editor_raw.is_empty() && editor_raw != self.settings.editor_font_family);
+            if !ui_raw.is_empty() {
+                self.settings.ui_font_family = ui_raw;
+            }
+            if !editor_raw.is_empty() {
+                self.settings.editor_font_family = editor_raw;
+            }
+            self.ui_font_family_input.update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+            });
+            self.editor_font_family_input.update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+            });
+            self.sync_settings_input_placeholders(window, cx);
+            if !changed {
+                return;
+            }
+            self.reapply_font_families(cx);
+            save_settings(&self.settings);
+            let message = ui_text(&self.settings.ui_language, "Font settings saved");
+            self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
+            self.status = message;
+            cx.notify();
+        }
+
+        /// Clears one font override and falls back to the theme's font.
+        pub(super) fn reset_font_family(
+            &mut self,
+            ui_font: bool,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            if ui_font {
+                self.settings.ui_font_family.clear();
+            } else {
+                self.settings.editor_font_family.clear();
+            }
+            self.reapply_font_families(cx);
+            self.sync_settings_input_placeholders(window, cx);
+            save_settings(&self.settings);
+            cx.notify();
+        }
+
+        fn reapply_font_families(&mut self, cx: &mut Context<Self>) {
+            if let Some(preset) = ThemePreset::from_id(&self.settings.theme_preset) {
+                apply_theme_preset(cx, preset);
+            }
+            crate::theme::apply_font_overrides(
+                cx,
+                &self.settings.ui_font_family,
+                &self.settings.editor_font_family,
+            );
+            cx.refresh_windows();
+        }
+
         pub(super) fn apply_editor_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
             let in_range = |raw: &str, minimum: usize, maximum: usize| {
                 raw.trim().is_empty()
@@ -767,6 +857,24 @@ impl Workspace {
             self.vim_timeout_input.update(cx, |s, cx| {
                 s.set_value(String::new(), window, cx);
                 s.set_placeholder(vim_ph, window, cx);
+            });
+            let ui_font_ph = if self.settings.ui_font_family.trim().is_empty() {
+                ui_text(&self.settings.ui_language, "Theme default")
+            } else {
+                self.settings.ui_font_family.clone()
+            };
+            let editor_font_ph = if self.settings.editor_font_family.trim().is_empty() {
+                ui_text(&self.settings.ui_language, "Theme default")
+            } else {
+                self.settings.editor_font_family.clone()
+            };
+            self.ui_font_family_input.update(cx, |s, cx| {
+                s.set_value(String::new(), window, cx);
+                s.set_placeholder(ui_font_ph, window, cx);
+            });
+            self.editor_font_family_input.update(cx, |s, cx| {
+                s.set_value(String::new(), window, cx);
+                s.set_placeholder(editor_font_ph, window, cx);
             });
         }
 
@@ -1233,6 +1341,11 @@ impl Workspace {
                     self.settings.dark_theme = true;
                     self.settings.editor_theme_preset = defaults.editor_theme_preset.clone();
                     apply_theme_preset(cx, ThemePreset::VscodeDark);
+                    crate::theme::apply_font_overrides(
+                        cx,
+                        &self.settings.ui_font_family,
+                        &self.settings.editor_font_family,
+                    );
                 }
                 SettingsSection::Interface => {
                     self.settings.ui_language = defaults.ui_language.clone();
@@ -1250,6 +1363,9 @@ impl Workspace {
                     self.settings.editor_font_size = defaults.editor_font_size;
                     self.settings.editor_line_spacing_percent =
                         defaults.editor_line_spacing_percent;
+                    self.settings.ui_font_family = defaults.ui_font_family.clone();
+                    self.settings.editor_font_family = defaults.editor_font_family.clone();
+                    self.reapply_font_families(cx);
                     self.settings.vim_mode = defaults.vim_mode;
                     self.settings.vim_owns_ctrl_keys = defaults.vim_owns_ctrl_keys;
                     self.settings.vim_timeout_ms = defaults.vim_timeout_ms;
@@ -1307,6 +1423,11 @@ impl Workspace {
             self.settings.theme_preset = preset.id().to_string();
             self.settings.dark_theme = preset.is_dark();
             apply_theme_preset(cx, preset);
+            crate::theme::apply_font_overrides(
+                cx,
+                &self.settings.ui_font_family,
+                &self.settings.editor_font_family,
+            );
             save_settings(&self.settings);
             cx.refresh_windows();
         }
@@ -1327,6 +1448,12 @@ impl Workspace {
                 "Light theme"
             }
             .to_string();
+            cx.notify();
+        }
+
+        pub(super) fn on_toggle_compact_rows(&mut self, cx: &mut Context<Self>) {
+            self.settings.compact_rows = !self.settings.compact_rows;
+            save_settings(&self.settings);
             cx.notify();
         }
 

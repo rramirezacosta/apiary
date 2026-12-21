@@ -35,6 +35,8 @@ pub(crate) mod text {
 pub(crate) mod chrome {
     /// Tab / title strip at the top of the window.
     pub const TAB_BAR: f32 = 38.;
+    /// Height of an individual tab pill inside the tab strip.
+    pub const TAB: f32 = 28.;
     /// Status bar at the bottom of the window.
     pub const STATUS_BAR: f32 = 26.;
     /// Square icon buttons in the title bar (window controls).

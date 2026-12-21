@@ -114,12 +114,15 @@ impl Workspace {
                         );
                     }
                     if !any_rows {
-                        content = content.child(
-                            div()
-                                .text_sm()
-                                .text_color(muted_foreground)
-                                .child(ui_text(&ui_language, "No parameters")),
-                        );
+                        content = content.child(pane_hint(
+                            assets::IconName::SlidersHorizontal,
+                            ui_text(&ui_language, "No parameters"),
+                            ui_text(
+                                &ui_language,
+                                "This operation documents no parameters. Add one below to send it anyway.",
+                            ),
+                            cx.theme(),
+                        ));
                     }
                     if !missing_params.is_empty() {
                         content = content.child(
@@ -436,12 +439,11 @@ impl Workspace {
                             .child(ui_text(&ui_language, "Documented headers")),
                     );
                     if documented.is_empty() {
-                        content = content.child(
-                            div()
-                                .text_sm()
-                                .text_color(muted_foreground)
-                                .child(ui_text(&ui_language, "No documented headers.")),
-                        );
+                        content = content.child(pane_hint_row(
+                            assets::IconName::SlidersHorizontal,
+                            ui_text(&ui_language, "No documented headers."),
+                            cx.theme(),
+                        ));
                     } else {
                         content = content
                             .child(make_group_table_header())
@@ -462,12 +464,11 @@ impl Workspace {
                             .child(ui_text(&ui_language, "Custom headers")),
                     );
                     if header_rows.is_empty() {
-                        content = content.child(
-                            div()
-                                .text_xs()
-                                .text_color(muted_foreground)
-                                .child(ui_text(&ui_language, "No custom headers yet.")),
-                        );
+                        content = content.child(pane_hint_row(
+                            assets::IconName::List,
+                            ui_text(&ui_language, "No custom headers yet. Add one below."),
+                            cx.theme(),
+                        ));
                     }
                     for (row_index, enabled, name_input, value_input, _, _) in &header_rows {
                         let row_index = *row_index;
@@ -479,7 +480,8 @@ impl Workspace {
                                 .w_full()
                                 .items_center()
                                 .gap_2()
-                                .py_1()
+                                .when(self.settings.compact_rows, |this| this.py_0p5())
+                                .when(!self.settings.compact_rows, |this| this.py_1())
                                 .border_b_1()
                                 .border_color(border)
                                 .child(
@@ -825,12 +827,15 @@ impl Workspace {
                         );
 
                     if cookies.is_empty() {
-                        content = content.child(
-                            div()
-                                .text_sm()
-                                .text_color(muted_foreground)
-                                .child(ui_text(&ui_language, "No cookies stored yet.")),
-                        );
+                        content = content.child(pane_hint(
+                            assets::IconName::Cookie,
+                            ui_text(&ui_language, "No cookies stored yet."),
+                            ui_text(
+                                &ui_language,
+                                "Set-Cookie headers from responses are captured here automatically. You can also add one below.",
+                            ),
+                            cx.theme(),
+                        ));
                     } else {
                         for (idx, cookie) in cookies.iter().enumerate() {
                             let del_domain = cookie.domain.clone();
@@ -1200,16 +1205,15 @@ impl Workspace {
                         .child(env_selector_row)
                         .child(create_env_row);
                     if active_vars.is_empty() {
-                        env_card = env_card.child(
-                            div()
-                                .text_xs()
-                                .text_color(muted_foreground)
-                                .child(ui_text_with(
-                                    &ui_language,
-                                    "No variables in {env}. Reference them as {{name}} in URLs, params, headers, or body.",
-                                    &[("{env}", &active_env_name)],
-                                )),
-                        );
+                        env_card = env_card.child(pane_hint_row(
+                            assets::IconName::Key,
+                            ui_text_with(
+                                &ui_language,
+                                "No variables in {env}. Reference them as {{name}} in URLs, params, headers, or body.",
+                                &[("{env}", &active_env_name)],
+                            ),
+                            cx.theme(),
+                        ));
                     } else {
                         for (v_idx, (k, v)) in active_vars.iter().enumerate() {
                             let remove_key = k.clone();

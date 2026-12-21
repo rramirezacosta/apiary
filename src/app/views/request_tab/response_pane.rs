@@ -488,6 +488,7 @@ impl Workspace {
                                                                 div()
                                                                     .text_xs()
                                                                     .font_family(mono_font.clone())
+                                                                    .font_features(tabular_numbers())
                                                                     .text_color(muted_foreground)
                                                                     .child(format!("#{}", ev.index)),
                                                             )
@@ -517,6 +518,7 @@ impl Workspace {
                                                         div()
                                                             .text_xs()
                                                             .font_family(mono_font.clone())
+                                                            .font_features(tabular_numbers())
                                                             .text_color(muted_foreground)
                                                             .child(format!("+{} ms", ev.elapsed_ms)),
                                                     ),
@@ -607,11 +609,11 @@ impl Workspace {
                     }
                     RequestResponseSection::Headers => {
                         if header_pairs.is_empty() {
-                            div()
-                                .text_sm()
-                                .text_color(muted_foreground)
-                                .child(ui_text(&ui_language, "No response headers."))
-                                .into_any_element()
+                            pane_hint_row(
+                                assets::IconName::Inbox,
+                                ui_text(&ui_language, "No response headers."),
+                                cx.theme(),
+                            )
                         } else {
                             let filter_query = self
                                 .response_headers_filter
@@ -644,7 +646,8 @@ impl Workspace {
                                         .items_start()
                                         .gap_2()
                                         .px_2()
-                                        .py_1p5()
+                                        .when(self.settings.compact_rows, |this| this.py_1())
+                                        .when(!self.settings.compact_rows, |this| this.py_1p5())
                                         .rounded(cx.theme().radius)
                                         .border_b_1()
                                         .border_color(border)

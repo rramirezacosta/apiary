@@ -286,6 +286,8 @@ impl Workspace {
             let background = cx.theme().background;
             let border = cx.theme().border;
             let muted_bg = cx.theme().muted;
+            let accent = cx.theme().blue;
+            let faint = cx.theme().muted_foreground;
             let mono_font = cx.theme().mono_font_family.clone();
             let pending = tab_pending
                 || (self.active_request.is_some()
@@ -601,19 +603,19 @@ impl Workspace {
                 })
                 .when(!editing_server_url, |this| {
                     this.child(
-                        div()
+                        h_flex()
                             .id(format!("request-url-preview-{tab_id}"))
                             .flex_1()
                             .min_w_0()
+                            .items_center()
+                            .gap_2()
                             .px_3()
                             .py_2()
                             .rounded(cx.theme().radius_lg)
                             .border_1()
                             .border_color(border)
                             .bg(background)
-                            .font_family(mono_font.clone())
-                            .text_sm()
-                            .truncate()
+                            .hover(move |this| this.border_color(accent.opacity(0.6)))
                             .cursor_text()
                             .tooltip({
                                 let hint = format!(
@@ -638,7 +640,21 @@ impl Workspace {
                                 }
                                 cx.notify();
                             }))
-                            .child(url_preview.clone()),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(mono_font.clone())
+                                    .text_sm()
+                                    .child(url_preview.clone()),
+                            )
+                            .child(
+                                Icon::new(assets::IconName::SquarePen)
+                                    .flex_none()
+                                    .xsmall()
+                                    .text_color(faint),
+                            ),
                     )
                 })
                 .when(!env_names.is_empty(), |this| {
