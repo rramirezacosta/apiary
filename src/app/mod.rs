@@ -1435,7 +1435,9 @@ impl Workspace {
             new_cookie_name_input,
             new_cookie_value_input,
             response_headers_filter,
-            request_sidebar_collapsed: false,
+            // The endpoint sidebar starts collapsed so the request builder and
+            // response get the full width; the toggle in the top bar reveals it.
+            request_sidebar_collapsed: true,
             settings,
             file_watcher,
             watched_directories,
@@ -1585,7 +1587,7 @@ impl Workspace {
         self.settings.problems_panel_height = defaults.problems_panel_height;
         self.workspace_main_state = cx.new(|_| ResizableState::default());
         self.request_main_state = cx.new(|_| ResizableState::default());
-        self.request_sidebar_collapsed = false;
+        self.request_sidebar_collapsed = true;
         self.pane_layout = PaneLayout::Split;
         save_settings(&self.settings);
         self.status = ui_text(&self.settings.ui_language, "Split pane layout reset");
