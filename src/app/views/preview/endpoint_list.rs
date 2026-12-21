@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use super::super::*;
+use gpui_kit::component::tooltip::Tooltip;
 
 #[derive(Clone)]
 enum EndpointRow {
@@ -11,16 +12,13 @@ enum EndpointRow {
         tag: String,
         count: usize,
         collapsed: bool,
-    },
-    TagDocs {
-        tag: String,
-        url: String,
+        external_docs: Option<String>,
     },
     Operation {
         index: usize,
         method: String,
         path: String,
-        label: String,
+        summary: String,
         deprecated: bool,
         selected: bool,
     },
@@ -179,26 +177,16 @@ impl Workspace {
                 tag: tag.clone(),
                 count: indices.len(),
                 collapsed,
+                external_docs: tag_external_docs.get(&tag).cloned(),
             });
             if !collapsed {
-                if let Some(url) = tag_external_docs.get(&tag).cloned() {
-                    rows.push(EndpointRow::TagDocs {
-                        tag: tag.clone(),
-                        url,
-                    });
-                }
                 for index in indices {
                     let operation = &operations[index];
-                    let label = if operation.summary.is_empty() {
-                        operation.path.clone()
-                    } else {
-                        operation.summary.clone()
-                    };
                     rows.push(EndpointRow::Operation {
                         index,
                         method: operation.method.clone(),
                         path: operation.path.clone(),
-                        label,
+                        summary: operation.summary.clone(),
                         deprecated: operation.deprecated,
                         selected: index == current_index,
                     });
@@ -258,81 +246,90 @@ impl Workspace {
                                 tag,
                                 count,
                                 collapsed,
+                                external_docs,
                             } => {
                                 let tag_workspace = workspace.clone();
                                 let activation_tag = tag.clone();
                                 let collapsed = *collapsed;
-                                clickable_row(
-                                    format!("endpoint-tag-{document_id}-{tag}"),
-                                    ui_text(&row_language, "Toggle tag"),
-                                    theme,
-                                    Some(theme.list_hover),
-                                    move |_window, cx| {
-                                        let _ = tag_workspace.update(cx, |this, cx| {
-                                            this.toggle_tag(document_id, &activation_tag, cx);
-                                        });
-                                    },
-                                )
-                                .w_full()
-                                .h(px(list_row_height))
-                                .items_center()
-                                .gap_1()
-                                .px_2()
-                                .rounded(theme.radius)
-                                .aria_expanded(!collapsed)
-                                .child(
-                                    Icon::new(if collapsed {
-                                        assets::IconName::ChevronRight
-                                    } else {
-                                        assets::IconName::ChevronDown
-                                    })
-                                    .flex_none()
-                                    .xsmall()
-                                    .text_color(muted_foreground),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(tag.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_xs()
-                                        .font_features(tabular_numbers())
-                                        .text_color(muted_foreground)
-                                        .child(format!("{count}")),
-                                )
-                                .into_any_element()
-                            }
-                            EndpointRow::TagDocs { tag, url } => {
-                                let url = url.clone();
+                                let docs_url = external_docs.clone();
+                                let docs_label = ui_text(&row_language, "External docs");
                                 h_flex()
                                     .w_full()
                                     .h(px(list_row_height))
                                     .items_center()
-                                    .px_2()
+                                    .gap_1()
                                     .child(
-                                        Button::new(format!(
-                                            "tag-external-docs-{document_id}-{tag}"
-                                        ))
-                                        .icon(assets::IconName::ExternalLink)
-                                        .label(ui_text(&row_language, "External docs"))
-                                        .ghost()
-                                        .small()
-                                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                                        clickable_row(
+                                            format!("endpoint-tag-{document_id}-{tag}"),
+                                            ui_text(&row_language, "Toggle tag"),
+                                            theme,
+                                            Some(theme.list_hover),
+                                            move |_window, cx| {
+                                                let _ = tag_workspace.update(cx, |this, cx| {
+                                                    this.toggle_tag(
+                                                        document_id,
+                                                        &activation_tag,
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        )
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .items_center()
+                                        .gap_1()
+                                        .px_2()
+                                        .rounded(theme.radius)
+                                        .aria_expanded(!collapsed)
+                                        .child(
+                                            Icon::new(if collapsed {
+                                                assets::IconName::ChevronRight
+                                            } else {
+                                                assets::IconName::ChevronDown
+                                            })
+                                            .flex_none()
+                                            .xsmall()
+                                            .text_color(muted_foreground),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(tag.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .text_xs()
+                                                .font_features(tabular_numbers())
+                                                .text_color(muted_foreground)
+                                                .child(format!("{count}")),
+                                        ),
                                     )
+                                    .when_some(docs_url, |row, url| {
+                                        row.child(
+                                            Button::new(format!(
+                                                "tag-external-docs-{document_id}-{tag}"
+                                            ))
+                                            .icon(assets::IconName::ExternalLink)
+                                            .ghost()
+                                            .xsmall()
+                                            .tooltip(docs_label.clone())
+                                            .accessibility_label(docs_label.clone())
+                                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                                        )
+                                    })
                                     .into_any_element()
                             }
                             EndpointRow::Operation {
                                 index,
                                 method,
                                 path,
-                                label,
+                                summary,
                                 deprecated,
                                 selected,
                             } => {
@@ -341,6 +338,11 @@ impl Workspace {
                                 let deprecated = *deprecated;
                                 let method_str = method.clone();
                                 let row_label = format!("{method} {path}");
+                                let tooltip_text = if summary.trim().is_empty() || summary == path {
+                                    row_label.clone()
+                                } else {
+                                    format!("{row_label}\n{}", summary.trim())
+                                };
                                 let endpoint_workspace = workspace.clone();
                                 clickable_row(
                                     format!("endpoint-row-{document_id}-{index}"),
@@ -362,9 +364,12 @@ impl Workspace {
                                 .h(px(list_row_height))
                                 .items_center()
                                 .gap_2()
-                                .pl_6()
+                                .pl_5()
                                 .pr_2()
                                 .rounded(theme.radius)
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tooltip_text.clone()).build(window, cx)
+                                })
                                 .bg(if selected {
                                     // gpui-component clamps list.active to 20%
                                     // alpha, which leaves the selected row
@@ -381,47 +386,29 @@ impl Workspace {
                                 .child(
                                     div()
                                         .flex_none()
-                                        .min_w(px(52.))
+                                        .w(px(46.))
                                         .text_xs()
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(method_color(&method_str, theme))
                                         .child(method_str),
                                 )
                                 .child(
-                                    h_flex()
+                                    div()
                                         .flex_1()
                                         .min_w_0()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .max_w(px(140.))
-                                                .truncate()
-                                                .font_family(theme.mono_font_family.clone())
-                                                .text_xs()
-                                                .text_color(if deprecated {
-                                                    muted_foreground
-                                                } else {
-                                                    theme.foreground
-                                                })
-                                                .when(selected, |this| {
-                                                    this.font_weight(FontWeight::SEMIBOLD)
-                                                })
-                                                .when(deprecated, |this| this.line_through())
-                                                .child(path.clone()),
-                                        )
-                                        .when(label != path && !label.is_empty(), |this| {
-                                            this.child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_xs()
-                                                    .text_color(muted_foreground)
-                                                    .child(label.clone()),
-                                            )
-                                        }),
+                                        .truncate()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .text_xs()
+                                        .text_color(if deprecated {
+                                            muted_foreground
+                                        } else {
+                                            theme.foreground
+                                        })
+                                        .when(selected, |this| {
+                                            this.font_weight(FontWeight::SEMIBOLD)
+                                        })
+                                        .when(deprecated, |this| this.line_through())
+                                        .child(path.clone()),
                                 )
                                 .into_any_element()
                             }

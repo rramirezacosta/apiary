@@ -2196,3 +2196,53 @@ fn separate_editor_theme_paints_distinct_editor_background() {
         .join()
         .expect("editor theme pixel test");
 }
+
+#[test]
+fn format_response_metric_formats_bytes_and_durations() {
+    use crate::response::format_response_metric;
+
+    assert_eq!(format_response_metric("420 ms"), ("420 ms".into(), None));
+    assert_eq!(
+        format_response_metric("1736 ms"),
+        ("1.74 s".into(), Some("1736 ms".into()))
+    );
+    assert_eq!(format_response_metric("512 bytes"), ("512 B".into(), None));
+    assert_eq!(
+        format_response_metric("48845 bytes"),
+        ("47.7 KB".into(), Some("48845 bytes".into()))
+    );
+    assert_eq!(
+        format_response_metric("at least 2097152 bytes"),
+        ("≥ 2.0 MB".into(), Some("at least 2097152 bytes".into()))
+    );
+    assert_eq!(
+        format_response_metric("Streaming…"),
+        ("Streaming…".into(), None)
+    );
+}
+
+#[test]
+fn tokenize_url_preview_highlights_placeholders_and_query() {
+    use super::views::request_tab::{tokenize_url_preview, UrlSegmentKind};
+
+    let tokens = tokenize_url_preview(
+        "https://{{host}}/pet/{petId}?status=available&tag={{myTag}}",
+    );
+    assert_eq!(
+        tokens,
+        vec![
+            (UrlSegmentKind::Plain, "https://".into()),
+            (UrlSegmentKind::UnresolvedVar, "{{host}}".into()),
+            (UrlSegmentKind::Plain, "/pet/".into()),
+            (UrlSegmentKind::UnresolvedPathParam, "{petId}".into()),
+            (UrlSegmentKind::QueryPunct, "?".into()),
+            (UrlSegmentKind::QueryKey, "status".into()),
+            (UrlSegmentKind::QueryPunct, "=".into()),
+            (UrlSegmentKind::QueryValue, "available".into()),
+            (UrlSegmentKind::QueryPunct, "&".into()),
+            (UrlSegmentKind::QueryKey, "tag".into()),
+            (UrlSegmentKind::QueryPunct, "=".into()),
+            (UrlSegmentKind::UnresolvedVar, "{{myTag}}".into()),
+        ]
+    );
+}

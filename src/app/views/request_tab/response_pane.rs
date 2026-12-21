@@ -44,10 +44,11 @@ impl Workspace {
                 .map(|r| r.issues.len())
                 .unwrap_or(0);
             let mut response_tabs = h_flex().items_end().gap_1();
-            for (tab_section, label) in [
+            for (tab_section, label, badge) in [
                 (
                     RequestResponseSection::Response,
                     ui_text(&ui_language, "Response"),
+                    None,
                 ),
                 (
                     RequestResponseSection::Headers,
@@ -56,27 +57,28 @@ impl Workspace {
                         ui_text(&ui_language, "Headers"),
                         header_pairs.len()
                     ),
+                    None,
                 ),
                 (
                     RequestResponseSection::Contract,
-                    if tab_contract_report.is_some() {
+                    ui_text(&ui_language, "Contract"),
+                    tab_contract_report.as_ref().map(|_| {
                         if contract_issue_count == 0 {
-                            "Contract ✓".to_string()
+                            ("✓".to_string(), cx.theme().green)
                         } else {
-                            format!("Contract ({contract_issue_count})")
+                            (contract_issue_count.to_string(), cx.theme().yellow)
                         }
-                    } else {
-                        "Contract".to_string()
-                    },
+                    }),
                 ),
                 (
                     RequestResponseSection::Timeline,
                     ui_text(&ui_language, "Timeline"),
+                    None,
                 ),
             ] {
                 let selected_section = response_section == tab_section;
                 let tab_ws = workspace.clone();
-                response_tabs = response_tabs.child(pane_tab(
+                let mut tab_el = pane_tab(
                     format!("request-response-section-{tab_id}-{tab_section:?}"),
                     label,
                     selected_section,
@@ -91,11 +93,27 @@ impl Workspace {
                             cx.notify();
                         });
                     },
-                ));
+                );
+                if let Some((badge_text, badge_color)) = badge {
+                    tab_el = tab_el.gap_1p5().child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(badge_color.opacity(0.16))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_features(tabular_numbers())
+                            .text_color(badge_color)
+                            .child(badge_text),
+                    );
+                }
+                response_tabs = response_tabs.child(tab_el);
             }
             let response_header_right = h_flex()
+                .flex_none()
                 .items_center()
-                .gap_2()
+                .gap_1p5()
                 .pb_1p5()
                 .when(is_sse, |this| {
                     let count = sse_events.len();
@@ -141,40 +159,14 @@ impl Workspace {
                         )
                     })
                 })
-                .when_some(tab_contract_report.as_ref(), |this, report| {
-                    let ok = report.issues.is_empty();
-                    let pill_color = if ok { cx.theme().green } else { cx.theme().yellow };
-                    let pill_label = if ok {
-                        "Schema OK".to_string()
-                    } else {
-                        format!(
-                            "{} schema mismatch{}",
-                            report.issues.len(),
-                            if report.issues.len() == 1 { "" } else { "es" }
-                        )
-                    };
-                    this.child(
-                        Button::new(format!("response-contract-pill-{tab_id}"))
-                            .label(pill_label)
-                            .ghost()
-                            .small()
-                            .text_color(pill_color)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(tab) =
-                                    this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
-                                {
-                                    tab.response_section = RequestResponseSection::Contract;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                })
                 .child(response_status_chips(&parsed, cx.theme(), muted_bg, true));
             let response_header = h_flex()
                 .w_full()
+                .flex_wrap()
                 .items_end()
                 .justify_between()
-                .gap_2()
+                .gap_x_2()
+                .gap_y_1()
                 .px_3()
                 .pt_1p5()
                 .border_b_1()
@@ -442,13 +434,97 @@ impl Workspace {
                                                         );
                                                     })),
                                             )
-                                            .child(response_copy_buttons(
-                                                &format!("copy-request-response-{tab_id}"),
-                                                &result_text,
-                                                Some(&format!("copy-request-response-body-{tab_id}")),
-                                                &body_text,
-                                                &ui_language,
-                                            )),
+                                            .child({
+                                                let copy_ws = workspace.clone();
+                                                let copy_body = body_text.clone();
+                                                let copy_full = result_text.clone();
+                                                let copy_headers = headers_text.clone();
+                                                let copy_lang = ui_language.clone();
+                                                Button::new(format!("copy-request-response-menu-{tab_id}"))
+                                                    .icon(assets::IconName::Copy)
+                                                    .label(ui_text(&ui_language, "Copy"))
+                                                    .ghost()
+                                                    .small()
+                                                    .dropdown_caret(true)
+                                                    .tooltip(ui_text(&ui_language, "Copy response"))
+                                                    .accessibility_label(ui_text(&ui_language, "Copy response"))
+                                                    .dropdown_menu_with_anchor(
+                                                        Anchor::TopRight,
+                                                        move |menu, _, _| {
+                                                            let ws_body = copy_ws.clone();
+                                                            let body_val = copy_body.clone();
+                                                            let ws_full = copy_ws.clone();
+                                                            let full_val = copy_full.clone();
+                                                            let menu = menu
+                                                                .item(
+                                                                    PopupMenuItem::new(ui_text(
+                                                                        &copy_lang,
+                                                                        "Copy response body",
+                                                                    ))
+                                                                    .on_click(move |_, _, app| {
+                                                                        app.write_to_clipboard(
+                                                                            ClipboardItem::new_string(
+                                                                                body_val.clone(),
+                                                                            ),
+                                                                        );
+                                                                        let _ = ws_body.update(app, |this, cx| {
+                                                                            this.status = ui_text(
+                                                                                &this.settings.ui_language,
+                                                                                "Copied response body",
+                                                                            );
+                                                                            cx.notify();
+                                                                        });
+                                                                    }),
+                                                                )
+                                                                .item(
+                                                                    PopupMenuItem::new(ui_text(
+                                                                        &copy_lang,
+                                                                        "Copy response",
+                                                                    ))
+                                                                    .on_click(move |_, _, app| {
+                                                                        app.write_to_clipboard(
+                                                                            ClipboardItem::new_string(
+                                                                                full_val.clone(),
+                                                                            ),
+                                                                        );
+                                                                        let _ = ws_full.update(app, |this, cx| {
+                                                                            this.status = ui_text(
+                                                                                &this.settings.ui_language,
+                                                                                "Copied response",
+                                                                            );
+                                                                            cx.notify();
+                                                                        });
+                                                                    }),
+                                                                );
+                                                            if copy_headers.trim().is_empty() {
+                                                                menu
+                                                            } else {
+                                                                let ws_hdrs = copy_ws.clone();
+                                                                let hdrs_val = copy_headers.clone();
+                                                                menu.item(
+                                                                    PopupMenuItem::new(ui_text(
+                                                                        &copy_lang,
+                                                                        "Copy headers",
+                                                                    ))
+                                                                    .on_click(move |_, _, app| {
+                                                                        app.write_to_clipboard(
+                                                                            ClipboardItem::new_string(
+                                                                                hdrs_val.clone(),
+                                                                            ),
+                                                                        );
+                                                                        let _ = ws_hdrs.update(app, |this, cx| {
+                                                                            this.status = ui_text(
+                                                                                &this.settings.ui_language,
+                                                                                "Copied headers",
+                                                                            );
+                                                                            cx.notify();
+                                                                        });
+                                                                    }),
+                                                                )
+                                                            }
+                                                        },
+                                                    )
+                                            }),
                                     ),
                             )
                             .child(if is_sse && !response_raw_mode {

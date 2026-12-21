@@ -621,6 +621,7 @@ pub(crate) struct RequestParamRowView {
     custom: bool,
     required: bool,
     description: String,
+    enum_values: Vec<String>,
     value: String,
     name_input: Option<Entity<InputState>>,
     value_input: Entity<InputState>,

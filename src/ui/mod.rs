@@ -307,7 +307,7 @@ pub(crate) fn response_status_chips(
     metric_bg: Hsla,
     large: bool,
 ) -> AnyElement {
-    let mut row = h_flex().items_center().gap_2();
+    let mut row = h_flex().flex_none().items_center().gap_1p5();
     if parsed.status.is_empty() {
         return row.into_any_element();
     }
@@ -317,19 +317,28 @@ pub(crate) fn response_status_chips(
         .unwrap_or(theme.muted_foreground);
     row = row.child(
         status_chip(parsed.status.clone(), color)
-            .when(large, |this| this.px_2().py_1()),
+            .flex_none()
+            .when(large, |this| this.px_2().py_0p5()),
     );
-    for metric in &parsed.metrics {
+    for (idx, metric) in parsed.metrics.iter().enumerate() {
+        let (display, exact_tooltip) = crate::response::format_response_metric(metric);
         row = row.child(
             div()
-                .when(large, |this| this.px_2().py_1())
+                .id(SharedString::from(format!("response-metric-{idx}-{display}")))
+                .flex_none()
+                .when(large, |this| this.px_1p5().py_0p5())
                 .when(!large, |this| this.px_1p5().py_0p5())
                 .rounded_full()
                 .bg(metric_bg)
                 .text_xs()
                 .font_features(tabular_numbers())
                 .text_color(theme.muted_foreground)
-                .child(metric.clone()),
+                .when_some(exact_tooltip, |this, tip| {
+                    this.tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                    })
+                })
+                .child(display),
         );
     }
     row.into_any_element()

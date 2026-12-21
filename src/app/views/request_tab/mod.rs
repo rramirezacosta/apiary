@@ -6,6 +6,96 @@ mod response_pane;
 use super::*;
 use gpui_kit::component::tooltip::Tooltip;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UrlSegmentKind {
+    Plain,
+    UnresolvedVar,
+    UnresolvedPathParam,
+    QueryPunct,
+    QueryKey,
+    QueryValue,
+}
+
+/// Split a request URL preview into styled segments so unresolved `{{vars}}`,
+/// unresolved `{pathParams}`, and query-string key/value pairs stand out.
+pub(crate) fn tokenize_url_preview(url: &str) -> Vec<(UrlSegmentKind, String)> {
+    let mut out = Vec::new();
+    let (base, query_part) = match url.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (url, None),
+    };
+    tokenize_placeholders(base, UrlSegmentKind::Plain, &mut out);
+    if let Some(query) = query_part {
+        out.push((UrlSegmentKind::QueryPunct, "?".to_string()));
+        for (idx, pair) in query.split('&').enumerate() {
+            if idx > 0 {
+                out.push((UrlSegmentKind::QueryPunct, "&".to_string()));
+            }
+            if let Some((key, val)) = pair.split_once('=') {
+                if !key.is_empty() {
+                    tokenize_placeholders(key, UrlSegmentKind::QueryKey, &mut out);
+                }
+                out.push((UrlSegmentKind::QueryPunct, "=".to_string()));
+                if !val.is_empty() {
+                    tokenize_placeholders(val, UrlSegmentKind::QueryValue, &mut out);
+                }
+            } else if !pair.is_empty() {
+                tokenize_placeholders(pair, UrlSegmentKind::QueryKey, &mut out);
+            }
+        }
+    }
+    out
+}
+
+fn tokenize_placeholders(
+    input: &str,
+    default_kind: UrlSegmentKind,
+    out: &mut Vec<(UrlSegmentKind, String)>,
+) {
+    let bytes = input.as_bytes();
+    let mut cursor = 0;
+    let mut plain_start = 0;
+    while cursor < bytes.len() {
+        if bytes[cursor] == b'{' {
+            // Check for `{{envVar}}` first, then `{pathParam}`
+            if cursor + 1 < bytes.len() && bytes[cursor + 1] == b'{' {
+                if let Some(end_rel) = input[cursor + 2..].find("}}") {
+                    if cursor > plain_start {
+                        out.push((default_kind.clone(), input[plain_start..cursor].to_string()));
+                    }
+                    let token_end = cursor + 2 + end_rel + 2;
+                    out.push((
+                        UrlSegmentKind::UnresolvedVar,
+                        input[cursor..token_end].to_string(),
+                    ));
+                    cursor = token_end;
+                    plain_start = cursor;
+                    continue;
+                }
+            } else if let Some(end_rel) = input[cursor + 1..].find('}') {
+                let inner = &input[cursor + 1..cursor + 1 + end_rel];
+                if !inner.is_empty() && !inner.contains('{') && !inner.contains('/') {
+                    if cursor > plain_start {
+                        out.push((default_kind.clone(), input[plain_start..cursor].to_string()));
+                    }
+                    let token_end = cursor + 1 + end_rel + 1;
+                    out.push((
+                        UrlSegmentKind::UnresolvedPathParam,
+                        input[cursor..token_end].to_string(),
+                    ));
+                    cursor = token_end;
+                    plain_start = cursor;
+                    continue;
+                }
+            }
+        }
+        cursor += 1;
+    }
+    if plain_start < input.len() {
+        out.push((default_kind, input[plain_start..].to_string()));
+    }
+}
+
 #[allow(dead_code)]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
@@ -191,6 +281,31 @@ impl Workspace {
                             }
                             None => ui_text(&ui_language, "Custom query parameter"),
                         };
+                        let enum_values = current
+                            .and_then(|parameter| {
+                                parameter
+                                    .schema
+                                    .get("enum")
+                                    .or_else(|| {
+                                        parameter
+                                            .schema
+                                            .get("items")
+                                            .and_then(|items| items.get("enum"))
+                                    })
+                                    .and_then(serde_json::Value::as_array)
+                            })
+                            .map(|values| {
+                                values
+                                    .iter()
+                                    .filter_map(|v| match v {
+                                        serde_json::Value::String(s) => Some(s.clone()),
+                                        serde_json::Value::Number(n) => Some(n.to_string()),
+                                        serde_json::Value::Bool(b) => Some(b.to_string()),
+                                        _ => None,
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
                         RequestParamRowView {
                             index,
                             location: row.location.clone(),
@@ -201,6 +316,7 @@ impl Workspace {
                             custom: row.custom,
                             required: current.map(|parameter| parameter.required).unwrap_or(false),
                             description,
+                            enum_values,
                             value: row.value_input.read(cx).value().to_string(),
                             name_input: row.name_input.clone(),
                             value_input: row.value_input.clone(),
@@ -640,15 +756,48 @@ impl Workspace {
                                 }
                                 cx.notify();
                             }))
-                            .child(
-                                div()
+                            .child({
+                                let theme = cx.theme();
+                                let fg = theme.foreground;
+                                let yellow = theme.yellow;
+                                let blue = theme.blue;
+                                let muted_fg = theme.muted_foreground;
+                                let segments = tokenize_url_preview(&url_preview);
+                                h_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
+                                    .overflow_hidden()
+                                    .items_center()
                                     .font_family(mono_font.clone())
                                     .text_sm()
-                                    .child(url_preview.clone()),
-                            )
+                                    .whitespace_nowrap()
+                                    .children(segments.into_iter().map(move |(kind, text)| {
+                                        match kind {
+                                            UrlSegmentKind::Plain => {
+                                                div().flex_none().text_color(fg).child(text)
+                                            }
+                                            UrlSegmentKind::UnresolvedVar
+                                            | UrlSegmentKind::UnresolvedPathParam => div()
+                                                .flex_none()
+                                                .px_1()
+                                                .mx_0p5()
+                                                .rounded_sm()
+                                                .bg(yellow.opacity(0.16))
+                                                .text_color(yellow)
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(text),
+                                            UrlSegmentKind::QueryPunct => {
+                                                div().flex_none().text_color(muted_fg).child(text)
+                                            }
+                                            UrlSegmentKind::QueryKey => {
+                                                div().flex_none().text_color(fg).child(text)
+                                            }
+                                            UrlSegmentKind::QueryValue => {
+                                                div().flex_none().text_color(blue).child(text)
+                                            }
+                                        }
+                                    }))
+                            })
                             .child(
                                 Icon::new(assets::IconName::SquarePen)
                                     .flex_none()

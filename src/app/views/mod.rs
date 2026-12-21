@@ -362,26 +362,80 @@ impl Workspace {
                 )
                 .child(div().flex_1().min_w_0().child(name_cell))
                 .child(
-                    div().flex_1().min_w_0().child(
-                        Input::new(&row.value_input)
-                            .disabled(!row.enabled)
-                            .aria_label(format!(
-                                "{} {}",
-                                row.name,
-                                ui_text(&self.settings.ui_language, "value")
-                            ))
-                            .w_full(),
-                    ),
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&row.value_input)
+                                    .disabled(!row.enabled)
+                                    .aria_label(format!(
+                                        "{} {}",
+                                        row.name,
+                                        ui_text(&self.settings.ui_language, "value")
+                                    ))
+                                    .w_full(),
+                            ),
+                        )
+                        .when(!row.enum_values.is_empty(), |this| {
+                            let enum_options = row.enum_values.clone();
+                            let value_input = row.value_input.clone();
+                            let current_value = row.value.clone();
+                            let pick_label = ui_text(&self.settings.ui_language, "Choose value");
+                            this.child(
+                                Button::new(format!(
+                                    "request-param-enum-{tab_id}-{row_index}"
+                                ))
+                                .outline()
+                                .small()
+                                .disabled(!row.enabled)
+                                .dropdown_caret(true)
+                                .tooltip(pick_label.clone())
+                                .accessibility_label(pick_label)
+                                .dropdown_menu_with_anchor(
+                                    Anchor::BottomRight,
+                                    move |menu, _, _| {
+                                        enum_options.iter().fold(menu, |menu, option| {
+                                            let opt_val = option.clone();
+                                            let input = value_input.clone();
+                                            menu.item(
+                                                PopupMenuItem::new(option.clone())
+                                                    .checked(current_value == *option)
+                                                    .on_click(move |_, window, app| {
+                                                        input.update(app, |state, cx| {
+                                                            state.set_value(
+                                                                opt_val.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }),
+                                            )
+                                        })
+                                    },
+                                ),
+                            )
+                        }),
                 )
-                .child(
+                .child({
+                    let desc_tooltip = row.description.clone();
                     div()
+                        .id(format!("request-param-desc-{tab_id}-{row_index}"))
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(row.description.clone()),
-                )
+                        .when(!desc_tooltip.is_empty(), |this| {
+                            this.tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(desc_tooltip.clone())
+                                    .build(window, cx)
+                            })
+                        })
+                        .child(row.description.clone())
+                })
                 .child(
                     div().flex_none().child(
                         Button::new(format!("request-param-remove-{tab_id}-{row_index}"))
@@ -672,7 +726,7 @@ mod document_tools;
 mod editor_pane;
 mod preview;
 mod problems;
-mod request_tab;
+pub(crate) mod request_tab;
 mod settings_tab;
 mod status_bar;
 mod title_bar;
