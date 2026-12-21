@@ -28,7 +28,7 @@ Try any operation from the preview or open a request tab: query and path paramet
 
 ### Make it yours
 
-Choose from 35 built-in light and dark themes, switch on Vim mode, and use the interface in English, Spanish, Portuguese (Brazil), French, German, Japanese, or Simplified Chinese.
+Choose from 35 built-in light and dark themes, switch on Vim mode, and use the interface in English, Spanish, Portuguese (Brazil), French, German, Japanese, Simplified Chinese, Russian, Korean, Esperanto, or Italian.
 
 ![A selection of Apiary themes in light and dark variants](docs/screenshots/themes.png)
 

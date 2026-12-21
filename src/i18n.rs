@@ -63,6 +63,30 @@ const LOCALES: &[Language] = &[
         native_name: "简体中文",
         table: include_str!("../locales/zh-Hans.json"),
     },
+    Language {
+        code: "ru",
+        english_name: "Russian",
+        native_name: "Русский",
+        table: include_str!("../locales/ru.json"),
+    },
+    Language {
+        code: "ko",
+        english_name: "Korean",
+        native_name: "한국어",
+        table: include_str!("../locales/ko.json"),
+    },
+    Language {
+        code: "eo",
+        english_name: "Esperanto",
+        native_name: "Esperanto",
+        table: include_str!("../locales/eo.json"),
+    },
+    Language {
+        code: "it",
+        english_name: "Italian",
+        native_name: "Italiano",
+        table: include_str!("../locales/it.json"),
+    },
 ];
 
 /// Every registered language.
