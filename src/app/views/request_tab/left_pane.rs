@@ -19,6 +19,7 @@ impl Workspace {
             server_input,
             server_var_inputs,
             body_input,
+            variables_input,
             auth_name_input,
             bearer_input,
             oauth_token_url_input,
@@ -416,6 +417,55 @@ impl Workspace {
                                     cx,
                                 ),
                             ),
+                        );
+                    }
+                    if let Some(variables_input) = &variables_input {
+                        content = content.child(
+                            v_flex()
+                                .w_full()
+                                .flex_1()
+                                .min_h_0()
+                                .border_t_1()
+                                .border_color(border)
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .gap_2()
+                                        .px_3()
+                                        .py_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(muted_foreground)
+                                                .child(ui_text(&ui_language, "Variables")),
+                                        ),
+                                )
+                                .child(
+                                    div().w_full().flex_1().min_h_0().child(
+                                        super::super::editor_pane::ThemedEditor::new(
+                                            Editor::new(variables_input)
+                                                .bordered(false)
+                                                .text_size(
+                                                    px(self.settings.editor_font_size as f32),
+                                                )
+                                                .line_height(px(self.settings.editor_font_size
+                                                    as f32
+                                                    * self.settings.editor_line_spacing_percent
+                                                        as f32
+                                                    / 100.))
+                                                .aria_label(ui_text(
+                                                    &ui_language,
+                                                    "GraphQL variables editor",
+                                                ))
+                                                .size_full(),
+                                            editor_preset,
+                                            false,
+                                            cx,
+                                        ),
+                                    ),
+                                ),
                         );
                     }
                     if let Some(deadline_input) = &grpc_deadline_input {

@@ -150,6 +150,26 @@ pub(crate) fn format_source(source: &str) -> Option<String> {
     }
 }
 
+/// Folds a variables-editor value into a GraphQL request envelope's
+/// `variables` field. Empty variables leave the body untouched; invalid
+/// variables are reported; a non-object body is returned unchanged.
+pub(crate) fn merge_variables(body: &str, variables: &str) -> Result<String, String> {
+    if variables.trim().is_empty() {
+        return Ok(body.to_string());
+    }
+    let variables = serde_json::from_str::<Value>(variables)
+        .map_err(|error| format!("Variables must be valid JSON: {error}"))?;
+    let Ok(mut envelope) = serde_json::from_str::<Value>(body) else {
+        return Ok(body.to_string());
+    };
+    if let Some(object) = envelope.as_object_mut() {
+        object.insert("variables".to_string(), variables);
+        Ok(envelope.to_string())
+    } else {
+        Ok(body.to_string())
+    }
+}
+
 /// Converts an introspection result (JSON or YAML) to SDL.
 pub(crate) fn introspection_to_sdl(source: &str) -> Option<String> {
     let value = crate::formats::parse_document_value(source)?;
@@ -448,6 +468,21 @@ type User {
         );
         let value = analysis.value.expect("value");
         assert!(value["paths"]["/query/hello"]["post"].is_object());
+    }
+
+    #[test]
+    fn merges_variables_into_the_request_envelope() {
+        let body =
+            r#"{"query":"query Q($id: ID!) { user(id: $id) { id } }","variables":{"id":""}}"#;
+        let merged = merge_variables(body, r#"{"id":"42","limit":3}"#).expect("merges");
+        let value: Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(value["variables"]["id"], "42");
+        assert_eq!(value["variables"]["limit"], 3);
+        assert!(value["query"].as_str().unwrap().contains("query Q"));
+
+        assert_eq!(merge_variables(body, "  ").unwrap(), body);
+        assert!(merge_variables(body, "{not json").is_err());
+        assert_eq!(merge_variables("not json", "{}").unwrap(), "not json");
     }
 
     #[test]

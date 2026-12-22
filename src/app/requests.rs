@@ -161,6 +161,29 @@ impl Workspace {
                 .folding(true)
                 .default_value("")
         });
+        let variables_input = if crate::graphql::is_graphql_operation(operation) {
+            let variables = serde_json::from_str::<serde_json::Value>(&body_example)
+                .ok()
+                .and_then(|value| value.get("variables").cloned())
+                .map(|variables| {
+                    serde_json::to_string_pretty(&variables).unwrap_or_else(|_| "{}".to_string())
+                })
+                .unwrap_or_else(|| "{}".to_string());
+            Some(cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .language("json")
+                    .line_number(show_line_numbers)
+                    .soft_wrap(word_wrap)
+                    .tab_size(TabSize {
+                        tab_size: indent_size,
+                        hard_tabs: false,
+                    })
+                    .folding(true)
+                    .default_value(variables)
+            }))
+        } else {
+            None
+        };
 
         let preset = self.document_auth_presets.get(&document_id).cloned();
         let (auth_mode, preset_name, preset_secret) = match preset {
@@ -269,6 +292,7 @@ impl Workspace {
             headers,
             form_rows,
             body_input,
+            variables_input,
             response_input,
             content_type,
             auth_mode,
@@ -1212,8 +1236,22 @@ impl Workspace {
                     }
                 })
                 .collect::<Vec<_>>();
-            let raw_body_text =
+            let mut raw_body_text =
                 api::substitute_env_vars(&tab.body_input.read(cx).value(), &env_vars);
+            // GraphQL variables live in their own editor; fold them into the
+            // JSON envelope right before the request is built.
+            if let Some(variables_input) = &tab.variables_input {
+                match crate::graphql::merge_variables(
+                    &raw_body_text,
+                    &variables_input.read(cx).value(),
+                ) {
+                    Ok(merged) => raw_body_text = merged,
+                    Err(error) => {
+                        tab.request_validation_message = error;
+                        return;
+                    }
+                }
+            }
             let content_type = if !tab.content_type.trim().is_empty() {
                 tab.content_type.clone()
             } else {
@@ -1410,47 +1448,48 @@ impl Workspace {
             let workspace = cx.entity();
             cx.spawn(async move |_, cx| {
                 while let Some(update) = rx.recv().await {
-                    let _ =
-                        workspace.update(cx, |workspace, cx| {
-                            let Some(tab) = workspace.request_tabs.iter_mut().find(|tab| {
-                                tab.id == tab_id && tab.request_generation == generation
-                            }) else {
-                                return;
-                            };
-                            match update {
-                                SubscriptionUpdate::Started(message) => {
-                                    tab.request_result = message;
-                                }
-                                SubscriptionUpdate::Event(event) => {
-                                    tab.raw_response_body.push_str(&event.data);
-                                    tab.raw_response_body.push('\n');
-                                    tab.sse_bytes = tab.raw_response_body.len();
-                                    tab.sse_events.push(event);
-                                    let count = tab.sse_events.len();
-                                    tab.request_result = format!(
-                                        "WebSocket subscription · {count} event(s)\n\n{}",
-                                        tab.raw_response_body
-                                    );
-                                }
-                                SubscriptionUpdate::Completed => {
-                                    tab.sse_streaming = false;
-                                    workspace.status = ui_text(
-                                        &workspace.settings.ui_language,
-                                        "GraphQL subscription completed",
-                                    );
-                                }
-                                SubscriptionUpdate::Failed(error) => {
-                                    tab.sse_streaming = false;
-                                    tab.request_result = error.clone();
-                                    workspace.status = ui_text_with(
-                                        &workspace.settings.ui_language,
-                                        "GraphQL subscription failed: {error}",
-                                        &[("{error}", &error)],
-                                    );
-                                }
+                    workspace.update(cx, |workspace, cx| {
+                        let Some(tab) = workspace
+                            .request_tabs
+                            .iter_mut()
+                            .find(|tab| tab.id == tab_id && tab.request_generation == generation)
+                        else {
+                            return;
+                        };
+                        match update {
+                            SubscriptionUpdate::Started(message) => {
+                                tab.request_result = message;
                             }
-                            cx.notify();
-                        });
+                            SubscriptionUpdate::Event(event) => {
+                                tab.raw_response_body.push_str(&event.data);
+                                tab.raw_response_body.push('\n');
+                                tab.sse_bytes = tab.raw_response_body.len();
+                                tab.sse_events.push(event);
+                                let count = tab.sse_events.len();
+                                tab.request_result = format!(
+                                    "WebSocket subscription · {count} event(s)\n\n{}",
+                                    tab.raw_response_body
+                                );
+                            }
+                            SubscriptionUpdate::Completed => {
+                                tab.sse_streaming = false;
+                                workspace.status = ui_text(
+                                    &workspace.settings.ui_language,
+                                    "GraphQL subscription completed",
+                                );
+                            }
+                            SubscriptionUpdate::Failed(error) => {
+                                tab.sse_streaming = false;
+                                tab.request_result = error.clone();
+                                workspace.status = ui_text_with(
+                                    &workspace.settings.ui_language,
+                                    "GraphQL subscription failed: {error}",
+                                    &[("{error}", &error)],
+                                );
+                            }
+                        }
+                        cx.notify();
+                    });
                 }
             })
             .detach();
@@ -2968,7 +3007,13 @@ impl Workspace {
         {
             custom_headers.push(("Accept".to_string(), "text/event-stream".to_string()));
         }
-        let body = api::substitute_env_vars(&tab.body_input.read(cx).value(), &env_vars);
+        let mut body = api::substitute_env_vars(&tab.body_input.read(cx).value(), &env_vars);
+        if let Some(variables_input) = &tab.variables_input
+            && let Ok(merged) =
+                crate::graphql::merge_variables(&body, &variables_input.read(cx).value())
+        {
+            body = merged;
+        }
         let auth_name = api::substitute_env_vars(&tab.auth_name_input.read(cx).value(), &env_vars);
         let secret = api::substitute_env_vars(&tab.bearer_input.read(cx).value(), &env_vars);
         let auth = match tab.auth_mode.as_str() {

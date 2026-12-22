@@ -610,6 +610,8 @@ struct RequestTab {
     headers: Vec<RequestHeaderRow>,
     form_rows: Vec<RequestFormRow>,
     body_input: Entity<EditorState>,
+    /// GraphQL variables editor; only present for GraphQL operations.
+    variables_input: Option<Entity<EditorState>>,
     response_input: Entity<EditorState>,
     content_type: String,
     auth_mode: String,
