@@ -1,7 +1,7 @@
 //! Bottom status bar: document state, Vim mode, format and problems toggles.
 
 use super::*;
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{spinner::Spinner, tooltip::Tooltip};
 
 impl Workspace {
     pub(crate) fn render_status_bar(
@@ -10,6 +10,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
+        let compact_status_bar = window.bounds().size.width.as_f32() < breakpoint::NARROW;
+        let tight_status_bar = window.bounds().size.width.as_f32() < breakpoint::COMPACT_TOOLBAR;
         let workspace_entity = cx.entity();
         let window_corners = window_corner_radii(window, cx);
         let document_language = self
@@ -50,7 +52,7 @@ impl Workspace {
                         .as_ref()
                         .and_then(|r| r.status_code().map(str::to_string));
                     let elapsed = parsed.as_ref().and_then(|r| r.metrics.first().cloned());
-                    let in_flight = tab.active_request.is_some();
+                    let in_flight = tab.active_request.is_some() || tab.sse_streaming;
                     (tab.method.clone(), status_code, elapsed, in_flight)
                 })
             })
@@ -123,13 +125,17 @@ impl Workspace {
                         h_flex()
                             .items_center()
                             .gap_2()
+                            .flex_shrink(0.)
                             .when_some(active_request_info, |this, (method, status_code, elapsed, in_flight)| {
-                                this.child(
-                                    method_badge(&method, cx.theme())
-                                        .px_1p5()
-                                        .py_0p5(),
-                                )
-                                .when(!env_names.is_empty(), |this| {
+                                let elapsed = elapsed.filter(|_| !compact_status_bar);
+                                this.when(!tight_status_bar, |this| {
+                                    this.child(
+                                        method_badge(&method, cx.theme())
+                                            .px_1p5()
+                                            .py_0p5(),
+                                    )
+                                })
+                                .when(!tight_status_bar && !env_names.is_empty(), |this| {
                                     let env_ws = workspace_entity.clone();
                                     let manage_ws = workspace_entity.clone();
                                     let current_env = active_env_name.clone();
@@ -137,6 +143,8 @@ impl Workspace {
                                     let menu_lang = ui_language.clone();
                                     let env_label = if active_env_name.is_empty() {
                                         ui_text(&ui_language, "No environment")
+                                    } else if compact_status_bar {
+                                        active_env_name.clone()
                                     } else {
                                         format!(
                                             "{}: {}",
@@ -203,37 +211,15 @@ impl Workspace {
                                             .gap_1()
                                             .text_xs()
                                             .text_color(cx.theme().blue)
-                                            .child(
-                                                Icon::new(assets::IconName::LoaderCircle)
-                                                    .flex_none()
-                                                    .xsmall()
-                                                    .text_color(cx.theme().blue),
-                                            )
-                                            .child(ui_text(&ui_language, "Sending…")),
+                                            .child(Spinner::new().xsmall().color(cx.theme().blue))
+                                            .when(!compact_status_bar, |this| {
+                                                this.child(ui_text(&ui_language, "Sending…"))
+                                            }),
                                     )
                                 })
                                 .when_some(status_code, |this, code| {
                                     let color = status_color(&code, cx.theme());
-                                    this.child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .flex_none()
-                                                    .size(px(7.))
-                                                    .rounded_full()
-                                                    .bg(color),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .font_features(tabular_numbers())
-                                                    .text_color(color)
-                                                    .child(format!("HTTP {code}")),
-                                            ),
-                                    )
+                                    this.child(status_chip(format!("HTTP {code}"), color))
                                 })
                                 .when_some(elapsed, |this, ms| {
                                     let (formatted, _) =
@@ -246,15 +232,20 @@ impl Workspace {
                                             .child(formatted),
                                     )
                                 })
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(format!(
-                                            "{send_hint} {}",
-                                            ui_text(&ui_language, "Send")
-                                        )),
-                                )
+                                .when(!compact_status_bar, |this| {
+                                    this.child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(Kbd::label(send_hint))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(ui_text(&ui_language, "Send")),
+                                            ),
+                                    )
+                                })
                             })
                             .when(document_active, |this| {
                                 this.when(self.settings.vim_mode, |this| {
@@ -370,18 +361,25 @@ impl Workspace {
                                                 .text_xs()
                                                 .font_weight(FontWeight::BOLD)
                                                 .text_color(cx.theme().red)
-                                                .child(div().size(px(6.)).rounded_full().bg(cx.theme().red))
+                                                .child(
+                                                    div()
+                                                        .size(px(chrome::STATUS_DOT))
+                                                        .rounded_full()
+                                                        .bg(cx.theme().red),
+                                                )
                                                 .child(format!("REC @{register}")),
                                         )
                                     })
                                 })
-                                .when_some(spec_short, |this, version| {
-                                    this.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(version),
-                                    )
+                                .when(!compact_status_bar, |this| {
+                                    this.when_some(spec_short, |this, version| {
+                                        this.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(version),
+                                        )
+                                    })
                                 })
                                 .child(
                                     div()
@@ -390,6 +388,7 @@ impl Workspace {
                                         .text_color(cx.theme().muted_foreground)
                                         .child(editor_status.clone()),
                                 )
+                                .child(toolbar_divider(cx.theme()))
                                 .child(
                                     Button::new("status-document-language")
                                         .label(document_language.to_uppercase())

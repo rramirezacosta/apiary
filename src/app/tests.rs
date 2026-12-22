@@ -2012,6 +2012,62 @@ fn renders_workspace_snapshots_inner() {
             }
         },
     );
+
+    // Status bar with a finished response: HTTP chip, env switcher, send hint.
+    capture(
+        &mut cx,
+        "status-bar-request-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            let document_id = workspace.documents[workspace.active_document].id;
+            workspace.open_request_tab(document_id, 0, window, cx);
+            if let Some(tab) = workspace.request_tabs.first_mut() {
+                tab.request_result =
+                    "HTTP 200 OK · 12 ms · 34 bytes\ncontent-type: application/json\n\n{\"ok\":true}"
+                        .to_string();
+            }
+        },
+    );
+
+    // Narrow status bar while a request runs.
+    capture(
+        &mut cx,
+        "status-bar-in-flight-narrow-vscode-light",
+        (900., 700.),
+        ThemePreset::VscodeLight,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            let document_id = workspace.documents[workspace.active_document].id;
+            workspace.open_request_tab(document_id, 0, window, cx);
+            if let Some(tab) = workspace.request_tabs.first_mut() {
+                tab.sse_streaming = true;
+            }
+        },
+    );
+
+    // Narrow status bar in Vim mode with a long message: low-priority items
+    // shed while the mode pill and cursor position stay.
+    capture(
+        &mut cx,
+        "status-bar-vim-narrow-vscode-light",
+        (900., 700.),
+        ThemePreset::VscodeLight,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            workspace.settings.vim_mode = true;
+            workspace.status =
+                "A deliberately long status message that has to truncate at narrow widths"
+                    .to_string();
+        },
+    );
 }
 
 #[test]

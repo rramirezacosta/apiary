@@ -54,6 +54,8 @@ pub(crate) mod chrome {
     pub const TAB_TRAILING: f32 = 22.;
     /// Diameter of the status dots inside tabs (dirty, outcome, method).
     pub const TAB_DOT: f32 = 6.;
+    /// Diameter of the indicator dots in the status bar (e.g. macro recording).
+    pub const STATUS_DOT: f32 = 6.;
     /// Status bar at the bottom of the window.
     pub const STATUS_BAR: f32 = 26.;
     /// Width of a window control button (minimize / maximize / close).
