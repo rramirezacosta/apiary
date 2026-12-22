@@ -1455,7 +1455,12 @@ impl Workspace {
                                 tab.sse_events.push(event);
                                 let count = tab.sse_events.len();
                                 tab.request_result = format!(
-                                    "WebSocket subscription · {count} event(s)\n\n{}",
+                                    "{}\n\n{}",
+                                    ui_text_with(
+                                        &workspace.settings.ui_language,
+                                        "WebSocket subscription · {count} event(s)",
+                                        &[("{count}", &count.to_string())],
+                                    ),
                                     tab.raw_response_body
                                 );
                             }
