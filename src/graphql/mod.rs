@@ -310,6 +310,45 @@ fn collect_uploads(value: &mut Value, path: &str, uploads: &mut Vec<GraphqlUploa
     }
 }
 
+/// SHA-256 of a query, hex encoded, for automatic persisted queries.
+pub(crate) fn persisted_query_hash(query: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(query.as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Adds `extensions.persistedQuery` to a GraphQL envelope and returns the
+/// updated body together with the hash. The operation text is kept in the body
+/// so servers can register the hash on first use.
+pub(crate) fn add_persisted_query(body: &str) -> Result<(String, String), String> {
+    let mut envelope = serde_json::from_str::<Value>(body)
+        .map_err(|error| format!("The request body must be a JSON object: {error}"))?;
+    let query = envelope
+        .get("query")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "The request body must contain a `query` field".to_string())?
+        .to_string();
+    let hash = persisted_query_hash(&query);
+    let object = envelope
+        .as_object_mut()
+        .ok_or_else(|| "The request body must be a JSON object".to_string())?;
+    let extensions = object
+        .entry("extensions".to_string())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if let Some(extensions) = extensions.as_object_mut() {
+        extensions.insert(
+            "persistedQuery".to_string(),
+            serde_json::json!({ "version": 1, "sha256Hash": hash }),
+        );
+    }
+    Ok((envelope.to_string(), hash))
+}
+
 /// Converts an introspection result (JSON or YAML) to SDL.
 pub(crate) fn introspection_to_sdl(source: &str) -> Option<String> {
     let value = crate::formats::parse_document_value(source)?;
@@ -623,6 +662,21 @@ type User {
         assert_eq!(merge_variables(body, "  ").unwrap(), body);
         assert!(merge_variables(body, "{not json").is_err());
         assert_eq!(merge_variables("not json", "{}").unwrap(), "not json");
+    }
+
+    #[test]
+    fn hashes_queries_for_persisted_requests() {
+        assert_eq!(
+            persisted_query_hash("query { hello }"),
+            "ec2e01311ab3b02f3d8c8c712f9e579356d332cd007ac4c1ea5df727f482f05f"
+        );
+        let (body, hash) = add_persisted_query(r#"{"query":"query { hello }","variables":{}}"#)
+            .expect("adds extensions");
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["extensions"]["persistedQuery"]["version"], 1);
+        assert_eq!(value["extensions"]["persistedQuery"]["sha256Hash"], hash);
+        assert!(value["query"].as_str().unwrap().contains("hello"));
+        assert!(add_persisted_query("{}").is_err());
     }
 
     #[test]

@@ -624,6 +624,10 @@ struct RequestTab {
     variables_input: Option<Entity<EditorState>>,
     /// HTTP method used to send GraphQL operations (`POST` or `GET`).
     graphql_method: String,
+    /// Adds `extensions.persistedQuery` to GraphQL envelopes.
+    persisted_query: bool,
+    /// Last computed persisted-query hash, shown next to the toggle.
+    persisted_query_hash: Option<String>,
     response_input: Entity<EditorState>,
     content_type: String,
     auth_mode: String,

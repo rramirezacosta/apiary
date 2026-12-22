@@ -21,6 +21,8 @@ impl Workspace {
             body_input,
             variables_input,
             graphql_method,
+            persisted_query,
+            persisted_query_hash,
             auth_name_input,
             bearer_input,
             oauth_token_url_input,
@@ -315,6 +317,7 @@ impl Workspace {
                         let get_selected = graphql_method.eq_ignore_ascii_case("get");
                         let post_workspace = workspace.clone();
                         let get_workspace = workspace.clone();
+                        let persisted_workspace = workspace.clone();
                         content = content.child(
                             h_flex()
                                 .w_full()
@@ -343,6 +346,34 @@ impl Workspace {
                                         });
                                     },
                                 ))
+                                .child(pane_tab(
+                                    format!("graphql-persisted-{tab_id}"),
+                                    ui_text(&ui_language, "Persisted"),
+                                    persisted_query,
+                                    cx.theme(),
+                                    move |_, cx| {
+                                        persisted_workspace.update(cx, |this, cx| {
+                                            this.set_persisted_query(
+                                                tab_id,
+                                                !persisted_query,
+                                                cx,
+                                            )
+                                        });
+                                    },
+                                ))
+                                .when_some(persisted_query_hash.clone(), |this, hash| {
+                                    let short = hash
+                                        .char_indices()
+                                        .nth(12)
+                                        .map(|(index, _)| &hash[..index])
+                                        .unwrap_or(hash.as_str());
+                                    this.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted_foreground)
+                                            .child(format!("sha256:{short}…")),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex_1()

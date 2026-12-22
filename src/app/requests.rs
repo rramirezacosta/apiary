@@ -294,6 +294,8 @@ impl Workspace {
             body_input,
             variables_input,
             graphql_method: "POST".to_string(),
+            persisted_query: false,
+            persisted_query_hash: None,
             response_input,
             content_type,
             auth_mode,
@@ -329,6 +331,30 @@ impl Workspace {
     pub(super) fn set_graphql_method(&mut self, tab_id: u64, method: &str, cx: &mut Context<Self>) {
         if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
             tab.graphql_method = method.to_string();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_persisted_query(
+        &mut self,
+        tab_id: u64,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+            tab.persisted_query = enabled;
+            tab.persisted_query_hash = if enabled {
+                serde_json::from_str::<serde_json::Value>(&tab.body_input.read(cx).value())
+                    .ok()
+                    .and_then(|envelope| {
+                        envelope
+                            .get("query")
+                            .and_then(serde_json::Value::as_str)
+                            .map(crate::graphql::persisted_query_hash)
+                    })
+            } else {
+                None
+            };
             cx.notify();
         }
     }
@@ -1263,6 +1289,18 @@ impl Workspace {
             if crate::graphql::is_graphql_operation(&operation) {
                 raw_body_text =
                     crate::graphql::merge_argument_values(&raw_body_text, &parameter_values);
+                if tab.persisted_query {
+                    match crate::graphql::add_persisted_query(&raw_body_text) {
+                        Ok((body, hash)) => {
+                            raw_body_text = body;
+                            tab.persisted_query_hash = Some(hash);
+                        }
+                        Err(error) => {
+                            tab.request_validation_message = error;
+                            return;
+                        }
+                    }
+                }
             }
             let content_type = if !tab.content_type.trim().is_empty() {
                 tab.content_type.clone()
@@ -3087,6 +3125,11 @@ impl Workspace {
         }
         if crate::graphql::is_graphql_operation(operation) {
             body = crate::graphql::merge_argument_values(&body, &parameter_values);
+            if tab.persisted_query
+                && let Ok((merged, _)) = crate::graphql::add_persisted_query(&body)
+            {
+                body = merged;
+            }
             if tab.graphql_method.eq_ignore_ascii_case("get")
                 && let Ok(url) = crate::graphql::get_request_url(&base_server, &body)
             {

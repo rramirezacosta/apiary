@@ -90,6 +90,10 @@ string, which also covers persisted-query extensions. Generated envelopes
 include `operationName` whenever the operation is named, keeping
 multi-operation documents unambiguous.
 
+The **Persisted** toggle adds `extensions.persistedQuery` (version 1 plus the
+SHA-256 of the query) to the envelope and displays the hash. The hash is kept
+for the tab's lifetime, so repeated sends reuse it.
+
 File uploads use the GraphQL multipart request convention: write
 `{ "__file": "/path/to/file" }` anywhere in the variables editor (including
 nested input objects and lists). Apiary then sends `operations`, `map`, and one
