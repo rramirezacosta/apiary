@@ -197,14 +197,16 @@ impl Workspace {
         ) == WindowControlsPosition::Left;
         let settings_tab = self.settings_tab_open.then(|| {
             let active = self.settings_tab_active;
+            let settings_label = ui_text(&ui_language, "Settings tab");
             let select_button = Button::new("select-settings-tab")
                 .label(ui_text(&ui_language, "Settings"))
                 .ghost()
                 .h_full()
+                .tab_stop(false)
                 .text_color(tab_label_color(active, cx.theme()))
                 // Selection is painted by the tab shell so the pill spans the whole tab.
                 .aria_selected(active)
-                .accessibility_label(ui_text(&ui_language, "Settings tab"))
+                .accessibility_label(settings_label.clone())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.settings_tab_active = true;
                     cx.notify();
@@ -228,8 +230,21 @@ impl Workspace {
                 } else {
                     cx.theme().muted_foreground
                 });
+            let ring = cx.theme().ring;
             let mut shell = tab_shell(active, cx.theme())
                 .id("settings-tab-shell")
+                .role(Role::Tab)
+                .aria_selected(active)
+                .aria_label(settings_label)
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |style| style.border_2().border_color(ring))
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if is_activation_key(event) {
+                        this.settings_tab_active = true;
+                        cx.notify();
+                    }
+                }))
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(|this, _, _, cx| {
@@ -252,12 +267,14 @@ impl Workspace {
             shell.into_any_element()
         });
         let tabs = h_flex()
+            .id("title-bar-tabs")
             .min_w_0()
             .flex_shrink(1.)
             .w_auto()
             .items_center()
             .gap_1()
             .when(compact_title_bar, |this| this.gap_0p5())
+            .role(Role::TabList)
             .overflow_x_scrollbar()
             .children(self.documents.iter().enumerate().map(|(index, document)| {
                 let id = document.id;
@@ -294,18 +311,14 @@ impl Workspace {
                     .label(label)
                     .ghost()
                     .h_full()
+                    .tab_stop(false)
                     .text_color(tab_label_color(active, cx.theme()))
                     // Selection is painted by the tab shell so the pill spans the whole tab.
                     .aria_selected(active)
                     .tooltip(tab_tooltip)
-                    .accessibility_label(select_accessibility_label)
+                    .accessibility_label(select_accessibility_label.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.active_document = index;
-                        this.active_request_tab = None;
-                        this.settings_tab_active = false;
-                        this.status.clear();
-                        this.persist_workspace();
-                        cx.notify();
+                        this.activate_document_tab(index, cx);
                     }))
                     .context_menu({
                         let workspace = workspace_entity.clone();
@@ -424,8 +437,20 @@ impl Workspace {
                         .child(select_button)
                         .child(trailing_slot)
                 };
+                let ring = cx.theme().ring;
                 shell
                     .id(format!("document-tab-{id}"))
+                    .role(Role::Tab)
+                    .aria_selected(active)
+                    .aria_label(select_accessibility_label)
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |style| style.border_2().border_color(ring))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                        if is_activation_key(event) {
+                            this.activate_document_tab(index, cx);
+                        }
+                    }))
                     .on_mouse_down(
                         MouseButton::Middle,
                         cx.listener(move |this, _, window, cx| {
@@ -475,18 +500,20 @@ impl Workspace {
                 } else {
                     None
                 };
+                let select_accessibility_label = format!(
+                    "{} {full_label}",
+                    ui_text(&ui_language, "Request tab")
+                );
                 let select_button = Button::new(format!("select-request-tab-{tab_id}"))
                     .label(truncate_tab_label(&path, TAB_LABEL_MAX_WIDTH))
                     .ghost()
                     .h_full()
+                    .tab_stop(false)
                     .text_color(tab_label_color(active, cx.theme()))
                     // Selection is painted by the tab shell so the pill spans the whole tab.
                     .aria_selected(active)
                     .tooltip(full_label.clone())
-                    .accessibility_label(format!(
-                        "{} {full_label}",
-                        ui_text(&ui_language, "Request tab")
-                    ))
+                    .accessibility_label(select_accessibility_label.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.activate_request_tab(tab_id, cx);
                     }));
@@ -528,8 +555,20 @@ impl Workspace {
                 } else {
                     None
                 };
+                let ring = cx.theme().ring;
                 let mut shell = tab_shell(active, cx.theme())
                     .id(format!("request-tab-shell-{tab_id}"))
+                    .role(Role::Tab)
+                    .aria_selected(active)
+                    .aria_label(select_accessibility_label)
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |style| style.border_2().border_color(ring))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                        if is_activation_key(event) {
+                            this.activate_request_tab(tab_id, cx);
+                        }
+                    }))
                     .on_mouse_down(
                         MouseButton::Middle,
                         cx.listener(move |this, _, _, cx| {
@@ -786,6 +825,16 @@ impl Workspace {
             .child(title_bar_drag_region)
             .child(right_content);
         tab_bar.into_any_element()
+    }
+
+    /// Selects a document tab, clearing the other tab contexts.
+    fn activate_document_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.active_document = index;
+        self.active_request_tab = None;
+        self.settings_tab_active = false;
+        self.status.clear();
+        self.persist_workspace();
+        cx.notify();
     }
 }
 
