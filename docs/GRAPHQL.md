@@ -70,7 +70,9 @@ seeds a JSON body with a generated query and its variables:
 Edit the query or the variable values, then send. GraphQL request tabs show a
 separate **Variables** editor below the body; its JSON is merged into the
 `variables` field of the envelope when the request is sent (invalid JSON blocks
-the send with a validation message). Apiary POSTs the body as
+the send with a validation message). Field arguments also appear as rows in the
+**Params** tab under **Arguments**, and those values override the variables
+editor for their names. Apiary POSTs the body as
 `application/json` to the endpoint exactly as entered, without appending the
 synthetic preview path. Responses are shown with headers, timing, pretty and raw
 views, and can be copied as cURL or saved to history.
@@ -100,5 +102,4 @@ instead of being dropped.
 
 ## Current limitations
 
-- Arguments are edited through the generated query; variables have a dedicated
-  JSON editor.
+- Input objects and list arguments are edited as JSON text in the argument rows.

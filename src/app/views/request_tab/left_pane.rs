@@ -76,10 +76,11 @@ impl Workspace {
             RequestSection::Params => {
                 let mut content = v_flex().w_full().gap_3();
                 let mut any_rows = false;
-                for group in ["query", "path", "cookie"] {
+                for group in ["argument", "query", "path", "cookie"] {
                     let group_title = ui_text(
                         &ui_language,
                         match group {
+                            "argument" => "Arguments",
                             "path" => "Path",
                             "cookie" => "Cookie",
                             _ => "Query",

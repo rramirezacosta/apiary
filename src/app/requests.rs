@@ -1252,6 +1252,10 @@ impl Workspace {
                     }
                 }
             }
+            if crate::graphql::is_graphql_operation(&operation) {
+                raw_body_text =
+                    crate::graphql::merge_argument_values(&raw_body_text, &parameter_values);
+            }
             let content_type = if !tab.content_type.trim().is_empty() {
                 tab.content_type.clone()
             } else {
@@ -2997,6 +3001,9 @@ impl Workspace {
                 crate::graphql::merge_variables(&body, &variables_input.read(cx).value())
         {
             body = merged;
+        }
+        if crate::graphql::is_graphql_operation(operation) {
+            body = crate::graphql::merge_argument_values(&body, &parameter_values);
         }
         let auth_name = api::substitute_env_vars(&tab.auth_name_input.read(cx).value(), &env_vars);
         let secret = api::substitute_env_vars(&tab.bearer_input.read(cx).value(), &env_vars);

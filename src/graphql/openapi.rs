@@ -105,9 +105,60 @@ impl Schema {
             "summary": summary,
             "description": description,
             "operationId": format!("{}_{}", keyword, field.name),
+            "parameters": field
+                .args
+                .iter()
+                .map(|argument| {
+                    let mut required = false;
+                    let schema = self.argument_parameter_schema(&argument.ty, &mut required);
+                    let mut parameter = json!({
+                        "name": argument.name,
+                        "in": "argument",
+                        "required": argument.ty.is_non_null(),
+                        "description": argument.description.clone().unwrap_or_default(),
+                        "schema": schema,
+                    });
+                    if let Some(default) = &argument.default {
+                        parameter["example"] = literal_to_json(default);
+                    }
+                    parameter
+                })
+                .collect::<Vec<_>>(),
             "requestBody": graphql_request_body(query, variables),
             "responses": graphql_responses(),
         })
+    }
+
+    /// Simple JSON schema for a GraphQL argument, inlined so the parameter
+    /// rows can show enum values and seed defaults.
+    fn argument_parameter_schema(&self, ty: &TypeRef, required: &mut bool) -> Value {
+        match ty {
+            TypeRef::NonNull(inner) => {
+                *required = true;
+                self.argument_parameter_schema(inner, required)
+            }
+            TypeRef::List(inner) => {
+                let mut item_required = false;
+                json!({
+                    "type": "array",
+                    "items": self.argument_parameter_schema(inner, &mut item_required),
+                })
+            }
+            TypeRef::Named(name) => match name.as_str() {
+                "Int" => json!({ "type": "integer" }),
+                "Float" => json!({ "type": "number" }),
+                "Boolean" => json!({ "type": "boolean" }),
+                "ID" | "String" => json!({ "type": "string" }),
+                _ => match self.types.get(name).map(|named| &named.kind) {
+                    Some(NamedKind::Enum { values }) => json!({
+                        "type": "string",
+                        "enum": values.iter().map(|value| value.name.clone()).collect::<Vec<_>>(),
+                    }),
+                    Some(NamedKind::InputObject { .. }) => json!({ "type": "object" }),
+                    _ => json!({ "type": "string" }),
+                },
+            },
+        }
     }
 
     fn executable_operation_json(&self, operation: &ExecutableOperation, label: &str) -> Value {
@@ -641,6 +692,12 @@ mod tests {
             user["requestBody"]["content"]["application/json"]["example"]["variables"]["id"]
                 .is_string()
         );
+        let parameters = user["parameters"].as_array().unwrap();
+        assert_eq!(parameters[0]["name"], "id");
+        assert_eq!(parameters[0]["in"], "argument");
+        assert_eq!(parameters[0]["required"], true);
+        let users = &paths["/query/users"]["post"];
+        assert_eq!(users["parameters"][0]["schema"]["type"], "integer");
         let schemas = openapi["components"]["schemas"].as_object().unwrap();
         assert!(schemas.contains_key("User"));
         assert!(schemas.contains_key("Role"));

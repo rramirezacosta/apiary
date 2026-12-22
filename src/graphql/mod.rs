@@ -170,6 +170,42 @@ pub(crate) fn merge_variables(body: &str, variables: &str) -> Result<String, Str
     }
 }
 
+/// Merges `argument.*` parameter values from the request-tab argument rows
+/// into a GraphQL envelope's `variables` object. Argument rows win over values
+/// typed directly in the variables editor.
+pub(crate) fn merge_argument_values(body: &str, parameter_values: &str) -> String {
+    let Ok(parameters) = serde_json::from_str::<Value>(parameter_values) else {
+        return body.to_string();
+    };
+    let Some(parameters) = parameters.as_object() else {
+        return body.to_string();
+    };
+    let Ok(mut envelope) = serde_json::from_str::<Value>(body) else {
+        return body.to_string();
+    };
+    let Some(object) = envelope.as_object_mut() else {
+        return body.to_string();
+    };
+    let mut variables = object
+        .get("variables")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut changed = false;
+    for (key, value) in parameters {
+        if let Some(name) = key.strip_prefix("argument.") {
+            variables.insert(name.to_string(), value.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        object.insert("variables".to_string(), Value::Object(variables));
+        envelope.to_string()
+    } else {
+        body.to_string()
+    }
+}
+
 /// Converts an introspection result (JSON or YAML) to SDL.
 pub(crate) fn introspection_to_sdl(source: &str) -> Option<String> {
     let value = crate::formats::parse_document_value(source)?;
@@ -483,6 +519,20 @@ type User {
         assert_eq!(merge_variables(body, "  ").unwrap(), body);
         assert!(merge_variables(body, "{not json").is_err());
         assert_eq!(merge_variables("not json", "{}").unwrap(), "not json");
+    }
+
+    #[test]
+    fn merges_argument_rows_into_variables() {
+        let body = r#"{"query":"query($id: ID!) { user(id: $id) { id } }","variables":{"id":""}}"#;
+        let merged = merge_argument_values(body, r#"{"argument.id":"42","query.other":"x"}"#);
+        let value: Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(value["variables"]["id"], "42");
+        assert!(value["variables"].get("other").is_none());
+        assert_eq!(merge_argument_values(body, "{}"), body);
+        assert_eq!(
+            merge_argument_values("not json", r#"{"argument.id":1}"#),
+            "not json"
+        );
     }
 
     #[test]
