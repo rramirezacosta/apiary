@@ -127,6 +127,9 @@ pub(crate) struct AppSettings {    pub dark_theme: bool,
     pub active_file: Option<PathBuf>,
     pub validation_limit_mb: usize,
     pub request_timeout_seconds: u64,
+    /// Extra include roots used when compiling `.proto` documents.
+    #[serde(default)]
+    pub proto_include_paths: Vec<PathBuf>,
     #[serde(default = "default_true")]
     pub follow_redirects: bool,
     #[serde(default)]
@@ -166,6 +169,7 @@ impl Default for AppSettings {
             active_file: None,
             validation_limit_mb: 10,
             request_timeout_seconds: 10,
+            proto_include_paths: Vec::new(),
             follow_redirects: true,
             allow_insecure_localhost_tls: false,
             environments: default_environments(),

@@ -75,9 +75,14 @@ impl Workspace {
                 })
                 .folding(true)
                 .default_value(contents);
-            state.lsp_mut().definition_provider = Some(Rc::new(OpenApiDefinitionProvider));
-            state.lsp_mut().completion_provider = Some(Rc::new(OpenApiCompletionProvider));
-            state.lsp_mut().hover_provider = Some(Rc::new(OpenApiHoverProvider));
+            if language == "proto" {
+                state.lsp_mut().completion_provider = Some(Rc::new(ProtoCompletionProvider));
+                state.lsp_mut().hover_provider = Some(Rc::new(ProtoHoverProvider));
+            } else {
+                state.lsp_mut().definition_provider = Some(Rc::new(OpenApiDefinitionProvider));
+                state.lsp_mut().completion_provider = Some(Rc::new(OpenApiCompletionProvider));
+                state.lsp_mut().hover_provider = Some(Rc::new(OpenApiHoverProvider));
+            }
             state
                 .lsp_mut()
                 .code_action_providers
@@ -132,6 +137,7 @@ impl Workspace {
             spec_document: None,
             api_info: None,
             operations: Vec::new(),
+            proto_model: None,
             selected_operation: 0,
             expanded_operations: HashSet::new(),
             collapsed_tags: HashSet::new(),
@@ -354,11 +360,13 @@ impl Workspace {
             Format::Yaml
         };
         let path = document.path.clone();
+        let is_proto = document.language == "proto";
         let validation_limit = self.settings.validation_limit_mb.saturating_mul(1024 * 1024);
         if source.len() > validation_limit {
             document.validation_state = ValidationState::Skipped;
             document.spec_document = None;
             document.api_info = None;
+            document.proto_model = None;
             document.operations.clear();
             document.spec_diagnostics.clear();
             document.spec_locations.clear();
@@ -369,6 +377,31 @@ impl Workspace {
                 self.settings.validation_limit_mb
             );
             cx.notify();
+            return;
+        }
+        if is_proto {
+            let include_paths = self.proto_include_paths();
+            let runtime = self.runtime.clone();
+            let workspace = cx.entity();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(Duration::from_millis(350)).await;
+                let result = runtime
+                    .spawn_blocking(move || proto::analyze(&source, path.as_deref(), &include_paths))
+                    .await;
+                match result {
+                    Ok(analysis) => {
+                        let _ = workspace.update(cx, |workspace, cx| {
+                            workspace.apply_proto_analysis(document_id, generation, analysis, cx);
+                        });
+                    }
+                    Err(_) => {
+                        let _ = workspace.update(cx, |workspace, cx| {
+                            workspace.clear_validation_pending(document_id, generation, cx);
+                        });
+                    }
+                }
+            })
+            .detach();
             return;
         }
         let runtime = self.runtime.clone();
@@ -518,6 +551,75 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Extra include roots for protobuf imports, on top of the document's own directory.
+    fn proto_include_paths(&self) -> Vec<PathBuf> {
+        self.settings.proto_include_paths.clone()
+    }
+
+    pub(super) fn apply_proto_analysis(
+        &mut self,
+        document_id: u64,
+        generation: u64,
+        analysis: proto::Analysis,
+        cx: &mut Context<Self>,
+    ) {
+        let (diagnostics, problem_count) = {
+            let Some(document) = self
+                .documents
+                .iter_mut()
+                .find(|document| document.id == document_id)
+            else {
+                return;
+            };
+            if document.validation_generation != generation {
+                return;
+            }
+            document.validation_state = if analysis.diagnostics.is_empty() {
+                ValidationState::Valid
+            } else {
+                ValidationState::Problems
+            };
+            document.proto_model = analysis.model;
+            document.api_info = None;
+            document.operations.clear();
+            document.spec_document = None;
+            document.spec_diagnostics.clear();
+            document.spec_locations.clear();
+            document.is_swagger2 = false;
+            let diagnostics = analysis
+                .diagnostics
+                .iter()
+                .map(|diagnostic| {
+                    let range = Position::new(
+                        diagnostic.range.start_line.try_into().unwrap_or(u32::MAX),
+                        diagnostic.range.start_column.try_into().unwrap_or(u32::MAX),
+                    )..Position::new(
+                        diagnostic.range.end_line.try_into().unwrap_or(u32::MAX),
+                        diagnostic.range.end_column.try_into().unwrap_or(u32::MAX),
+                    );
+                    let severity = match diagnostic.severity {
+                        proto::Severity::Error => DiagnosticSeverity::Error,
+                        proto::Severity::Warning => DiagnosticSeverity::Warning,
+                        proto::Severity::Info => DiagnosticSeverity::Info,
+                    };
+                    Diagnostic::new(range, diagnostic.message.clone()).with_severity(severity)
+                })
+                .collect::<Vec<_>>();
+            (diagnostics, analysis.diagnostics.len())
+        };
+        self.set_document_diagnostics(document_id, diagnostics, cx);
+        self.status = if problem_count == 0 {
+            ui_text(&self.settings.ui_language, "Protobuf document is valid")
+        } else {
+            ui_text_with(
+                &self.settings.ui_language,
+                "Protobuf validation found {count} problem(s)",
+                &[("{count}", &problem_count.to_string())],
+            )
+        };
+        cx.notify();
+    }
+
     pub(super) fn clear_validation_pending(
         &mut self,
         document_id: u64,
@@ -536,9 +638,14 @@ impl Workspace {
     }
 
     pub(super) fn validate_active(&mut self, fetch_remote_refs: bool, cx: &mut Context<Self>) {
-        if let Some(document_id) = self.active().map(|document| document.id) {
+        if let Some((document_id, is_proto)) = self
+            .active()
+            .map(|document| (document.id, document.language == "proto"))
+        {
             self.schedule_validation(document_id, fetch_remote_refs, cx);
-            self.status = if fetch_remote_refs {
+            self.status = if is_proto {
+                ui_text(&self.settings.ui_language, "Validating protobuf document…")
+            } else if fetch_remote_refs {
                 "Validating, including remote references…".to_string()
             } else {
                 "Validating OpenAPI document…".to_string()
@@ -1004,7 +1111,7 @@ impl Workspace {
 
     pub(super) fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("OpenAPI and Swagger", &["yaml", "yml", "json"])
+            .add_filter("API documents", &["yaml", "yml", "json", "proto"])
             .pick_file()
         {
             self.open_path(&path, window, cx);
@@ -1032,7 +1139,7 @@ impl Workspace {
             .map(|document| format!("{}.{}", file_stem(&document.title), document.language))
             .unwrap_or_else(|| "openapi.yaml".to_string());
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("OpenAPI and Swagger", &["yaml", "yml", "json"])
+            .add_filter("API documents", &["yaml", "yml", "json", "proto"])
             .set_file_name(file_name)
             .save_file()
         {

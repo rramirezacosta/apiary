@@ -3,6 +3,8 @@
 mod response;
 mod formats;
 mod openapi_lsp;
+mod proto;
+mod proto_lsp;
 mod ui;
 mod window_controls;
 mod i18n;

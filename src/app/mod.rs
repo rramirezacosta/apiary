@@ -64,6 +64,8 @@ use crate::{
         OpenApiCompletionProvider, OpenApiDefinitionProvider, OpenApiFormatCodeActionProvider,
         OpenApiHoverProvider, OpenApiSymbolAtLine,
     },
+    proto::{self, ProtoModel},
+    proto_lsp::{ProtoCompletionProvider, ProtoHoverProvider},
     response::parse_response,
     spec::{self, Format, SpecDocument},
     theme::{ThemePreset, apply_theme_preset},
@@ -450,6 +452,8 @@ struct Document {
     spec_document: Option<SpecDocument>,
     api_info: Option<ApiInfo>,
     operations: Vec<Operation>,
+    /// Compiled protobuf model for `.proto` documents.
+    proto_model: Option<ProtoModel>,
     selected_operation: usize,
     expanded_operations: HashSet<usize>,
     collapsed_tags: HashSet<String>,
