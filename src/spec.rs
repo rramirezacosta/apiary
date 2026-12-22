@@ -1683,7 +1683,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             snapshot.trim(),
-            include_str!("../tests/snapshots/missing-title.json").trim()
+            include_str!("../tests/snapshots/missing-title.json")
+                .replace("\r\n", "\n")
+                .trim()
         );
     }
 

@@ -1539,7 +1539,11 @@ fn title_bar_drag_covers_entire_empty_bar() {
         ("empty tab area", 600., 19.),
         ("right drag spacer", 1200., 19.),
         ("top edge of title bar", 600., 2.),
-        ("bottom edge of title bar", 600., 35.),
+        (
+            "bottom edge of title bar",
+            600.,
+            crate::design::chrome::TAB_BAR - 3.,
+        ),
     ] {
         mouse_down(&mut cx, x, y);
         assert_eq!(
@@ -1571,7 +1575,7 @@ fn title_bar_drag_covers_entire_empty_bar() {
     mouse_up(&mut cx, 1418., 19.);
 }
 
-/// Returns whether a headless GPU adapter is available for pixel tests.
+/// Returns whether a headless renderer is available for pixel tests.
 ///
 /// Machines without Vulkan/GL support (for example containers with no GPU and
 /// no software rasterizer such as Mesa's lavapipe) cannot render pixels, so
@@ -1579,7 +1583,11 @@ fn title_bar_drag_covers_entire_empty_bar() {
 /// environmental reason. Any other renderer error still fails the test.
 fn headless_gpu_available(test_name: &str) -> bool {
     match gpui_platform::current_headless_renderer() {
-        Ok(_) => true,
+        Ok(Some(_)) => true,
+        Ok(None) => {
+            eprintln!("skipping {test_name}: no headless renderer available");
+            false
+        }
         Err(error) => {
             let message = format!("{error:#}");
             if message.contains("No usable headless GPU adapter found")
@@ -2583,6 +2591,11 @@ fn parses_cli_startup_arguments_and_file_uris() {
     use super::{CliAction, StartupTarget, parse_startup_args};
     use std::path::PathBuf;
 
+    let (file_uri, file_path) = if cfg!(target_os = "windows") {
+        ("file:///C:/tmp/demo.yaml", r"C:\tmp\demo.yaml")
+    } else {
+        ("file:///tmp/demo.yaml", "/tmp/demo.yaml")
+    };
     assert_eq!(parse_startup_args(["--help"]), CliAction::Help);
     assert_eq!(parse_startup_args(["-V"]), CliAction::Version);
     assert_eq!(
@@ -2590,14 +2603,14 @@ fn parses_cli_startup_arguments_and_file_uris() {
             "-psn_0_12345",
             "specs/petstore.yaml",
             "https://example.com/openapi.json",
-            "file:///tmp/demo.yaml",
+            file_uri,
             "--",
             "-literal.yaml",
         ]),
         CliAction::Run(vec![
             StartupTarget::File(PathBuf::from("specs/petstore.yaml")),
             StartupTarget::Url("https://example.com/openapi.json".to_string()),
-            StartupTarget::File(PathBuf::from("/tmp/demo.yaml")),
+            StartupTarget::File(PathBuf::from(file_path)),
             StartupTarget::File(PathBuf::from("-literal.yaml")),
         ])
     );
