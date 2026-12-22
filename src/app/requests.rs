@@ -240,7 +240,11 @@ impl Workspace {
             method: operation.method.clone(),
             operation_path: operation.path.clone(),
             summary: operation.summary.clone(),
-            section: RequestSection::default(),
+            section: if is_grpc {
+                RequestSection::Body
+            } else {
+                RequestSection::default()
+            },
             response_section: RequestResponseSection::default(),
             server_input,
             server_var_inputs,

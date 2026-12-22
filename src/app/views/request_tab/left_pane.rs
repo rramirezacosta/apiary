@@ -1512,6 +1512,7 @@ impl Workspace {
                 .border_b_1()
                 .border_color(border)
                 .bg(muted_bg);
+            let is_grpc = operation.grpc.is_some();
             for (tab_section, label) in [
                 (
                     RequestSection::Params,
@@ -1564,7 +1565,16 @@ impl Workspace {
                         format!("{} ({active_env_tag})", ui_text(&ui_language, "Vars"))
                     },
                 ),
-            ] {
+            ]
+            .into_iter()
+            .filter(|(tab_section, _)| {
+                // HTTP request parts have no gRPC equivalent; keep body, metadata and auth.
+                !is_grpc
+                    || matches!(
+                        tab_section,
+                        RequestSection::Body | RequestSection::Headers | RequestSection::Auth
+                    )
+            }) {
                 let selected_section = section == tab_section;
                 let tab_ws = workspace.clone();
                 left_tabs = left_tabs.child(pane_tab(

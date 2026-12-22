@@ -948,6 +948,7 @@ impl Workspace {
                 });
 
 
+            let is_grpc = operation.grpc.is_some();
             let endpoint_panel = self.render_endpoint_panel(document_id, operation_index, cx);
             let left_panel = self.render_request_left_pane(
                 RequestLeftPaneProps {
@@ -1006,6 +1007,7 @@ impl Workspace {
                     sse_streaming,
                     sse_events,
                     sse_truncated,
+                    is_grpc,
                 },
                 cx,
             );
@@ -1119,6 +1121,7 @@ pub(super) struct RequestResponsePaneProps {
     pub tab_contract_report: Option<api::ResponseContractReport>,
     pub editor_preset: Option<ThemePreset>,
     pub is_sse: bool,
+    pub is_grpc: bool,
     pub sse_streaming: bool,
     pub sse_events: Vec<api::SseEvent>,
     pub sse_truncated: bool,

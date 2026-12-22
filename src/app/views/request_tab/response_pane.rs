@@ -28,6 +28,7 @@ impl Workspace {
             tab_contract_report,
             editor_preset,
             is_sse,
+            is_grpc,
             sse_streaming,
             sse_events,
             sse_truncated,
@@ -75,7 +76,13 @@ impl Workspace {
                     ui_text(&ui_language, "Timeline"),
                     None,
                 ),
-            ] {
+            ]
+            .into_iter()
+            .filter(|(tab_section, _, _)| {
+                // gRPC responses are decoded from the method descriptor; there is no
+                // OpenAPI contract to check them against.
+                !is_grpc || *tab_section != RequestResponseSection::Contract
+            }) {
                 let selected_section = response_section == tab_section;
                 let tab_ws = workspace.clone();
                 let mut tab_el = pane_tab(
