@@ -1476,15 +1476,16 @@ impl Workspace {
                         return;
                     }
                 };
-                let (mut socket, response) = match tokio_tungstenite::connect_async(request).await {
-                    Ok(pair) => pair,
-                    Err(error) => {
-                        let _ = tx.send(SubscriptionUpdate::Failed(format!(
-                            "WebSocket connection failed: {error}"
-                        )));
-                        return;
-                    }
-                };
+                let (mut socket, response) =
+                    match crate::graphql::subscription::connect(request).await {
+                        Ok(pair) => pair,
+                        Err(error) => {
+                            let _ = tx.send(SubscriptionUpdate::Failed(format!(
+                                "WebSocket connection failed: {error}"
+                            )));
+                            return;
+                        }
+                    };
                 let protocol = crate::graphql::subscription::protocol_from_response(&response);
                 let mut count = 0usize;
                 crate::graphql::subscription::run_subscription(

@@ -2,11 +2,37 @@
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::{
-    Message,
-    client::IntoClientRequest as _,
-    http::{HeaderName, HeaderValue, Request, header::SEC_WEBSOCKET_PROTOCOL},
+use tokio::net::TcpStream;
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream,
+    tungstenite::{
+        Message,
+        client::IntoClientRequest as _,
+        http::{HeaderName, HeaderValue, Request, header::SEC_WEBSOCKET_PROTOCOL},
+    },
 };
+
+/// Installs a rustls crypto provider when the process has none. Several
+/// dependencies enable different providers, so rustls cannot choose
+/// automatically; WebSocket TLS would otherwise panic on the first `wss://`.
+#[allow(deprecated)] // The ring provider is still the one enabled for this build.
+fn ensure_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+/// Connects a WebSocket request, installing the TLS provider first.
+pub async fn connect(
+    request: Request<()>,
+) -> Result<
+    (
+        WebSocketStream<MaybeTlsStream<TcpStream>>,
+        tokio_tungstenite::tungstenite::http::Response<Option<Vec<u8>>>,
+    ),
+    tokio_tungstenite::tungstenite::Error,
+> {
+    ensure_tls_provider();
+    tokio_tungstenite::connect_async(request).await
+}
 
 /// Builds the WebSocket handshake for a `graphql-transport-ws` endpoint,
 /// including caller-supplied headers and the required subprotocol.
@@ -570,9 +596,7 @@ mod tests {
             .expect("runtime");
         runtime.block_on(async move {
             let request = handshake_request(&url, &[]).expect("request");
-            let (mut socket, response) = tokio_tungstenite::connect_async(request)
-                .await
-                .expect("connect");
+            let (mut socket, response) = connect(request).await.expect("connect");
             let protocol = protocol_from_response(&response);
             let mut events = Vec::new();
             let _ = tokio::time::timeout(
