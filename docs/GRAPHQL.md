@@ -80,9 +80,9 @@ views, and can be copied as cURL or saved to history.
 Subscription operations additionally send `Accept: text/event-stream`. When the
 endpoint answers with Server-Sent Events, the response streams into the event
 log and can be canceled like any other SSE request. With a `ws://` or `wss://`
-endpoint, the subscription runs over WebSocket using the
-`graphql-transport-ws` protocol instead, and the message stream is shown in the
-same event log.
+endpoint, the subscription runs over WebSocket using
+`graphql-transport-ws` (or the legacy `graphql-ws` protocol when the server
+selects it), and the message stream is shown in the same event log.
 
 The request tab's **POST / GET** switch controls the transport. GET moves
 `query`, `operationName`, `variables` and `extensions` into the URL query

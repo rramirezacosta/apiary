@@ -41,10 +41,52 @@ pub enum SubscriptionEvent {
     Failed(String),
 }
 
+/// WebSocket sub-protocol used by a GraphQL endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubscriptionProtocol {
+    /// The modern `graphql-transport-ws` protocol.
+    TransportWs,
+    /// The legacy `graphql-ws` (subscriptions-transport-ws) protocol.
+    LegacyWs,
+}
+
+/// Picks the protocol the server accepted during the handshake. Both are
+/// offered, modern first, so the server's selection decides.
+pub fn protocol_from_response<B>(
+    response: &tokio_tungstenite::tungstenite::http::Response<B>,
+) -> SubscriptionProtocol {
+    match response
+        .headers()
+        .get("sec-websocket-protocol")
+        .and_then(|value| value.to_str().ok())
+    {
+        Some(protocol) if protocol.eq_ignore_ascii_case("graphql-ws") => {
+            SubscriptionProtocol::LegacyWs
+        }
+        _ => SubscriptionProtocol::TransportWs,
+    }
+}
+
 /// Runs the `graphql-transport-ws` conversation on an established socket:
 /// `connection_init` → `connection_ack` → `subscribe` → `next`* → `complete`.
 /// Ping/pong messages are answered transparently.
 pub async fn run_subscription<S>(
+    socket: &mut S,
+    payload: Value,
+    protocol: SubscriptionProtocol,
+    on_event: impl FnMut(SubscriptionEvent),
+) where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error>
+        + futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
+        + Unpin,
+{
+    match protocol {
+        SubscriptionProtocol::TransportWs => run_transport_ws(socket, payload, on_event).await,
+        SubscriptionProtocol::LegacyWs => run_legacy_ws(socket, payload, on_event).await,
+    }
+}
+
+async fn run_transport_ws<S>(
     socket: &mut S,
     payload: Value,
     mut on_event: impl FnMut(SubscriptionEvent),
@@ -157,6 +199,113 @@ pub async fn run_subscription<S>(
     on_event(SubscriptionEvent::Completed);
 }
 
+async fn run_legacy_ws<S>(
+    socket: &mut S,
+    payload: Value,
+    mut on_event: impl FnMut(SubscriptionEvent),
+) where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error>
+        + futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
+        + Unpin,
+{
+    if socket
+        .send(Message::Text(
+            json!({ "type": "connection_init", "payload": {} })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .is_err()
+    {
+        on_event(SubscriptionEvent::Failed(
+            "Could not send `connection_init`".to_string(),
+        ));
+        return;
+    }
+    loop {
+        match socket.next().await {
+            Some(Ok(Message::Text(text))) => {
+                let value: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
+                match value.get("type").and_then(Value::as_str) {
+                    Some("connection_ack") => break,
+                    Some("ka") => {}
+                    Some("error") => {
+                        on_event(SubscriptionEvent::Failed(format!(
+                            "GraphQL connection error: {}",
+                            value.get("payload").cloned().unwrap_or_default()
+                        )));
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            Some(Ok(Message::Ping(payload))) => {
+                let _ = socket.send(Message::Pong(payload)).await;
+            }
+            Some(Ok(Message::Close(_))) | None => {
+                on_event(SubscriptionEvent::Failed(
+                    "WebSocket closed before the connection was acknowledged".to_string(),
+                ));
+                return;
+            }
+            Some(Err(error)) => {
+                on_event(SubscriptionEvent::Failed(format!(
+                    "WebSocket error: {error}"
+                )));
+                return;
+            }
+            _ => {}
+        }
+    }
+    on_event(SubscriptionEvent::Started);
+    if socket
+        .send(Message::Text(
+            json!({ "id": "1", "type": "start", "payload": payload })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .is_err()
+    {
+        on_event(SubscriptionEvent::Failed(
+            "Could not send the subscription".to_string(),
+        ));
+        return;
+    }
+    while let Some(message) = socket.next().await {
+        match message {
+            Ok(Message::Text(text)) => {
+                let value: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
+                match value.get("type").and_then(Value::as_str) {
+                    Some("data") => on_event(SubscriptionEvent::Next {
+                        id: value.get("id").and_then(Value::as_str).map(str::to_string),
+                        data: value.get("payload").cloned().unwrap_or_default(),
+                    }),
+                    Some("error") => {
+                        on_event(SubscriptionEvent::Failed(format!(
+                            "GraphQL subscription error: {}",
+                            value.get("payload").cloned().unwrap_or_default()
+                        )));
+                        return;
+                    }
+                    Some("complete") => {
+                        on_event(SubscriptionEvent::Completed);
+                        return;
+                    }
+                    Some("ka") => {}
+                    _ => {}
+                }
+            }
+            Ok(Message::Ping(payload)) => {
+                let _ = socket.send(Message::Pong(payload)).await;
+            }
+            Ok(Message::Close(_)) | Err(_) => break,
+            _ => {}
+        }
+    }
+    on_event(SubscriptionEvent::Completed);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,9 +358,12 @@ mod tests {
                     .unwrap();
             });
             let mut events = Vec::new();
-            run_subscription(&mut client, json!({ "query": "{ ticks }" }), |event| {
-                events.push(event)
-            })
+            run_subscription(
+                &mut client,
+                json!({ "query": "{ ticks }" }),
+                SubscriptionProtocol::TransportWs,
+                |event| events.push(event),
+            )
             .await;
             server_task.await.unwrap();
             assert_eq!(events[0], SubscriptionEvent::Started);
@@ -309,6 +461,7 @@ mod tests {
             run_subscription(
                 &mut client,
                 json!({ "query": "subscription { ticks }" }),
+                SubscriptionProtocol::TransportWs,
                 |event| events.push(event),
             )
             .await;
@@ -324,6 +477,81 @@ mod tests {
             assert_eq!(ticks, vec![1, 2]);
             assert_eq!(events.last(), Some(&SubscriptionEvent::Completed));
         });
+    }
+
+    #[test]
+    fn speaks_the_legacy_graphql_ws_protocol() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let (client_io, server_io) = tokio::io::duplex(8192);
+            let mut client = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+            let mut server = WebSocketStream::from_raw_socket(server_io, Role::Server, None).await;
+            let server_task = tokio::spawn(async move {
+                let init = server.next().await.unwrap().unwrap();
+                assert!(init.to_text().unwrap().contains("connection_init"));
+                server
+                    .send(Message::Text(
+                        json!({ "type": "connection_ack" }).to_string().into(),
+                    ))
+                    .await
+                    .unwrap();
+                server
+                    .send(Message::Text(json!({ "type": "ka" }).to_string().into()))
+                    .await
+                    .unwrap();
+                let start = server.next().await.unwrap().unwrap();
+                let value: Value = serde_json::from_str(start.to_text().unwrap()).unwrap();
+                assert_eq!(value["type"], "start");
+                assert_eq!(value["payload"]["query"], "{ ticks }");
+                server
+                    .send(Message::Text(
+                        json!({ "id": "1", "type": "data", "payload": { "data": { "ticks": 7 } } })
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+                server
+                    .send(Message::Text(
+                        json!({ "id": "1", "type": "complete" }).to_string().into(),
+                    ))
+                    .await
+                    .unwrap();
+            });
+            let mut events = Vec::new();
+            run_subscription(
+                &mut client,
+                json!({ "query": "{ ticks }" }),
+                SubscriptionProtocol::LegacyWs,
+                |event| events.push(event),
+            )
+            .await;
+            server_task.await.unwrap();
+            assert!(events.iter().any(|event| matches!(
+                event,
+                SubscriptionEvent::Next { data, .. } if data["data"]["ticks"] == 7
+            )));
+            assert_eq!(events.last(), Some(&SubscriptionEvent::Completed));
+        });
+    }
+
+    #[test]
+    fn selects_the_protocol_from_the_handshake() {
+        let mut response = tokio_tungstenite::tungstenite::http::Response::new(());
+        assert_eq!(
+            protocol_from_response(&response),
+            SubscriptionProtocol::TransportWs
+        );
+        response
+            .headers_mut()
+            .insert("sec-websocket-protocol", "graphql-ws".parse().unwrap());
+        assert_eq!(
+            protocol_from_response(&response),
+            SubscriptionProtocol::LegacyWs
+        );
     }
 
     #[test]
@@ -348,9 +576,12 @@ mod tests {
                     .unwrap();
             });
             let mut events = Vec::new();
-            run_subscription(&mut client, json!({ "query": "{ ticks }" }), |event| {
-                events.push(event)
-            })
+            run_subscription(
+                &mut client,
+                json!({ "query": "{ ticks }" }),
+                SubscriptionProtocol::TransportWs,
+                |event| events.push(event),
+            )
             .await;
             server_task.await.unwrap();
             assert!(matches!(

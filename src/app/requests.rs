@@ -1437,7 +1437,7 @@ impl Workspace {
                         return;
                     }
                 };
-                let (mut socket, _) = match tokio_tungstenite::connect_async(request).await {
+                let (mut socket, response) = match tokio_tungstenite::connect_async(request).await {
                     Ok(pair) => pair,
                     Err(error) => {
                         let _ = tx.send(SubscriptionUpdate::Failed(format!(
@@ -1446,9 +1446,13 @@ impl Workspace {
                         return;
                     }
                 };
+                let protocol = crate::graphql::subscription::protocol_from_response(&response);
                 let mut count = 0usize;
-                crate::graphql::subscription::run_subscription(&mut socket, payload, |event| {
-                    match event {
+                crate::graphql::subscription::run_subscription(
+                    &mut socket,
+                    payload,
+                    protocol,
+                    |event| match event {
                         crate::graphql::subscription::SubscriptionEvent::Started => {
                             let _ = tx.send(SubscriptionUpdate::Started(format!(
                                 "Connected to {server_for_task}"
@@ -1473,8 +1477,8 @@ impl Workspace {
                         crate::graphql::subscription::SubscriptionEvent::Failed(error) => {
                             let _ = tx.send(SubscriptionUpdate::Failed(error));
                         }
-                    }
-                })
+                    },
+                )
                 .await;
             });
             self.request_tabs[tab_position].active_request = Some(request_task);
