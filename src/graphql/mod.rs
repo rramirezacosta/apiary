@@ -157,25 +157,15 @@ fn analyze_introspection(value: &Value) -> Analysis {
 }
 
 /// Pretty-prints GraphQL SDL. Returns `None` when the source cannot be parsed
-/// or contains no type system definitions. Comments are collected at the top
-/// of the output so endpoint annotations survive formatting.
+/// or contains no type system definitions. Comments stay attached to the
+/// definitions that follow them.
 pub(crate) fn format_source(source: &str) -> Option<String> {
     let document = parser::parse_sdl(source).ok()?;
     if document.types.is_empty() {
         return None;
     }
-    let comments = document
-        .comments
-        .iter()
-        .map(|comment| comment.text.trim_end().to_string())
-        .collect::<Vec<_>>();
     let (schema, _) = schema::Schema::from_doc(document);
-    let formatted = schema.to_sdl();
-    if comments.is_empty() {
-        Some(formatted)
-    } else {
-        Some(format!("{}\n\n{formatted}", comments.join("\n")))
-    }
+    Some(schema.to_sdl())
 }
 
 /// Folds a variables-editor value into a GraphQL request envelope's
@@ -927,6 +917,20 @@ type User {
         assert_eq!(analysis.diagnostics.len(), 1);
         assert_eq!(analysis.diagnostics[0].severity, Severity::Error);
         assert!(analysis.diagnostics[0].message.contains("syntax error"));
+    }
+
+    #[test]
+    fn formatting_keeps_comments_next_to_their_definitions() {
+        let formatted = format_source(
+            "type Query {\n  # the first field\n  a: String\n  b: Int\n}\n# about user\ntype User { id: ID }\n",
+        )
+        .expect("formats");
+        let comment = formatted.find("# about user").unwrap();
+        assert!(formatted.find("type Query").unwrap() < comment);
+        assert!(comment < formatted.find("type User").unwrap());
+        let field_comment = formatted.find("# the first field").unwrap();
+        assert!(field_comment < formatted.find("a: String").unwrap());
+        assert!(field_comment > formatted.find("type Query").unwrap());
     }
 
     #[test]

@@ -76,14 +76,18 @@ runs queries, mutations and subscriptions against an endpoint. See
 
 ## Remaining and open questions
 
-- **Multipart file uploads** (GraphQL multipart request spec) are not supported.
-- **Persisted queries** work through GET + `extensions`, but there is no UI that
-  remembers a hash between attempts.
-- **WebSocket transport** implements `graphql-transport-ws` only, not the
-  legacy `graphql-ws` protocol.
-- An attached schema is not written back into the document; it is merged at
-  analysis time and persisted with the draft.
-- Input objects and list arguments are edited as JSON text in the argument rows.
-- Interface possible types are inferred from `implements` declarations; a schema
-  that never declares them cannot expand interface selections.
-- Introspection directives are parsed but not imported into the SDL model.
+- **List arguments** are edited as JSON text in the argument rows; input
+  objects expand into one row per leaf field.
+- **Persisted queries** include the operation text alongside the hash on every
+  send; there is no automatic hash-only first attempt with a retry on
+  `PersistedQueryNotFound`.
+- **WebSocket transport** implements both `graphql-transport-ws` and the legacy
+  `graphql-ws`, chosen from the server's handshake response.
+- An attached schema is merged into the document only through the
+  **Merge attached schema into document** code action; it is also persisted
+  with the draft.
+- Interface possible types come from `implements` declarations and
+  introspection `possibleTypes`.
+- Introspection directives are imported into the SDL model.
+- Formatting keeps comments attached to the following definition but
+  normalizes descriptions and blank lines.

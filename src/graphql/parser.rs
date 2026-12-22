@@ -11,7 +11,7 @@
 use std::fmt;
 
 /// Zero-based source position (line, column), matching LSP positions.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pos {
     pub line: usize,
     pub column: usize,

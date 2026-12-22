@@ -26,6 +26,11 @@ pub struct Schema {
     pub types: BTreeMap<String, NamedType>,
     pub directives: Vec<DirectiveDef>,
     pub servers: Vec<String>,
+    /// Interface name → object types known to implement it (from introspection
+    /// `possibleTypes`, in addition to `implements` declarations).
+    pub interface_implementors: BTreeMap<String, Vec<String>>,
+    /// Comments from the source, kept so formatting can put them back.
+    pub comments: Vec<Comment>,
     /// Executable operations found in the document, if any.
     pub operations: Vec<ExecutableOperation>,
     /// Fragment definitions found in the document, if any.
@@ -301,6 +306,8 @@ impl Schema {
             types,
             directives: document.directives,
             servers: servers_from_comments(&document.comments),
+            interface_implementors: BTreeMap::new(),
+            comments: document.comments,
             operations: document.operations,
             fragments: document.fragments,
         };
@@ -380,14 +387,70 @@ impl Schema {
                 .and_then(Value::as_str)
                 .map(str::to_string)
         };
+        let directives = schema_value
+            .get("directives")
+            .and_then(Value::as_array)
+            .map(|directives| {
+                directives
+                    .iter()
+                    .filter_map(|directive| {
+                        let name = directive.get("name").and_then(Value::as_str)?;
+                        Some(DirectiveDef {
+                            name: name.to_string(),
+                            description: optional_string(directive.get("description")),
+                            args: directive
+                                .get("args")
+                                .and_then(Value::as_array)
+                                .map(|args| {
+                                    args.iter().map(input_value_from_introspection).collect()
+                                })
+                                .unwrap_or_default(),
+                            repeatable: false,
+                            locations: directive
+                                .get("locations")
+                                .and_then(Value::as_array)
+                                .map(|locations| {
+                                    locations
+                                        .iter()
+                                        .filter_map(Value::as_str)
+                                        .map(str::to_string)
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                            pos: Pos::default(),
+                            end: Pos::default(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let interface_implementors = schema_value
+            .get("types")
+            .and_then(Value::as_array)
+            .map(|types| {
+                types
+                    .iter()
+                    .filter_map(|type_value| {
+                        if type_value.get("kind").and_then(Value::as_str) != Some("INTERFACE") {
+                            return None;
+                        }
+                        let name = type_value.get("name").and_then(Value::as_str)?;
+                        let implementors = names_of(type_value.get("possibleTypes"));
+                        (!implementors.is_empty()).then(|| (name.to_string(), implementors))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let schema = Self {
             description: optional_string(schema_value.get("description")),
             query: root_name("queryType"),
             mutation: root_name("mutationType"),
             subscription: root_name("subscriptionType"),
             types,
-            directives: Vec::new(),
+            directives,
             servers: servers_from_value(value),
+            interface_implementors,
+            comments: Vec::new(),
             operations: Vec::new(),
             fragments: Vec::new(),
         };
@@ -412,6 +475,14 @@ impl Schema {
         for server in other.servers {
             if !self.servers.contains(&server) {
                 self.servers.push(server);
+            }
+        }
+        for (name, implementors) in other.interface_implementors {
+            let entry = self.interface_implementors.entry(name).or_default();
+            for implementor in implementors {
+                if !entry.contains(&implementor) {
+                    entry.push(implementor);
+                }
             }
         }
         for directive in other.directives {
@@ -471,11 +542,39 @@ impl Schema {
             .to_string()
     }
 
-    /// Pretty-prints the schema as SDL. Comments are not preserved.
+    /// Pretty-prints the schema as SDL. Types keep source order and comments
+    /// stay attached to the node that follows them.
     pub fn to_sdl(&self) -> String {
         let mut output = String::new();
+        let mut comments = self.comments.iter().peekable();
         if let Some(description) = &self.description {
             output.push_str(&print_description(description, 0));
+        }
+        enum TopLevel<'a> {
+            Type(&'a NamedType),
+            Directive(&'a DirectiveDef),
+        }
+        let mut nodes = self
+            .types
+            .values()
+            .map(TopLevel::Type)
+            .chain(self.directives.iter().map(TopLevel::Directive))
+            .collect::<Vec<_>>();
+        nodes.sort_by_key(|node| match node {
+            TopLevel::Type(named) => (named.pos.line, named.pos.column),
+            TopLevel::Directive(directive) => (directive.pos.line, directive.pos.column),
+        });
+        for node in nodes {
+            match node {
+                TopLevel::Type(named) => {
+                    flush_comments(&mut comments, named.pos, &mut output, 0);
+                    print_named_type(named, &mut output, &mut comments);
+                }
+                TopLevel::Directive(directive) => {
+                    flush_comments(&mut comments, directive.pos, &mut output, 0);
+                    print_directive_def(directive, &mut output);
+                }
+            }
         }
         let needs_schema_block = !self.types.contains_key("Query")
             || self.query.as_deref() != Some("Query")
@@ -496,85 +595,13 @@ impl Schema {
             }
             output.push_str("}\n\n");
         }
-        for named in self.types.values() {
-            if let Some(description) = &named.description {
-                output.push_str(&print_description(description, 0));
-            }
-            match &named.kind {
-                NamedKind::Scalar => {
-                    output.push_str(&format!("scalar {}\n\n", named.name));
-                }
-                NamedKind::Object { interfaces, fields } => {
-                    output.push_str(&format!("type {}", named.name));
-                    output.push_str(&print_implements(interfaces));
-                    output.push_str(" {\n");
-                    for field in fields {
-                        output.push_str(&print_field(field, 1));
-                    }
-                    output.push_str("}\n\n");
-                }
-                NamedKind::Interface { interfaces, fields } => {
-                    output.push_str(&format!("interface {}", named.name));
-                    output.push_str(&print_implements(interfaces));
-                    output.push_str(" {\n");
-                    for field in fields {
-                        output.push_str(&print_field(field, 1));
-                    }
-                    output.push_str("}\n\n");
-                }
-                NamedKind::Union { members } => {
-                    output.push_str(&format!(
-                        "union {} = {}\n\n",
-                        named.name,
-                        members.join(" | ")
-                    ));
-                }
-                NamedKind::Enum { values } => {
-                    output.push_str(&format!("enum {} {{\n", named.name));
-                    for value in values {
-                        if let Some(description) = &value.description {
-                            output.push_str(&print_description(description, 1));
-                        }
-                        output.push_str(&format!("  {}", value.name));
-                        output.push_str(&print_directives(&value.directives));
-                        output.push('\n');
-                    }
-                    output.push_str("}\n\n");
-                }
-                NamedKind::InputObject { fields } => {
-                    output.push_str(&format!("input {} {{\n", named.name));
-                    for field in fields {
-                        output.push_str(&print_input_value(field, 1));
-                    }
-                    output.push_str("}\n\n");
-                }
-            }
-        }
-        for directive in &self.directives {
-            if let Some(description) = &directive.description {
-                output.push_str(&print_description(description, 0));
-            }
-            output.push_str(&format!("directive @{}", directive.name));
-            if !directive.args.is_empty() {
-                output.push('(');
-                let args = directive
-                    .args
-                    .iter()
-                    .map(render_input_value)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                output.push_str(&args);
-                output.push(')');
-            }
-            if directive.repeatable {
-                output.push_str(" repeatable");
-            }
-            output.push_str(&format!(" on {}\n\n", directive.locations.join(" | ")));
+        for comment in comments {
+            output.push_str(comment.text.trim_end());
+            output.push('\n');
         }
         output.trim_end().to_string() + "\n"
     }
 
-    /// JSON-pointer location map used by go-to-definition and cursor syncing.
     pub fn locations(&self) -> std::collections::HashMap<String, SourceRange> {
         let mut locations = std::collections::HashMap::new();
         for named in self.types.values() {
@@ -788,6 +815,109 @@ fn print_field(field: &FieldDef, indent: usize) -> String {
     output.push_str(&print_directives(&field.directives));
     output.push('\n');
     output
+}
+
+fn flush_comments(
+    comments: &mut std::iter::Peekable<std::slice::Iter<'_, Comment>>,
+    before: Pos,
+    output: &mut String,
+    indent: usize,
+) {
+    while let Some(comment) = comments.peek() {
+        if comment.pos > before {
+            break;
+        }
+        output.push_str(&"  ".repeat(indent));
+        output.push_str(comment.text.trim_end());
+        output.push('\n');
+        comments.next();
+    }
+}
+
+fn print_named_type(
+    named: &NamedType,
+    output: &mut String,
+    comments: &mut std::iter::Peekable<std::slice::Iter<'_, Comment>>,
+) {
+    if let Some(description) = &named.description {
+        output.push_str(&print_description(description, 0));
+    }
+    match &named.kind {
+        NamedKind::Scalar => {
+            output.push_str(&format!("scalar {}\n\n", named.name));
+        }
+        NamedKind::Object { interfaces, fields } => {
+            output.push_str(&format!("type {}", named.name));
+            output.push_str(&print_implements(interfaces));
+            output.push_str(" {\n");
+            for field in fields {
+                flush_comments(comments, field.pos, output, 1);
+                output.push_str(&print_field(field, 1));
+            }
+            output.push_str("}\n\n");
+        }
+        NamedKind::Interface { interfaces, fields } => {
+            output.push_str(&format!("interface {}", named.name));
+            output.push_str(&print_implements(interfaces));
+            output.push_str(" {\n");
+            for field in fields {
+                flush_comments(comments, field.pos, output, 1);
+                output.push_str(&print_field(field, 1));
+            }
+            output.push_str("}\n\n");
+        }
+        NamedKind::Union { members } => {
+            output.push_str(&format!(
+                "union {} = {}\n\n",
+                named.name,
+                members.join(" | ")
+            ));
+        }
+        NamedKind::Enum { values } => {
+            output.push_str(&format!("enum {} {{\n", named.name));
+            for value in values {
+                flush_comments(comments, value.pos, output, 1);
+                if let Some(description) = &value.description {
+                    output.push_str(&print_description(description, 1));
+                }
+                output.push_str(&format!("  {}", value.name));
+                output.push_str(&print_directives(&value.directives));
+                output.push('\n');
+            }
+            output.push_str("}\n\n");
+        }
+        NamedKind::InputObject { fields } => {
+            output.push_str(&format!("input {} {{\n", named.name));
+            for field in fields {
+                flush_comments(comments, field.pos, output, 1);
+                output.push_str(&print_input_value(field, 1));
+            }
+            output.push_str("}\n\n");
+        }
+    }
+}
+
+fn print_directive_def(directive: &DirectiveDef, output: &mut String) {
+    if let Some(description) = &directive.description {
+        output.push_str(&print_description(description, 0));
+    }
+    output.push_str(&format!("directive @{}", directive.name));
+    if !directive.args.is_empty() {
+        output.push('(');
+        output.push_str(
+            &directive
+                .args
+                .iter()
+                .map(render_input_value)
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        output.push(')');
+    }
+    if directive.repeatable {
+        output.push_str(" repeatable");
+    }
+    output.push_str(&format!(" on {}\n\n", directive.locations.join(" | ")));
 }
 
 /// Validates structural rules that can be checked without a full spec engine.
@@ -1164,17 +1294,28 @@ fn possible_object_types(schema: &Schema, name: &str) -> BTreeSet<String> {
     match schema.types.get(name).map(|ty| &ty.kind) {
         Some(NamedKind::Object { .. }) => BTreeSet::from([name.to_string()]),
         Some(NamedKind::Union { members }) => members.iter().cloned().collect(),
-        Some(NamedKind::Interface { .. }) => schema
-            .types
-            .values()
-            .filter(|ty| match &ty.kind {
-                NamedKind::Object { interfaces, .. } => {
-                    interfaces.iter().any(|interface| interface == name)
-                }
-                _ => false,
-            })
-            .map(|ty| ty.name.clone())
-            .collect(),
+        Some(NamedKind::Interface { .. }) => {
+            let mut names = schema
+                .interface_implementors
+                .get(name)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .collect::<BTreeSet<_>>();
+            names.extend(
+                schema
+                    .types
+                    .values()
+                    .filter(|ty| match &ty.kind {
+                        NamedKind::Object { interfaces, .. } => {
+                            interfaces.iter().any(|interface| interface == name)
+                        }
+                        _ => false,
+                    })
+                    .map(|ty| ty.name.clone()),
+            );
+            names
+        }
         _ => BTreeSet::new(),
     }
 }
@@ -1750,6 +1891,11 @@ mod tests {
                   ] },
                   { "kind": "SCALAR", "name": "String" },
                   { "kind": "ENUM", "name": "Color", "enumValues": [ { "name": "RED" } ] }
+                ],
+                "directives": [
+                  { "name": "auth", "description": "Requires authentication",
+                    "locations": ["FIELD_DEFINITION"],
+                    "args": [ { "name": "role", "type": { "kind": "SCALAR", "name": "String" }, "defaultValue": null } ] }
                 ]
               }
             }"#,
@@ -1764,6 +1910,39 @@ mod tests {
         let sdl = schema.to_sdl();
         assert!(sdl.contains("type Query"));
         assert!(sdl.contains("enum Color"));
+        assert!(sdl.contains("directive @auth"));
+        assert!(sdl.contains("on FIELD_DEFINITION"));
+    }
+
+    #[test]
+    fn uses_introspection_possible_types_for_interfaces() {
+        let value: Value = serde_json::from_str(
+            r#"{
+              "__schema": {
+                "queryType": { "name": "Query" },
+                "types": [
+                  { "kind": "OBJECT", "name": "Query", "interfaces": [], "fields": [
+                    { "name": "node", "args": [], "type": { "kind": "INTERFACE", "name": "Node" } }
+                  ] },
+                  { "kind": "INTERFACE", "name": "Node", "fields": [
+                    { "name": "id", "args": [], "type": { "kind": "SCALAR", "name": "ID" } }
+                  ], "possibleTypes": [ { "kind": "OBJECT", "name": "User" } ] },
+                  { "kind": "OBJECT", "name": "User", "interfaces": [], "fields": [
+                    { "name": "id", "args": [], "type": { "kind": "SCALAR", "name": "ID" } }
+                  ] }
+                ]
+              }
+            }"#,
+        )
+        .unwrap();
+        let (schema, _) = Schema::from_introspection(&value).expect("converts");
+        assert_eq!(schema.interface_implementors["Node"], vec!["User"]);
+        assert_eq!(
+            possible_object_types(&schema, "Node")
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec!["User"]
+        );
     }
 
     #[test]
