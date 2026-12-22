@@ -592,11 +592,15 @@ struct RequestHeaderRow {
 struct GrpcTabState {
     method_path: String,
     input_type: String,
+    /// The method accepts a stream of request messages (client/bidi streaming).
+    client_streaming: bool,
     outcome: Option<crate::grpc::GrpcOutcome>,
     /// Outgoing sender while a client/bidi stream is open.
     outgoing: Option<tokio::sync::mpsc::UnboundedSender<prost_reflect::DynamicMessage>>,
     sent_messages: usize,
     received_messages: usize,
+    /// Messages staged for the next batch on an open client/bidi stream.
+    queued_messages: Vec<String>,
 }
 
 struct RequestTab {

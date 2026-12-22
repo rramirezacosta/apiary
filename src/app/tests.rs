@@ -1487,6 +1487,8 @@ package demo.v1;
 service Greeter {
   // Says hello.
   rpc SayHello(HelloRequest) returns (HelloReply);
+  // Uploads greetings.
+  rpc UploadHellos(stream HelloRequest) returns (HelloReply);
 }
 
 message HelloRequest { string name = 1; }
@@ -1839,6 +1841,22 @@ message HelloReply { string message = 1; }
             load_proto_sample(workspace, window, cx);
             let document_id = workspace.documents[workspace.active_document].id;
             workspace.open_request_tab(document_id, 0, window, cx);
+        },
+    );
+    capture(
+        &mut cx,
+        "request-tab-grpc-streaming-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_proto_sample(workspace, window, cx);
+            let document_id = workspace.documents[workspace.active_document].id;
+            workspace.open_request_tab(document_id, 1, window, cx);
+            let tab_id = workspace.request_tabs[0].id;
+            workspace.request_tabs[0].section = super::RequestSection::Body;
+            workspace.queue_grpc_message(tab_id, cx);
         },
     );
     capture(

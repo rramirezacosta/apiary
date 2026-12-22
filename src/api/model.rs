@@ -131,6 +131,8 @@ pub struct GrpcOperation {
     pub input_type: String,
     pub output_type: String,
     pub streaming_label: String,
+    /// The method accepts a stream of request messages (client/bidi streaming).
+    pub client_streaming: bool,
 }
 
 

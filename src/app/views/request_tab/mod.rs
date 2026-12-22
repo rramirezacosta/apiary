@@ -365,7 +365,7 @@ impl Workspace {
                         .is_some_and(|grpc| grpc.outgoing.is_some()),
                 )
             };
-            let (tab_raw_body, editing_server_url, allow_adhoc_body, is_sse, sse_streaming, sse_events, sse_truncated, form_rows) = self
+            let (tab_raw_body, editing_server_url, allow_adhoc_body, is_sse, sse_streaming, sse_events, sse_truncated, form_rows, grpc_client_streaming, queued_grpc_messages) = self
                 .request_tabs
                 .iter()
                 .find(|tab| tab.id == tab_id)
@@ -394,6 +394,13 @@ impl Workspace {
                         tab.sse_events.clone(),
                         tab.sse_truncated,
                         form_rows,
+                        tab.grpc
+                            .as_ref()
+                            .is_some_and(|grpc| grpc.client_streaming),
+                        tab.grpc
+                            .as_ref()
+                            .map(|grpc| grpc.queued_messages.clone())
+                            .unwrap_or_default(),
                     )
                 })
                 .unwrap_or_default();
@@ -970,6 +977,9 @@ impl Workspace {
                     form_rows,
                     editor_preset,
                     allow_adhoc_body,
+                    grpc_client_streaming,
+                    grpc_stream_open: stream_open,
+                    queued_grpc_messages,
                 },
                 cx,
             );
@@ -1085,6 +1095,9 @@ pub(super) struct RequestLeftPaneProps {
     pub form_rows: Vec<(usize, bool, Entity<InputState>, Entity<InputState>, FormFieldKind, Option<PathBuf>)>,
     pub editor_preset: Option<ThemePreset>,
     pub allow_adhoc_body: bool,
+    pub grpc_client_streaming: bool,
+    pub grpc_stream_open: bool,
+    pub queued_grpc_messages: Vec<String>,
 }
 
 pub(super) struct RequestResponsePaneProps {

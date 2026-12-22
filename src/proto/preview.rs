@@ -105,6 +105,7 @@ pub fn preview_operations(model: &ProtoModel) -> Vec<Operation> {
                     input_type: method.input_type.clone(),
                     output_type: method.output_type.clone(),
                     streaming_label: method.streaming_label().to_string(),
+                    client_streaming: method.client_streaming,
                 }),
             });
         }

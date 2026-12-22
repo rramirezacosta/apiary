@@ -98,10 +98,12 @@ impl Workspace {
         let grpc = operation.grpc.as_ref().map(|grpc| GrpcTabState {
             method_path: grpc.method_path.clone(),
             input_type: grpc.input_type.clone(),
+            client_streaming: grpc.client_streaming,
             outcome: None,
             outgoing: None,
             sent_messages: 0,
             received_messages: 0,
+            queued_messages: Vec::new(),
         });
         let body_example = if let Some(grpc) = &grpc {
             self.documents[document_position]
@@ -1895,7 +1897,11 @@ impl Workspace {
         let message = match proto::message_from_json(method.input(), &body_text) {
             Ok(message) => message,
             Err(error) => {
-                let msg = format!("Request message is not valid: {error}");
+                let msg = ui_text_with(
+                    &self.settings.ui_language,
+                    "Request message is not valid: {error}",
+                    &[("{error}", &error)],
+                );
                 self.request_tabs[tab_position].request_validation_message = msg.clone();
                 self.request_validation_message = msg;
                 cx.notify();
@@ -1914,7 +1920,12 @@ impl Workspace {
                 if let Some(grpc) = tab.grpc.as_mut() {
                     grpc.sent_messages += 1;
                     let count = grpc.sent_messages;
-                    tab.request_result.push_str(&format!("\n\n→ sent message {count}"));
+                    tab.request_result.push_str("\n\n");
+                    tab.request_result.push_str(&ui_text_with(
+                        &self.settings.ui_language,
+                        "→ sent message {count}",
+                        &[("{count}", &count.to_string())],
+                    ));
                 }
             } else if let Some(grpc) = tab.grpc.as_mut() {
                 grpc.outgoing = None;
@@ -2218,7 +2229,12 @@ impl Workspace {
                                 0
                             };
                             tab.request_result = format!(
-                                "GRPC stream · {received} message(s) received\n\n{}",
+                                "{}\n\n{}",
+                                ui_text_with(
+                                    &workspace.settings.ui_language,
+                                    "GRPC stream · {count} message(s) received",
+                                    &[("{count}", &received.to_string())],
+                                ),
                                 tab.raw_response_body.trim_end()
                             );
                         }
@@ -2229,9 +2245,14 @@ impl Workspace {
                             }
                             match error {
                                 Some(error) => {
-                                    tab.request_result.push_str(&format!(
-                                        "\n\nStream ended after {} ms: {error}",
-                                        elapsed.as_millis()
+                                    tab.request_result.push_str("\n\n");
+                                    tab.request_result.push_str(&ui_text_with(
+                                        &workspace.settings.ui_language,
+                                        "Stream ended after {ms} ms: {error}",
+                                        &[
+                                            ("{ms}", &elapsed.as_millis().to_string()),
+                                            ("{error}", &error),
+                                        ],
                                     ));
                                     workspace.status = ui_text_with(
                                         &workspace.settings.ui_language,
@@ -2240,9 +2261,11 @@ impl Workspace {
                                     );
                                 }
                                 None => {
-                                    tab.request_result.push_str(&format!(
-                                        "\n\nStream completed in {} ms",
-                                        elapsed.as_millis()
+                                    tab.request_result.push_str("\n\n");
+                                    tab.request_result.push_str(&ui_text_with(
+                                        &workspace.settings.ui_language,
+                                        "Stream completed in {ms} ms",
+                                        &[("{ms}", &elapsed.as_millis().to_string())],
                                     ));
                                     workspace.status = ui_text(
                                         &workspace.settings.ui_language,
@@ -2264,13 +2287,127 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Stages the current editor message for the next batch on a client/bidi stream.
+    pub(super) fn queue_grpc_message(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(tab_position) = self.request_tabs.iter().position(|tab| tab.id == tab_id) else {
+            return;
+        };
+        let Some(descriptor) = self
+            .documents
+            .iter()
+            .find(|document| document.id == self.request_tabs[tab_position].document_id)
+            .and_then(|document| document.proto_model.as_ref())
+            .and_then(|model| {
+                model.message(&self.request_tabs[tab_position].grpc.as_ref()?.input_type)
+            })
+        else {
+            return;
+        };
+        let body = self.request_tabs[tab_position]
+            .body_input
+            .read(cx)
+            .value()
+            .to_string();
+        match proto::message_from_json(descriptor, &body) {
+            Ok(_) => {
+                let trimmed = body.trim().to_string();
+                if let Some(grpc) = self.request_tabs[tab_position].grpc.as_mut() {
+                    grpc.queued_messages.push(trimmed);
+                }
+            }
+            Err(error) => {
+                self.request_tabs[tab_position].request_validation_message = ui_text_with(
+                    &self.settings.ui_language,
+                    "Request message is not valid: {error}",
+                    &[("{error}", &error)],
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn remove_queued_grpc_message(
+        &mut self,
+        tab_id: u64,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+            && let Some(grpc) = tab.grpc.as_mut()
+            && index < grpc.queued_messages.len()
+        {
+            grpc.queued_messages.remove(index);
+        }
+        cx.notify();
+    }
+
+    /// Sends every staged message on the open stream, in order.
+    pub(super) fn send_queued_grpc_messages(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(tab_position) = self.request_tabs.iter().position(|tab| tab.id == tab_id) else {
+            return;
+        };
+        let Some(sender) = self.request_tabs[tab_position]
+            .grpc
+            .as_ref()
+            .and_then(|grpc| grpc.outgoing.clone())
+        else {
+            return;
+        };
+        let Some(descriptor) = self
+            .documents
+            .iter()
+            .find(|document| document.id == self.request_tabs[tab_position].document_id)
+            .and_then(|document| document.proto_model.as_ref())
+            .and_then(|model| {
+                model.message(&self.request_tabs[tab_position].grpc.as_ref()?.input_type)
+            })
+        else {
+            return;
+        };
+        let queued = self.request_tabs[tab_position]
+            .grpc
+            .as_ref()
+            .map(|grpc| grpc.queued_messages.clone())
+            .unwrap_or_default();
+        let mut sent = 0;
+        for body in &queued {
+            let Ok(message) = proto::message_from_json(descriptor.clone(), body) else {
+                break;
+            };
+            if sender.send(message).is_err() {
+                break;
+            }
+            sent += 1;
+        }
+        if sent == 0 {
+            return;
+        }
+        let tab = &mut self.request_tabs[tab_position];
+        if let Some(grpc) = tab.grpc.as_mut() {
+            grpc.queued_messages.drain(..sent);
+            grpc.sent_messages += sent;
+            let total = grpc.sent_messages;
+            tab.request_result.push_str("\n\n");
+            tab.request_result.push_str(&ui_text_with(
+                &self.settings.ui_language,
+                "→ sent {sent} queued message(s) · {total} total",
+                &[("{sent}", &sent.to_string()), ("{total}", &total.to_string())],
+            ));
+        }
+        cx.notify();
+    }
+
     /// Ends the request side of an open client/bidi stream so the server can finish.
     pub(super) fn complete_grpc_stream(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
             if let Some(grpc) = tab.grpc.as_mut() {
                 grpc.outgoing = None;
             }
-            tab.request_result.push_str("\n\n→ stream input completed");
+            tab.request_result.push_str("\n\n");
+            tab.request_result.push_str(&ui_text(
+                &self.settings.ui_language,
+                "→ stream input completed",
+            ));
         }
         cx.notify();
     }

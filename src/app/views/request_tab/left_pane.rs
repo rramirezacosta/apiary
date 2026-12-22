@@ -36,6 +36,9 @@ impl Workspace {
             form_rows,
             editor_preset,
             allow_adhoc_body,
+            grpc_client_streaming,
+            grpc_stream_open,
+            queued_grpc_messages,
         } = props;
         let background = cx.theme().background;
         let border = cx.theme().border;
@@ -297,8 +300,11 @@ impl Workspace {
                                             "The request body is optional; leave it empty when it is not needed."
                                         },
                                     )),
-                            )
-                            .child(div().w_full().px_3().child(content_selector));
+                            );
+                        if operation.grpc.is_none() {
+                            content =
+                                content.child(div().w_full().px_3().child(content_selector));
+                        }
 
                         if is_multipart || is_urlencoded {
                             let mut form_list = v_flex().w_full().gap_2().px_3().pb_3();
@@ -406,6 +412,95 @@ impl Workspace {
                                         cx,
                                     )),
                             );
+                        }
+                        if grpc_client_streaming {
+                            let mut queue = v_flex()
+                                .w_full()
+                                .gap_1()
+                                .px_3()
+                                .pb_2()
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(section_label_owned(
+                                            ui_text(&ui_language, "Message queue"),
+                                            muted_foreground,
+                                        ))
+                                        .child(
+                                            Button::new(format!("grpc-queue-add-{tab_id}"))
+                                                .icon(assets::IconName::Plus)
+                                                .label(ui_text(&ui_language, "Queue message"))
+                                                .outline()
+                                                .small()
+                                                .on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.queue_grpc_message(tab_id, cx);
+                                                    },
+                                                )),
+                                        )
+                                        .when(!queued_grpc_messages.is_empty(), |this| {
+                                            this.child(
+                                                Button::new(format!(
+                                                    "grpc-queue-send-{tab_id}"
+                                                ))
+                                                .icon(assets::IconName::Send)
+                                                .label(ui_text(&ui_language, "Send queued"))
+                                                .small()
+                                                .disabled(!grpc_stream_open)
+                                                .on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        this.send_queued_grpc_messages(
+                                                            tab_id, cx,
+                                                        );
+                                                    },
+                                                )),
+                                            )
+                                        }),
+                                );
+                            for (index, message) in queued_grpc_messages.iter().enumerate() {
+                                let preview = message.split_whitespace().collect::<Vec<_>>().join(" ");
+                                queue = queue.child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .gap_2()
+                                        .rounded(px(4.))
+                                        .border_1()
+                                        .border_color(border)
+                                        .px_2()
+                                        .py_1()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .font_family(mono_font.clone())
+                                                .text_xs()
+                                                .child(preview),
+                                        )
+                                        .child(
+                                            Button::new(format!(
+                                                "grpc-queue-remove-{tab_id}-{index}"
+                                            ))
+                                            .icon(assets::IconName::X)
+                                            .ghost()
+                                            .small()
+                                            .tooltip(ui_text(
+                                                &ui_language,
+                                                "Remove queued message",
+                                            ))
+                                            .on_click(cx.listener(
+                                                move |this, _, _, cx| {
+                                                    this.remove_queued_grpc_message(
+                                                        tab_id, index, cx,
+                                                    );
+                                                },
+                                            )),
+                                        ),
+                                );
+                            }
+                            content = content.child(queue);
                         }
                         if let Some(description) = request_body
                             .get("description")
