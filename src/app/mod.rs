@@ -455,6 +455,8 @@ struct Document {
     operations: Vec<Operation>,
     /// Compiled protobuf model for `.proto` documents.
     proto_model: Option<ProtoModel>,
+    /// Descriptors came from server reflection, so the editor text is not the source of truth.
+    reflected: bool,
     selected_operation: usize,
     expanded_operations: HashSet<usize>,
     collapsed_tags: HashSet<String>,
@@ -590,8 +592,6 @@ struct RequestHeaderRow {
 struct GrpcTabState {
     method_path: String,
     input_type: String,
-    output_type: String,
-    streaming_label: String,
     outcome: Option<crate::grpc::GrpcOutcome>,
     /// Outgoing sender while a client/bidi stream is open.
     outgoing: Option<tokio::sync::mpsc::UnboundedSender<prost_reflect::DynamicMessage>>,
@@ -670,6 +670,8 @@ pub struct Workspace {
     title_bar_drag_origin: Option<Point<Pixels>>,
     next_document_id: u64,
     pending_documents: Vec<(String, Option<PathBuf>, String, &'static str)>,
+    /// Reflected proto models waiting for the next render to become documents.
+    pending_reflected_documents: Vec<(String, ProtoModel)>,
     url_input: Entity<InputState>,
     body_input: Entity<EditorState>,
     selected_content_type: String,
@@ -708,6 +710,7 @@ pub struct Workspace {
     welcome_screen: bool,
     validation_limit_input: Entity<InputState>,
     timeout_input: Entity<InputState>,
+    proto_include_input: Entity<InputState>,
     vim_timeout_input: Entity<InputState>,
     editor_font_size_input: Entity<InputState>,
     editor_zoom_scroll_accum: f32,
@@ -1164,7 +1167,9 @@ impl Workspace {
     ) -> Self {
         let window_controls_layout = system_window_controls_layout();
         let ui_language = settings.ui_language.clone();
-        let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://…"));
+        let url_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://… or grpc://host:port")
+        });
         let body_input = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("json")
@@ -1204,6 +1209,18 @@ impl Workspace {
         });
         let vim_timeout_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(format!("{} ms", settings.vim_timeout_ms))
+        });
+        let proto_include_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(ui_text(&ui_language, "Comma-separated include directories"))
+                .default_value(
+                    settings
+                        .proto_include_paths
+                        .iter()
+                        .map(|path| path.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                )
         });
         let editor_font_size_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(format!("{} px", settings.editor_font_size))
@@ -1300,6 +1317,15 @@ impl Workspace {
             |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     this.apply_vim_timeout(window, cx);
+                }
+            },
+        ));
+        settings_subscriptions.push(cx.subscribe_in(
+            &proto_include_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.apply_proto_include_paths(window, cx);
                 }
             },
         ));
@@ -1404,6 +1430,7 @@ impl Workspace {
             title_bar_drag_origin: None,
             next_document_id: 0,
             pending_documents: Vec::new(),
+            pending_reflected_documents: Vec::new(),
             url_input,
             body_input,
             selected_content_type: String::new(),
@@ -1442,6 +1469,7 @@ impl Workspace {
             welcome_screen: false,
             validation_limit_input,
             timeout_input,
+            proto_include_input,
             vim_timeout_input,
             editor_font_size_input,
             editor_zoom_scroll_accum: 0.0,
@@ -2041,6 +2069,9 @@ impl Render for Workspace {
         }
         for (title, path, contents, language) in std::mem::take(&mut self.pending_documents) {
             self.add_document(title, path, contents, language, window, cx);
+        }
+        for (title, model) in std::mem::take(&mut self.pending_reflected_documents) {
+            self.add_reflected_document(title, model, window, cx);
         }
         if self.follow_cursor
             && !self.welcome_screen

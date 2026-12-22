@@ -30,7 +30,9 @@ impl Codec for DynamicCodec {
     type Decoder = DynamicDecoder;
 
     fn encoder(&mut self) -> Self::Encoder {
-        DynamicEncoder
+        DynamicEncoder {
+            descriptor: self.encode.clone(),
+        }
     }
 
     fn decoder(&mut self) -> Self::Decoder {
@@ -40,14 +42,24 @@ impl Codec for DynamicCodec {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct DynamicEncoder;
+#[derive(Clone, Debug)]
+pub struct DynamicEncoder {
+    descriptor: MessageDescriptor,
+}
 
 impl Encoder for DynamicEncoder {
     type Item = DynamicMessage;
     type Error = Status;
 
     fn encode(&mut self, item: Self::Item, dst: &mut EncodeBuf<'_>) -> Result<(), Status> {
+        use prost_reflect::ReflectMessage as _;
+        if item.descriptor() != self.descriptor {
+            return Err(Status::internal(format!(
+                "Request message `{}` does not match the method input `{}`",
+                item.descriptor().full_name(),
+                self.descriptor.full_name()
+            )));
+        }
         item.encode(dst)
             .map_err(|error| Status::internal(format!("Could not encode request message: {error}")))
     }

@@ -11,6 +11,7 @@ use protox::Compiler;
 
 use super::model::ProtoModel;
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Severity {
     Error,
@@ -80,6 +81,7 @@ pub struct Diagnostic {
 }
 
 /// Result of compiling one `.proto` document.
+#[allow(dead_code)]
 pub struct Analysis {
     /// The browsable model, when compilation succeeded.
     pub model: Option<ProtoModel>,

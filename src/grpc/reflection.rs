@@ -1,18 +1,14 @@
 //! gRPC server reflection: discovering services and resolving method descriptors.
 
+use std::collections::HashSet;
+
 use prost::Message as _;
-use prost_reflect::{DescriptorPool, MethodDescriptor};
+use prost_reflect::DescriptorPool;
 use prost_types::{FileDescriptorProto, FileDescriptorSet};
 use tonic::transport::Channel;
 use tonic_reflection::pb::{v1 as reflection_v1, v1alpha as reflection_v1alpha};
 
-/// A method resolved from a server's reflection service.
-#[derive(Clone, Debug)]
-pub struct ReflectedMethod {
-    pub pool: DescriptorPool,
-    pub method: MethodDescriptor,
-    pub service_name: String,
-}
+use crate::proto::ProtoModel;
 
 #[derive(Clone, Copy, Debug)]
 enum ReflectionRequest {
@@ -59,49 +55,43 @@ pub async fn list_services(channel: &Channel) -> Result<Vec<String>, String> {
     }
 }
 
-/// Resolves a method (e.g. `demo.v1.Greeter/SayHello` or `demo.v1.Greeter.SayHello`)
-/// into a descriptor pool and method descriptor.
-pub async fn resolve_method(channel: &Channel, method_path: &str) -> Result<ReflectedMethod, String> {
-    let normalized = method_path.trim().trim_start_matches('/');
-    let (service_name, method_name) = if let Some((service, method)) = normalized.split_once('/') {
-        (service, method)
-    } else if let Some((service, method)) = normalized.rsplit_once('.') {
-        (service, method)
-    } else {
-        return Err(format!("`{method_path}` is not a gRPC method path"));
-    };
-    if service_name.is_empty() || method_name.is_empty() {
-        return Err(format!("`{method_path}` is not a gRPC method path"));
+/// Discovers every service on the server and builds a browsable proto model from it.
+pub async fn reflected_model(channel: &Channel, target_label: &str) -> Result<ProtoModel, String> {
+    let services = list_services(channel).await?;
+    if services.is_empty() {
+        return Err("The server exposes no services through reflection".to_string());
     }
-    let answer = reflection_request(
-        channel,
-        ReflectionRequest::FileContainingSymbol,
-        service_name,
-    )
-    .await
-    .map_err(|error| error.message)?;
-    let files = match answer {
-        ReflectionAnswer::Files(files) => files,
-        ReflectionAnswer::Services(_) => {
-            return Err("Unexpected reflection response".to_string());
+    let mut files: Vec<FileDescriptorProto> = Vec::new();
+    let mut seen = HashSet::new();
+    for service in &services {
+        let answer = reflection_request(
+            channel,
+            ReflectionRequest::FileContainingSymbol,
+            service,
+        )
+        .await
+        .map_err(|error| error.message)?;
+        let ReflectionAnswer::Files(raw) = answer else {
+            continue;
+        };
+        for bytes in raw {
+            let file = FileDescriptorProto::decode(bytes.as_slice())
+                .map_err(|error| format!("Invalid descriptor from reflection: {error}"))?;
+            if seen.insert(file.name.clone().unwrap_or_default()) {
+                files.push(file);
+            }
         }
-    };
-    let pool = pool_from_file_descriptors(files)?;
-    let service = pool
-        .get_service_by_name(service_name)
-        .ok_or_else(|| format!("The server did not describe service `{service_name}`"))?;
-    let method = service
-        .methods()
-        .find(|method| method.name() == method_name)
-        .ok_or_else(|| format!("Service `{service_name}` has no method `{method_name}`"))?;
-    Ok(ReflectedMethod {
-        pool,
-        method,
-        service_name: service_name.to_string(),
+    }
+    let pool = DescriptorPool::from_file_descriptor_set(FileDescriptorSet {
+        file: files,
+        ..Default::default()
     })
+    .map_err(|error| format!("Invalid descriptor from reflection: {error}"))?;
+    Ok(ProtoModel::from_reflected_pool(pool, target_label))
 }
 
 /// Builds a descriptor pool from the raw `FileDescriptorProto`s a reflection server returns.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn pool_from_file_descriptors(files: Vec<Vec<u8>>) -> Result<DescriptorPool, String> {
     let mut set = FileDescriptorSet::default();
     for bytes in files {

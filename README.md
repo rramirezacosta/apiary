@@ -26,6 +26,10 @@ Try any operation from the preview or open a request tab: query and path paramet
 
 ![Apiary request tab with parameters on the left and a JSON response on the right](docs/screenshots/request.png)
 
+### Talk to gRPC services
+
+Open `.proto` files with syntax highlighting, live compiler diagnostics, completions and hover docs, then browse services and methods in the preview. Request tabs can call gRPC methods with JSON messages and metadata, covering unary, server-streaming, client-streaming and bidirectional-streaming methods, and they generate matching `grpcurl` commands. Enter a `grpc://host:port` target in the Open URL dialog to discover services through server reflection.
+
 ### Make it yours
 
 Choose from 35 built-in light and dark themes, switch on Vim mode, and use the interface in English, Spanish, Portuguese (Brazil), French, German, Japanese, Simplified Chinese, Russian, Korean, Esperanto, or Italian.

@@ -338,6 +338,54 @@ pub(super) fn save_settings(settings: &AppSettings) {
 
 impl Workspace {
         /// Persist the Vim ambiguous-mapping timeout from its input.
+        pub(super) fn apply_proto_include_paths(
+            &mut self,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let value = self.proto_include_input.read(cx).value().to_string();
+            let paths = value
+                .split(',')
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+                .collect::<Vec<_>>();
+            if paths == self.settings.proto_include_paths {
+                return;
+            }
+            self.settings.proto_include_paths = paths.clone();
+            save_settings(&self.settings);
+            let display = paths
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.proto_include_input.update(cx, |state, cx| {
+                state.set_value(display.clone(), window, cx);
+            });
+            let document_ids = self
+                .documents
+                .iter()
+                .filter(|document| document.language == "proto" && !document.reflected)
+                .map(|document| document.id)
+                .collect::<Vec<_>>();
+            for document_id in document_ids {
+                self.schedule_validation(document_id, false, cx);
+            }
+            let message = if paths.is_empty() {
+                ui_text(&self.settings.ui_language, "Proto include paths cleared")
+            } else {
+                ui_text_with(
+                    &self.settings.ui_language,
+                    "Proto include paths saved · {paths}",
+                    &[("{paths}", &display)],
+                )
+            };
+            self.settings_feedback = Some(SettingsFeedback::success(message.clone()));
+            self.status = message;
+            cx.notify();
+        }
+
         pub(super) fn apply_vim_timeout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
             let raw = self.vim_timeout_input.read(cx).value().trim().to_string();
             let value = if raw.is_empty() {

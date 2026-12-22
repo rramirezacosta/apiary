@@ -138,6 +138,7 @@ impl Workspace {
             api_info: None,
             operations: Vec::new(),
             proto_model: None,
+            reflected: false,
             selected_operation: 0,
             expanded_operations: HashSet::new(),
             collapsed_tags: HashSet::new(),
@@ -350,6 +351,11 @@ impl Workspace {
         else {
             return;
         };
+        // Reflected documents are descriptor-backed; the editor text is only a placeholder.
+        if document.reflected {
+            document.validation_state = ValidationState::Valid;
+            return;
+        }
         document.validation_generation += 1;
         document.validation_state = ValidationState::Pending;
         let generation = document.validation_generation;
@@ -571,7 +577,7 @@ impl Workspace {
             else {
                 return;
             };
-            if document.validation_generation != generation {
+            if document.validation_generation != generation || document.reflected {
                 return;
             }
             document.validation_state = if analysis.diagnostics.is_empty() {
@@ -1430,6 +1436,10 @@ impl Workspace {
     }
 
     pub(super) fn open_url_string(&mut self, url: String, cx: &mut Context<Self>) {
+        if url.starts_with("grpc://") || url.starts_with("grpcs://") {
+            self.connect_grpc_target(url, cx);
+            return;
+        }
         let safe_url = api::safe_url_for_display(&url);
         self.status = ui_text_with(
             &self.settings.ui_language,
@@ -1497,6 +1507,91 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Connects to a gRPC server and opens its reflected services as a browsable document.
+    pub(super) fn connect_grpc_target(&mut self, input: String, cx: &mut Context<Self>) {
+        let target = match grpc::parse_target(&input) {
+            Ok(target) => target,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        let label = target.uri();
+        self.status = ui_text_with(
+            &self.settings.ui_language,
+            "Connecting to {target}…",
+            &[("{target}", &label)],
+        );
+        cx.notify();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let task_target = target.clone();
+        self.runtime.spawn(async move {
+            let result = async {
+                let channel = grpc::connect(&task_target).await?;
+                grpc::reflected_model(&channel, &task_target.uri()).await
+            }
+            .await;
+            let _ = sender.send(result);
+        });
+        let entity = cx.entity();
+        cx.spawn(async move |_, cx| {
+            if let Ok(result) = receiver.await {
+                entity.update(cx, |workspace, cx| match result {
+                    Ok(model) => {
+                        workspace
+                            .pending_reflected_documents
+                            .push((format!("gRPC {label}"), model));
+                        workspace.status = ui_text_with(
+                            &workspace.settings.ui_language,
+                            "Discovered gRPC services at {target}",
+                            &[("{target}", &label)],
+                        );
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        workspace.status = ui_text_with(
+                            &workspace.settings.ui_language,
+                            "Could not connect to gRPC server: {error}",
+                            &[("{error}", &error)],
+                        );
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Adds a read-only document whose preview comes from reflected descriptors.
+    pub(super) fn add_reflected_document(
+        &mut self,
+        title: String,
+        model: ProtoModel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let contents = format!(
+            "// gRPC descriptors reflected from {title}.\n// Browse the services in the API preview; request tabs talk to the server.\n"
+        );
+        self.add_document(title, None, contents, "proto", window, cx);
+        let Some(document) = self.documents.last_mut() else {
+            return;
+        };
+        document.reflected = true;
+        document.validation_state = ValidationState::Valid;
+        document.api_info = Some(proto::preview_api_info(&model));
+        document.operations = proto::preview_operations(&model);
+        document.proto_model = Some(model);
+        document.spec_document = None;
+        document.spec_diagnostics.clear();
+        document.spec_locations.clear();
+        document.is_swagger2 = false;
+        let document_id = document.id;
+        self.set_document_diagnostics(document_id, Vec::new(), cx);
+        cx.notify();
     }
 
     pub(super) fn open_url_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {

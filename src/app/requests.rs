@@ -98,8 +98,6 @@ impl Workspace {
         let grpc = operation.grpc.as_ref().map(|grpc| GrpcTabState {
             method_path: grpc.method_path.clone(),
             input_type: grpc.input_type.clone(),
-            output_type: grpc.output_type.clone(),
-            streaming_label: grpc.streaming_label.clone(),
             outcome: None,
             outgoing: None,
             sent_messages: 0,

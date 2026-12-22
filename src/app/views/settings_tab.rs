@@ -1502,7 +1502,18 @@ impl Workspace {
             "Skip TLS certificate verification only for https://localhost and 127.0.0.1.",
             "tls ssl certificate self-signed localhost https insecure",
         );
-        let show_all_rows = !show_limit && !show_timeout && !show_redirects && !show_localhost_tls;
+        let show_proto_includes = setting_matches(
+            search,
+            &ui_language,
+            "Proto include paths",
+            "Extra directories used to resolve imports in .proto files.",
+            "grpc protobuf proto import include directory path",
+        );
+        let show_all_rows = !show_limit
+            && !show_timeout
+            && !show_redirects
+            && !show_localhost_tls
+            && !show_proto_includes;
 
         let mut card = panel_card(theme).w_full().gap_3().p_4().child(
             self.settings_card_header(
@@ -1597,6 +1608,20 @@ impl Workspace {
                     },
                     theme,
                 ),
+            ));
+        }
+
+        if show_proto_includes || show_all_rows {
+            card = card.child(settings_row(
+                theme,
+                ui_text(&ui_language, "Proto include paths"),
+                Some(ui_text(
+                    &ui_language,
+                    "Extra directories for resolving imports in .proto files. Separate with commas; press Enter to apply.",
+                )),
+                div()
+                    .w(px(320.))
+                    .child(Input::new(&self.proto_include_input).small()),
             ));
         }
 

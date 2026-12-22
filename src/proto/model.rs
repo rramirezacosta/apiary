@@ -11,12 +11,14 @@ use prost_types::{
     FileDescriptorSet, field_descriptor_proto::Label,
 };
 
+// The model is consumed incrementally by the preview and request tabs; keep the full
+// descriptor-derived shape available rather than trimming fields to today's readers.
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct ProtoModel {
     pub file_name: String,
     pub package: String,
     pub syntax: String,
-    pub imports: Vec<String>,
     pub services: Vec<ProtoService>,
     pub messages: Vec<ProtoMessage>,
     pub enums: Vec<ProtoEnum>,
@@ -24,6 +26,7 @@ pub struct ProtoModel {
     pub pool: DescriptorPool,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct ProtoService {
     pub name: String,
@@ -32,6 +35,7 @@ pub struct ProtoService {
     pub methods: Vec<ProtoMethod>,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct ProtoMethod {
     pub name: String,
@@ -45,10 +49,6 @@ pub struct ProtoMethod {
 }
 
 impl ProtoMethod {
-    pub fn is_streaming(&self) -> bool {
-        self.client_streaming || self.server_streaming
-    }
-
     pub fn streaming_label(&self) -> &'static str {
         match (self.client_streaming, self.server_streaming) {
             (false, false) => "unary",
@@ -59,6 +59,7 @@ impl ProtoMethod {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct ProtoMessage {
     pub name: String,
@@ -69,6 +70,7 @@ pub struct ProtoMessage {
     pub enums: Vec<ProtoEnum>,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct ProtoField {
     pub name: String,
@@ -78,6 +80,7 @@ pub struct ProtoField {
     pub optional: bool,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct ProtoEnum {
     pub name: String,
@@ -173,7 +176,6 @@ impl ProtoModel {
             file_name: primary_file.to_string(),
             package,
             syntax: file.syntax.clone().unwrap_or_else(|| "proto2".to_string()),
-            imports: file.dependency.clone(),
             services,
             messages,
             enums,
@@ -181,19 +183,64 @@ impl ProtoModel {
         })
     }
 
+    /// Builds a model from descriptors discovered through server reflection.
+    pub fn from_reflected_pool(pool: DescriptorPool, target: &str) -> Self {
+        let services = pool
+            .services()
+            .map(|service| ProtoService {
+                name: service.name().to_string(),
+                full_name: service.full_name().to_string(),
+                description: String::new(),
+                methods: service
+                    .methods()
+                    .map(|method| ProtoMethod {
+                        full_name: format!("{}/{}", service.full_name(), method.name()),
+                        input_type: method.input().full_name().to_string(),
+                        output_type: method.output().full_name().to_string(),
+                        client_streaming: method.is_client_streaming(),
+                        server_streaming: method.is_server_streaming(),
+                        description: String::new(),
+                        name: method.name().to_string(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        let messages = pool
+            .all_messages()
+            .map(|message| ProtoMessage {
+                name: message.name().to_string(),
+                full_name: message.full_name().to_string(),
+                description: String::new(),
+                fields: message.fields().map(field_from_descriptor).collect(),
+                nested: Vec::new(),
+                enums: Vec::new(),
+            })
+            .collect();
+        let enums = pool
+            .all_enums()
+            .map(|value| ProtoEnum {
+                name: value.name().to_string(),
+                full_name: value.full_name().to_string(),
+                description: String::new(),
+                values: value
+                    .values()
+                    .map(|value| (value.name().to_string(), value.number()))
+                    .collect(),
+            })
+            .collect();
+        Self {
+            file_name: target.to_string(),
+            package: String::new(),
+            syntax: "proto3".to_string(),
+            services,
+            messages,
+            enums,
+            pool,
+        }
+    }
+
     pub fn message(&self, full_name: &str) -> Option<MessageDescriptor> {
         self.pool.get_message_by_name(full_name)
-    }
-
-    pub fn service(&self, full_name: &str) -> Option<&ProtoService> {
-        self.services.iter().find(|service| service.full_name == full_name)
-    }
-
-    pub fn method(&self, method_path: &str) -> Option<&ProtoMethod> {
-        self.services
-            .iter()
-            .flat_map(|service| &service.methods)
-            .find(|method| method.full_name == method_path)
     }
 
     /// OpenAPI-style schema value for a message, so the preview's schema tree can render it.
@@ -217,6 +264,33 @@ fn descendants(message: &ProtoMessage) -> Box<dyn Iterator<Item = &ProtoMessage>
             .iter()
             .flat_map(|nested| std::iter::once(nested).chain(descendants(nested))),
     )
+}
+
+fn field_from_descriptor(field: prost_reflect::FieldDescriptor) -> ProtoField {
+    let base = kind_label(&field.kind());
+    let type_label = if field.is_map() {
+        match field.kind() {
+            Kind::Message(entry) => format!(
+                "map<{}, {}>",
+                kind_label(&entry.map_entry_key_field().kind()),
+                kind_label(&entry.map_entry_value_field().kind())
+            ),
+            _ => base,
+        }
+    } else if field.is_list() {
+        format!("repeated {base}")
+    } else if field.supports_presence() {
+        format!("optional {base}")
+    } else {
+        base
+    };
+    ProtoField {
+        name: field.name().to_string(),
+        number: field.number() as i32,
+        type_label,
+        description: String::new(),
+        optional: field.supports_presence(),
+    }
 }
 
 fn qualify(package: &str, name: &str) -> String {

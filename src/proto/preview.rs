@@ -104,19 +104,12 @@ pub fn preview_operations(model: &ProtoModel) -> Vec<Operation> {
                     method_path: method.full_name.clone(),
                     input_type: method.input_type.clone(),
                     output_type: method.output_type.clone(),
-                    client_streaming: method.client_streaming,
-                    server_streaming: method.server_streaming,
                     streaming_label: method.streaming_label().to_string(),
                 }),
             });
         }
     }
     operations
-}
-
-/// Short human label for a message, e.g. `HelloRequest`.
-pub fn short_type_name(full_name: &str) -> &str {
-    full_name.rsplit('.').next().unwrap_or(full_name)
 }
 
 #[cfg(test)]
@@ -154,10 +147,13 @@ message HelloReply { string message = 1; }
         let grpc = unary.grpc.as_ref().expect("grpc metadata");
         assert_eq!(grpc.input_type, "demo.v1.HelloRequest");
         assert_eq!(grpc.output_type, "demo.v1.HelloReply");
-        assert!(!grpc.client_streaming && !grpc.server_streaming);
+        assert_eq!(grpc.streaming_label, "unary");
         let streaming = &operations[1];
         assert_eq!(streaming.summary, "server streaming");
-        assert!(streaming.grpc.as_ref().expect("grpc metadata").server_streaming);
+        assert_eq!(
+            streaming.grpc.as_ref().expect("grpc metadata").streaming_label,
+            "server streaming"
+        );
     }
 
     #[test]

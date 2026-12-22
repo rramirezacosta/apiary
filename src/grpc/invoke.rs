@@ -30,9 +30,6 @@ impl GrpcOutcome {
     }
 }
 
-/// Alias kept for the request-tab state.
-pub type GrpcCall = GrpcOutcome;
-
 /// Sends a single request message and waits for the single response message.
 pub async fn call_unary(
     channel: Channel,
@@ -315,7 +312,7 @@ mod tests {
             use tonic::transport::Server;
 
             use crate::grpc::target::{connect, parse_target};
-            use crate::grpc::DynamicCodec;
+            use crate::grpc::codec::DynamicCodec;
             use prost_reflect::{
                 DynamicMessage, MessageDescriptor, ReflectMessage as _, Value,
             };
@@ -463,7 +460,7 @@ message HelloReply { string message = 1; }
             use tonic::transport::Server;
 
             use crate::grpc::target::{connect, parse_target};
-            use crate::grpc::DynamicCodec;
+            use crate::grpc::codec::DynamicCodec;
 
             #[derive(Clone)]
             struct TestCounter {
@@ -620,7 +617,7 @@ message CountReply { int32 index = 1; }
             use tonic::transport::Server;
 
             use crate::grpc::target::{connect, parse_target};
-            use crate::grpc::DynamicCodec;
+            use crate::grpc::codec::DynamicCodec;
 
             #[derive(Clone)]
             struct TestAggregator {

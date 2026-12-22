@@ -130,8 +130,6 @@ pub struct GrpcOperation {
     pub method_path: String,
     pub input_type: String,
     pub output_type: String,
-    pub client_streaming: bool,
-    pub server_streaming: bool,
     pub streaming_label: String,
 }
 
