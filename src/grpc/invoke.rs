@@ -758,4 +758,140 @@ message SumReply { int32 total = 1; }
             server.abort();
         });
     }
+
+    #[test]
+    fn echoes_bidi_stream_messages_end_to_end() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            use prost_reflect::{DynamicMessage, ReflectMessage as _};
+            use std::pin::Pin;
+            use std::task::{Context, Poll};
+            use tonic::codegen::{Service, http};
+            use tonic::transport::Server;
+
+            use crate::grpc::codec::DynamicCodec;
+            use crate::grpc::target::{connect, parse_target};
+
+            #[derive(Clone)]
+            struct TestChat {
+                method: MethodDescriptor,
+            }
+
+            impl tonic::server::NamedService for TestChat {
+                const NAME: &'static str = "demo.Chat";
+            }
+
+            struct EchoChat;
+
+            impl tonic::server::StreamingService<DynamicMessage> for EchoChat {
+                type Response = DynamicMessage;
+                type ResponseStream = tonic::Streaming<DynamicMessage>;
+                type Future = Pin<
+                    Box<
+                        dyn std::future::Future<
+                                Output = Result<tonic::Response<Self::ResponseStream>, Status>,
+                            > + Send,
+                    >,
+                >;
+
+                fn call(
+                    &mut self,
+                    request: tonic::Request<tonic::Streaming<DynamicMessage>>,
+                ) -> Self::Future {
+                    Box::pin(async move { Ok(tonic::Response::new(request.into_inner())) })
+                }
+            }
+
+            impl Service<http::Request<tonic::body::Body>> for TestChat {
+                type Response = http::Response<tonic::body::Body>;
+                type Error = std::convert::Infallible;
+                type Future = Pin<
+                    Box<
+                        dyn std::future::Future<Output = Result<Self::Response, Self::Error>>
+                            + Send,
+                    >,
+                >;
+
+                fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+                    Poll::Ready(Ok(()))
+                }
+
+                fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
+                    let method = self.method.clone();
+                    Box::pin(async move {
+                        let mut grpc = tonic::server::Grpc::new(DynamicCodec::new(
+                            method.output(),
+                            method.input(),
+                        ));
+                        Ok(grpc.streaming(EchoChat, request).await)
+                    })
+                }
+            }
+
+            let source = r#"
+syntax = "proto3";
+package demo;
+service Chat { rpc Talk(stream ChatMessage) returns (stream ChatMessage); }
+message ChatMessage { string text = 1; }
+"#;
+            let model = crate::proto::analyze(source, None, &[]).model.expect("model");
+            let method = model
+                .pool
+                .get_service_by_name("demo.Chat")
+                .expect("service")
+                .methods()
+                .next()
+                .expect("method");
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+            let server_method = method.clone();
+            let server = tokio::spawn(async move {
+                Server::builder()
+                    .add_service(TestChat {
+                        method: server_method,
+                    })
+                    .serve_with_incoming(incoming)
+                    .await
+            });
+
+            let target = parse_target(&format!("http://{address}")).unwrap();
+            let channel = connect(&target).await.unwrap();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let outgoing = tokio_stream::wrappers::UnboundedReceiverStream::new(rx);
+            let mut inbound = call_streaming(
+                channel,
+                method.clone(),
+                outgoing,
+                Vec::new(),
+                Some(Duration::from_secs(5)),
+            )
+            .await
+            .expect("stream");
+            for text in ["one", "two"] {
+                let message = crate::proto::message_from_json(
+                    method.input(),
+                    &format!(r#"{{"text":"{text}"}}"#),
+                )
+                .unwrap();
+                tx.send(message).unwrap();
+            }
+            drop(tx);
+            let mut echoed = Vec::new();
+            while let Some(message) = inbound.message().await.unwrap() {
+                echoed.push(
+                    message
+                        .get_field_by_name("text")
+                        .and_then(|value| value.as_str().map(str::to_string))
+                        .unwrap_or_default(),
+                );
+            }
+            assert_eq!(echoed, vec!["one", "two"]);
+            server.abort();
+        });
+    }
 }
