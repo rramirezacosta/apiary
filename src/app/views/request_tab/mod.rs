@@ -1010,8 +1010,8 @@ impl Workspace {
                         &SendActiveRequest,
                         Some(WORKSPACE_CONTEXT),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.send_request_tab(tab_id, window, cx);
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.send_request_tab(tab_id, cx);
                     })),
             )
             .when(stream_open, |this| {

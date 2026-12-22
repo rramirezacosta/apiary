@@ -628,6 +628,10 @@ struct RequestTab {
     persisted_query: bool,
     /// Last computed persisted-query hash, shown next to the toggle.
     persisted_query_hash: Option<String>,
+    /// Full envelope kept for the retry after `PersistedQueryNotFound`.
+    persisted_query_fallback: Option<String>,
+    /// Envelope to use for the next send instead of the editor contents.
+    persisted_query_retry: Option<String>,
     response_input: Entity<EditorState>,
     content_type: String,
     auth_mode: String,
@@ -1869,14 +1873,14 @@ impl Workspace {
     fn on_send_active_request(
         &mut self,
         _: &SendActiveRequest,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.settings_tab_active {
             return;
         }
         if let Some(tab_id) = self.active_request_tab {
-            self.send_request_tab(tab_id, window, cx);
+            self.send_request_tab(tab_id, cx);
         }
     }
 

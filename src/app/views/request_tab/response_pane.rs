@@ -281,8 +281,8 @@ impl Workspace {
                                 .label(ui_text(&ui_language, "Retry"))
                                 .icon(assets::IconName::Send)
                                 .primary()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.send_request_tab(tab_id, window, cx);
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    this.send_request_tab(tab_id, cx);
                                 })),
                         ),
                     )
@@ -312,8 +312,8 @@ impl Workspace {
                                     .label(ui_text(&ui_language, "Retry"))
                                     .icon(assets::IconName::Send)
                                     .primary()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.send_request_tab(tab_id, window, cx);
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        this.send_request_tab(tab_id, cx);
                                     })),
                             )
                             .child(

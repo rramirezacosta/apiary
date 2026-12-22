@@ -337,10 +337,19 @@ pub(crate) fn persisted_query_hash(query: &str) -> String {
         .collect()
 }
 
-/// Adds `extensions.persistedQuery` to a GraphQL envelope and returns the
-/// updated body together with the hash. The operation text is kept in the body
-/// so servers can register the hash on first use.
-pub(crate) fn add_persisted_query(body: &str) -> Result<(String, String), String> {
+/// Prepared automatic-persisted-query envelopes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PersistedQueryRequest {
+    pub hash: String,
+    /// Envelope without the operation text (the first, hash-only attempt).
+    pub hash_only: String,
+    /// Envelope with the operation text (the fallback attempt).
+    pub full: String,
+}
+
+/// Adds `extensions.persistedQuery` to a GraphQL envelope and prepares both
+/// the hash-only and full request bodies.
+pub(crate) fn persisted_query_request(body: &str) -> Result<PersistedQueryRequest, String> {
     let mut envelope = serde_json::from_str::<Value>(body)
         .map_err(|error| format!("The request body must be a JSON object: {error}"))?;
     let query = envelope
@@ -361,7 +370,22 @@ pub(crate) fn add_persisted_query(body: &str) -> Result<(String, String), String
             serde_json::json!({ "version": 1, "sha256Hash": hash }),
         );
     }
-    Ok((envelope.to_string(), hash))
+    let full = envelope.to_string();
+    let mut hash_only_value = envelope;
+    if let Some(object) = hash_only_value.as_object_mut() {
+        object.remove("query");
+    }
+    Ok(PersistedQueryRequest {
+        hash,
+        hash_only: hash_only_value.to_string(),
+        full,
+    })
+}
+
+/// True when a GraphQL response says the persisted hash is not registered yet.
+pub(crate) fn persisted_query_not_found(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    lower.contains("persistedquerynotfound") || lower.contains("persisted_query_not_found")
 }
 
 /// Appends the types (and missing root types/directives) of an attached schema
@@ -773,13 +797,23 @@ type User {
             persisted_query_hash("query { hello }"),
             "ec2e01311ab3b02f3d8c8c712f9e579356d332cd007ac4c1ea5df727f482f05f"
         );
-        let (body, hash) = add_persisted_query(r#"{"query":"query { hello }","variables":{}}"#)
-            .expect("adds extensions");
-        let value: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(value["extensions"]["persistedQuery"]["version"], 1);
-        assert_eq!(value["extensions"]["persistedQuery"]["sha256Hash"], hash);
-        assert!(value["query"].as_str().unwrap().contains("hello"));
-        assert!(add_persisted_query("{}").is_err());
+        let request = persisted_query_request(r#"{"query":"query { hello }","variables":{}}"#)
+            .expect("prepares");
+        let full: Value = serde_json::from_str(&request.full).unwrap();
+        let hash_only: Value = serde_json::from_str(&request.hash_only).unwrap();
+        assert_eq!(full["extensions"]["persistedQuery"]["version"], 1);
+        assert_eq!(
+            full["extensions"]["persistedQuery"]["sha256Hash"],
+            request.hash
+        );
+        assert!(full["query"].as_str().unwrap().contains("hello"));
+        assert!(hash_only.get("query").is_none());
+        assert!(hash_only["extensions"]["persistedQuery"].is_object());
+        assert!(persisted_query_request("{}").is_err());
+        assert!(persisted_query_not_found(
+            r#"{"errors":[{"message":"PersistedQueryNotFound"}]}"#
+        ));
+        assert!(!persisted_query_not_found(r#"{"data":{}}"#));
     }
 
     #[test]

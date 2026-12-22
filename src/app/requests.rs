@@ -296,6 +296,8 @@ impl Workspace {
             graphql_method: "POST".to_string(),
             persisted_query: false,
             persisted_query_hash: None,
+            persisted_query_fallback: None,
+            persisted_query_retry: None,
             response_input,
             content_type,
             auth_mode,
@@ -1131,12 +1133,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn send_request_tab(
-        &mut self,
-        tab_id: u64,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn send_request_tab(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         let Some(tab_position) = self.request_tabs.iter().position(|tab| tab.id == tab_id) else {
             return;
         };
@@ -1290,14 +1287,19 @@ impl Workspace {
                 raw_body_text =
                     crate::graphql::merge_argument_values(&raw_body_text, &parameter_values);
                 if tab.persisted_query {
-                    match crate::graphql::add_persisted_query(&raw_body_text) {
-                        Ok((body, hash)) => {
-                            raw_body_text = body;
-                            tab.persisted_query_hash = Some(hash);
-                        }
-                        Err(error) => {
-                            tab.request_validation_message = error;
-                            return;
+                    if let Some(retry) = tab.persisted_query_retry.take() {
+                        raw_body_text = retry;
+                    } else {
+                        match crate::graphql::persisted_query_request(&raw_body_text) {
+                            Ok(request) => {
+                                raw_body_text = request.hash_only;
+                                tab.persisted_query_hash = Some(request.hash);
+                                tab.persisted_query_fallback = Some(request.full);
+                            }
+                            Err(error) => {
+                                tab.request_validation_message = error;
+                                return;
+                            }
                         }
                     }
                 }
@@ -2120,6 +2122,7 @@ impl Workspace {
             let mut history_recorded = false;
             while let Some(update) = rx.recv().await {
                 let mut record_history_status: Option<String> = None;
+                let mut retry_persisted_query = false;
                 let updated = workspace.update(cx, |workspace, cx| {
                     let Some(tab_pos) = workspace
                         .request_tabs
@@ -2153,6 +2156,13 @@ impl Workspace {
                             tab.request_result = display;
                             tab.raw_response_body = raw_body;
                             tab.contract_report = contract;
+                            if tab.persisted_query
+                                && tab.persisted_query_fallback.is_some()
+                                && crate::graphql::persisted_query_not_found(&tab.raw_response_body)
+                            {
+                                tab.persisted_query_retry = tab.persisted_query_fallback.take();
+                                retry_persisted_query = true;
+                            }
                             workspace.status = ui_text_with(
                                 &workspace.settings.ui_language,
                                 "Request completed with HTTP {status}",
@@ -2280,6 +2290,9 @@ impl Workspace {
                     cx.notify();
                     true
                 });
+                if retry_persisted_query {
+                    workspace.update(cx, |workspace, cx| workspace.send_request_tab(tab_id, cx));
+                }
                 if !updated {
                     break;
                 }
@@ -3130,9 +3143,9 @@ impl Workspace {
         if crate::graphql::is_graphql_operation(operation) {
             body = crate::graphql::merge_argument_values(&body, &parameter_values);
             if tab.persisted_query
-                && let Ok((merged, _)) = crate::graphql::add_persisted_query(&body)
+                && let Ok(request) = crate::graphql::persisted_query_request(&body)
             {
-                body = merged;
+                body = request.hash_only;
             }
             if tab.graphql_method.eq_ignore_ascii_case("get")
                 && let Ok(url) = crate::graphql::get_request_url(&base_server, &body)
