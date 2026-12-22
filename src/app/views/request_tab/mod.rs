@@ -1,6 +1,7 @@
 //! Try-it-out request tab view: top bar, left request builder, and right response inspector.
 
 mod left_pane;
+mod json_tree;
 mod response_pane;
 
 use super::*;
@@ -160,7 +161,7 @@ impl Workspace {
                 return div().into_any_element();
             };
             let editor_preset = ThemePreset::from_id(&self.settings.editor_theme_preset);
-            let (document_id, _method_name, _operation_path, tab_content_type, tab_auth_mode, section, response_section, response_raw_mode) = {
+            let (document_id, _method_name, _operation_path, tab_content_type, tab_auth_mode, section, response_section, response_view) = {
                 let Some(tab) = self.request_tabs.iter().find(|tab| tab.id == tab_id) else {
                     return div().into_any_element();
                 };
@@ -172,7 +173,7 @@ impl Workspace {
                     tab.auth_mode.clone(),
                     tab.section,
                     tab.response_section,
-                    tab.response_raw_mode,
+                    tab.response_view,
                 )
             };
             let resolved = {
@@ -447,10 +448,10 @@ impl Workspace {
                     })
                     .unwrap_or_default();
                 let parsed_json = serde_json::from_str::<serde_json::Value>(&pretty_body).ok();
-                let shown_body = if response_raw_mode && !tab_raw_body.is_empty() {
+                let shown_body = if response_view == ResponseBodyView::Raw && !tab_raw_body.is_empty() {
                     tab_raw_body.clone()
                 } else if let Some(json_value) = &parsed_json {
-                    if response_raw_mode {
+                    if response_view == ResponseBodyView::Raw {
                         serde_json::to_string(json_value).unwrap_or_else(|_| pretty_body.clone())
                     } else {
                         serde_json::to_string_pretty(json_value).unwrap_or_else(|_| pretty_body.clone())
@@ -962,7 +963,7 @@ impl Workspace {
                     tab_id,
                     ui_language: ui_language.clone(),
                     response_section,
-                    response_raw_mode,
+                    response_view,
                     response_input,
                     pending,
                     failed,
@@ -1075,7 +1076,7 @@ pub(super) struct RequestResponsePaneProps {
     pub tab_id: u64,
     pub ui_language: String,
     pub response_section: RequestResponseSection,
-    pub response_raw_mode: bool,
+    pub response_view: ResponseBodyView,
     pub response_input: Entity<EditorState>,
     pub pending: bool,
     pub failed: bool,

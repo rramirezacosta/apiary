@@ -124,5 +124,7 @@
   "Tighter row heights in endpoint lists, request tables and response headers.": "Более компактная высота строк в списках операций, таблицах запросов и заголовках ответов.",
   "This operation documents no parameters. Add one below to send it anyway.": "В этой операции не описано параметров. Добавьте параметр ниже, чтобы всё равно отправить его.",
   "No custom headers yet. Add one below.": "Пользовательских заголовков пока нет. Добавьте один ниже.",
-  "Set-Cookie headers from responses are captured here automatically. You can also add one below.": "Заголовки Set-Cookie из ответов автоматически сохраняются здесь. Вы также можете добавить cookie ниже."
+  "Set-Cookie headers from responses are captured here automatically. You can also add one below.": "Заголовки Set-Cookie из ответов автоматически сохраняются здесь. Вы также можете добавить cookie ниже.",
+  "Tree": "Дерево",
+  "Tree view truncated at {count} rows.": "Древовидное представление усечено до {count} строк."
 }

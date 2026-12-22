@@ -124,5 +124,7 @@
   "Tighter row heights in endpoint lists, request tables and response headers.": "Altezze di riga più compatte negli elenchi degli endpoint, nelle tabelle delle richieste e nelle intestazioni delle risposte.",
   "This operation documents no parameters. Add one below to send it anyway.": "Questa operazione non documenta parametri. Aggiungine uno sotto per inviarlo comunque.",
   "No custom headers yet. Add one below.": "Nessuna intestazione personalizzata. Aggiungine una sotto.",
-  "Set-Cookie headers from responses are captured here automatically. You can also add one below.": "Le intestazioni Set-Cookie delle risposte vengono acquisite qui automaticamente. Puoi anche aggiungere un cookie sotto."
+  "Set-Cookie headers from responses are captured here automatically. You can also add one below.": "Le intestazioni Set-Cookie delle risposte vengono acquisite qui automaticamente. Puoi anche aggiungere un cookie sotto.",
+  "Tree": "Albero",
+  "Tree view truncated at {count} rows.": "Vista ad albero troncata a {count} righe."
 }

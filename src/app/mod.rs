@@ -553,6 +553,18 @@ enum RequestResponseSection {
     Timeline,
 }
 
+/// Which view renders the response body in the request tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ResponseBodyView {
+    /// Syntax-highlighted body in the read-only editor.
+    #[default]
+    Pretty,
+    /// Unformatted body in the read-only editor.
+    Raw,
+    /// Collapsible JSON tree with per-node copy.
+    Tree,
+}
+
 struct RequestParamRow {
     location: String,
     name: String,
@@ -594,7 +606,9 @@ struct RequestTab {
     oauth_scope_input: Entity<InputState>,
     oauth_fetching: bool,
     oauth_feedback: Option<(bool, String)>,
-    response_raw_mode: bool,
+    response_view: ResponseBodyView,
+    /// Expansion overrides for the JSON response tree, keyed by JSON pointer.
+    json_tree_state: HashMap<String, bool>,
     allow_adhoc_body: bool,
     editing_server_url: bool,
     raw_response_body: String,

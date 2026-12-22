@@ -13,7 +13,7 @@ impl Workspace {
             tab_id,
             ui_language,
             response_section,
-            response_raw_mode,
+            response_view,
             response_input,
             pending,
             failed,
@@ -355,7 +355,7 @@ impl Workspace {
                                                     .child(ui_text(&ui_language, "Response body")),
                                             )
                                             .child({
-                                                let pretty_ws = workspace.clone();
+                                                let chip_workspace = workspace.clone();
                                                 selectable_chip(
                                                     format!("response-pretty-{tab_id}"),
                                                     if is_sse {
@@ -363,16 +363,16 @@ impl Workspace {
                                                     } else {
                                                         ui_text(&ui_language, "Pretty")
                                                     },
-                                                    !response_raw_mode,
+                                                    response_view == ResponseBodyView::Pretty,
                                                     cx.theme(),
                                                     move |_, cx| {
-                                                        let _ = pretty_ws.update(cx, |this, cx| {
+                                                        let _ = chip_workspace.update(cx, |this, cx| {
                                                             if let Some(tab) = this
                                                                 .request_tabs
                                                                 .iter_mut()
                                                                 .find(|tab| tab.id == tab_id)
                                                             {
-                                                                tab.response_raw_mode = false;
+                                                                tab.response_view = ResponseBodyView::Pretty;
                                                             }
                                                             cx.notify();
                                                         });
@@ -380,26 +380,52 @@ impl Workspace {
                                                 )
                                             })
                                             .child({
-                                                let raw_ws = workspace.clone();
+                                                let chip_workspace = workspace.clone();
                                                 selectable_chip(
                                                     format!("response-raw-{tab_id}"),
                                                     ui_text(&ui_language, "Raw"),
-                                                    response_raw_mode,
+                                                    response_view == ResponseBodyView::Raw,
                                                     cx.theme(),
                                                     move |_, cx| {
-                                                        let _ = raw_ws.update(cx, |this, cx| {
+                                                        let _ = chip_workspace.update(cx, |this, cx| {
                                                             if let Some(tab) = this
                                                                 .request_tabs
                                                                 .iter_mut()
                                                                 .find(|tab| tab.id == tab_id)
                                                             {
-                                                                tab.response_raw_mode = true;
+                                                                tab.response_view = ResponseBodyView::Raw;
                                                             }
                                                             cx.notify();
                                                         });
                                                     },
                                                 )
-                                            }),
+                                            })
+                                            .when(
+                                                !is_sse
+                                                    && (body_text.trim_start().starts_with('{')
+                                                        || body_text.trim_start().starts_with('[')),
+                                                |this| {
+                                                    let chip_workspace = workspace.clone();
+                                                    this.child(selectable_chip(
+                                                        format!("response-tree-{tab_id}"),
+                                                        ui_text(&ui_language, "Tree"),
+                                                        response_view == ResponseBodyView::Tree,
+                                                        cx.theme(),
+                                                        move |_, cx| {
+                                                            let _ = chip_workspace.update(cx, |this, cx| {
+                                                                if let Some(tab) = this
+                                                                    .request_tabs
+                                                                    .iter_mut()
+                                                                    .find(|tab| tab.id == tab_id)
+                                                                {
+                                                                    tab.response_view = ResponseBodyView::Tree;
+                                                                }
+                                                                cx.notify();
+                                                            });
+                                                        },
+                                                    ))
+                                                },
+                                            ),
                                     )
                                     .child(
                                         h_flex()
@@ -527,7 +553,7 @@ impl Workspace {
                                             }),
                                     ),
                             )
-                            .child(if is_sse && !response_raw_mode {
+                            .child(if is_sse && response_view != ResponseBodyView::Raw {
                                 let event_cards = sse_events
                                     .iter()
                                     .map(|ev| {
@@ -659,6 +685,8 @@ impl Workspace {
                                             }),
                                     )
                                     .into_any_element()
+                            } else if response_view == ResponseBodyView::Tree {
+                                self.render_json_response_tree(tab_id, &body_text, cx)
                             } else {
                                 div()
                                     .flex_1()
@@ -945,7 +973,8 @@ impl Workspace {
             let show_response_editor = !pending
                 && !failed
                 && !result_text.is_empty()
-                && response_section == RequestResponseSection::Response;
+                && response_section == RequestResponseSection::Response
+                && !(response_view == ResponseBodyView::Tree && !is_sse);
             let response_body: AnyElement = if show_response_editor {
                 // Let the read-only editor own the remaining pane height and
                 // scroll internally; an outer scroll container would leave its

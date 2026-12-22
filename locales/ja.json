@@ -673,5 +673,7 @@
   "Vim mode disabled": "Vim モードは無効です",
   "Vim normal mode, activate to open Vim settings": "Vim ノーマルモード。有効にすると Vim 設定を開きます",
   "Vim replace mode, activate to open Vim settings": "Vim 置換モード。有効にすると Vim 設定を開きます",
-  "Vim visual mode, activate to open Vim settings": "Vim ビジュアルモード。有効にすると Vim 設定を開きます"
+  "Vim visual mode, activate to open Vim settings": "Vim ビジュアルモード。有効にすると Vim 設定を開きます",
+  "Tree": "ツリー",
+  "Tree view truncated at {count} rows.": "ツリー表示は {count} 行で切り詰められました。"
 }

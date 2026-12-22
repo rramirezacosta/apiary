@@ -124,5 +124,7 @@
   "Tighter row heights in endpoint lists, request tables and response headers.": "Pli densaj vicaj altoj en listoj de finpunktoj, petaj tabeloj kaj respondaj kapoj.",
   "This operation documents no parameters. Add one below to send it anyway.": "Ĉi tiu operacio dokumentas neniujn parametrojn. Aldonu unu sube por tamen sendi ĝin.",
   "No custom headers yet. Add one below.": "Ankoraŭ neniuj propraj kapoj. Aldonu unu sube.",
-  "Set-Cookie headers from responses are captured here automatically. You can also add one below.": "Set-Cookie-kapoj el respondoj aŭtomate kaptiĝas ĉi tie. Vi ankaŭ povas aldoni unu sube."
+  "Set-Cookie headers from responses are captured here automatically. You can also add one below.": "Set-Cookie-kapoj el respondoj aŭtomate kaptiĝas ĉi tie. Vi ankaŭ povas aldoni unu sube.",
+  "Tree": "Arbo",
+  "Tree view truncated at {count} rows.": "Arba vido tranĉita je {count} vicoj."
 }

@@ -673,5 +673,7 @@
   "Vim mode disabled": "Vim-Modus deaktiviert",
   "Vim normal mode, activate to open Vim settings": "Vim-Normalmodus, aktivieren, um die Vim-Einstellungen zu öffnen",
   "Vim replace mode, activate to open Vim settings": "Vim-Ersetzungsmodus, aktivieren, um die Vim-Einstellungen zu öffnen",
-  "Vim visual mode, activate to open Vim settings": "Vim-Visualmodus, aktivieren, um die Vim-Einstellungen zu öffnen"
+  "Vim visual mode, activate to open Vim settings": "Vim-Visualmodus, aktivieren, um die Vim-Einstellungen zu öffnen",
+  "Tree": "Baum",
+  "Tree view truncated at {count} rows.": "Baumansicht bei {count} Zeilen abgeschnitten."
 }

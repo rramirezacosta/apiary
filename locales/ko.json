@@ -124,5 +124,7 @@
   "Tighter row heights in endpoint lists, request tables and response headers.": "엔드포인트 목록, 요청 표, 응답 헤더의 행 높이를 좁힙니다.",
   "This operation documents no parameters. Add one below to send it anyway.": "이 작업에는 문서화된 매개변수가 없습니다. 그래도 보내려면 아래에서 추가하세요.",
   "No custom headers yet. Add one below.": "아직 사용자 지정 헤더가 없습니다. 아래에서 추가하세요.",
-  "Set-Cookie headers from responses are captured here automatically. You can also add one below.": "응답의 Set-Cookie 헤더가 여기에 자동으로 저장됩니다. 아래에서 직접 추가할 수도 있습니다."
+  "Set-Cookie headers from responses are captured here automatically. You can also add one below.": "응답의 Set-Cookie 헤더가 여기에 자동으로 저장됩니다. 아래에서 직접 추가할 수도 있습니다.",
+  "Tree": "트리",
+  "Tree view truncated at {count} rows.": "트리 보기가 {count}개 행에서 잘렸습니다."
 }

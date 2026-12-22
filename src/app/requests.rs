@@ -220,7 +220,8 @@ impl Workspace {
             oauth_scope_input,
             oauth_fetching: false,
             oauth_feedback: None,
-            response_raw_mode: false,
+            response_view: ResponseBodyView::default(),
+            json_tree_state: HashMap::new(),
             allow_adhoc_body: false,
             editing_server_url: false,
             raw_response_body: String::new(),
@@ -1309,6 +1310,7 @@ impl Workspace {
             tab.request_snippets = snippets;
             tab.request_result = ui_text(&self.settings.ui_language, "Waiting for server response…");
             tab.raw_response_body.clear();
+            tab.json_tree_state.clear();
             tab.contract_report = None;
             tab.is_sse = false;
             tab.sse_streaming = false;
