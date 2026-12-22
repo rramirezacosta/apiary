@@ -354,7 +354,7 @@ impl Workspace {
                         .hover(move |this| this.bg(list_hover))
                         .on_hover(move |hovered, _, app| {
                             if *hovered {
-                                let _ = workspace_hover.update(app, |this, cx| {
+                                workspace_hover.update(app, |this, cx| {
                                     if this.quick_jump_selected != index {
                                         this.quick_jump_selected = index;
                                         cx.notify();

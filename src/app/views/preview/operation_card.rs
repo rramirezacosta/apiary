@@ -58,7 +58,7 @@ impl Workspace {
             cx.theme(),
             Some(cx.theme().list_hover),
             move |_window, cx| {
-                let _ = header_activation.update(cx, |this, cx| {
+                header_activation.update(cx, |this, cx| {
                     this.toggle_operation(document_id, index, cx);
                 });
             },
@@ -76,7 +76,7 @@ impl Workspace {
             background
         })
         .on_hover(move |hovered, _, app| {
-            let _ = header_workspace.update(app, |this, cx| {
+            header_workspace.update(app, |this, cx| {
                 this.hovered_operation = if *hovered {
                     Some((document_id, index))
                 } else if this.hovered_operation == Some((document_id, index)) {
@@ -438,7 +438,7 @@ impl Workspace {
                                     PopupMenuItem::new(media_type.clone())
                                         .checked(media_type == &current_content_type)
                                         .on_click(move |_, window, app| {
-                                            let _ = workspace.update(app, |this, cx| {
+                                            workspace.update(app, |this, cx| {
                                                 this.select_request_content_type(
                                                     document_id,
                                                     index,

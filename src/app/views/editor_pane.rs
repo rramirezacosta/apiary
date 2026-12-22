@@ -132,7 +132,7 @@ impl Element for ThemedEditor {
                     && event.modifiers.control
                     && !event.modifiers.alt
                 {
-                    let _ = workspace.update(cx, |this, cx| {
+                    workspace.update(cx, |this, cx| {
                         this.on_editor_scroll_wheel(event, window, cx);
                     });
                     cx.stop_propagation();
@@ -354,10 +354,10 @@ impl Workspace {
                         highlighted.push((bounds, theme.blue.opacity(0.16)));
                     }
                 }
-                if let Some(range) = current {
-                    if let Some(bounds) = state.range_to_bounds(&range) {
-                        highlighted.push((bounds, theme.yellow.opacity(0.35)));
-                    }
+                if let Some(range) = current
+                    && let Some(bounds) = state.range_to_bounds(&range)
+                {
+                    highlighted.push((bounds, theme.yellow.opacity(0.35)));
                 }
                 (!highlighted.is_empty()).then(|| {
                     canvas(
@@ -602,7 +602,7 @@ impl Workspace {
                                 PopupMenuItem::new(ui_text(&menu_language, "Format"))
                                     .disabled(!format_available)
                                     .on_click(move |_, window, app| {
-                                        let _ = format_workspace.update(app, |this, cx| {
+                                        format_workspace.update(app, |this, cx| {
                                             this.format_active(window, cx);
                                         });
                                     }),
@@ -610,7 +610,7 @@ impl Workspace {
                             .item(
                                 PopupMenuItem::new(ui_text(&menu_language, "Validate API"))
                                     .on_click(move |_, _, app| {
-                                        let _ = validate_workspace.update(app, |this, cx| {
+                                        validate_workspace.update(app, |this, cx| {
                                             this.validate_active(false, cx);
                                         });
                                     }),
@@ -621,7 +621,7 @@ impl Workspace {
                                     "Validate with remote references",
                                 ))
                                 .on_click(move |_, _, app| {
-                                    let _ = remote_workspace.update(app, |this, cx| {
+                                    remote_workspace.update(app, |this, cx| {
                                         this.validate_active(true, cx);
                                     });
                                 }),
@@ -629,7 +629,7 @@ impl Workspace {
                             .item(
                                 PopupMenuItem::new(ui_text(&menu_language, "Find and replace"))
                                     .on_click(move |_, _, app| {
-                                        let _ = replace_workspace.update(app, |this, cx| {
+                                        replace_workspace.update(app, |this, cx| {
                                             open_search(this, true, cx);
                                         });
                                     }),
@@ -673,7 +673,7 @@ impl Workspace {
                             .item(
                                 PopupMenuItem::new(ui_text(&menu_language, "Validate API"))
                                     .on_click(move |_, _, app| {
-                                        let _ = local_workspace.update(app, |this, cx| {
+                                        local_workspace.update(app, |this, cx| {
                                             this.validate_active(false, cx);
                                         });
                                     }),
@@ -684,7 +684,7 @@ impl Workspace {
                                     "Validate with remote references",
                                 ))
                                 .on_click(move |_, _, app| {
-                                    let _ = remote_workspace.update(app, |this, cx| {
+                                    remote_workspace.update(app, |this, cx| {
                                         this.validate_active(true, cx);
                                     });
                                 }),
@@ -806,7 +806,7 @@ impl Workspace {
                     cx.theme(),
                     Some(hover_bg),
                     move |window, cx| {
-                        let _ = ws.update(cx, |this, cx| {
+                        ws.update(cx, |this, cx| {
                             this.on_open_quick_jump(&OpenQuickJump, window, cx);
                         });
                     },

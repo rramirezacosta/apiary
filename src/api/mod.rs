@@ -22,7 +22,7 @@ pub use model::{
 };
 #[allow(unused_imports)]
 pub use request::{
-    AuthInput, BuiltRequest, MultipartField, MultipartValue, build_request,
+    AuthInput, BuiltRequest, MultipartField, MultipartValue, RequestExtras, build_request,
     build_request_with_extras, encode_form_urlencoded, encode_multipart_form, guess_mime_type,
     redact_sensitive_url, safe_url_for_display, substitute_env_vars,
 };
@@ -36,7 +36,7 @@ pub use sse::{SseEvent, SseParser, is_sse_content_type};
 #[cfg(test)]
 mod tests {
     use super::{
-        AuthInput, api_info, build_request, build_request_with_extras, curl_snippet,
+        AuthInput, RequestExtras, api_info, build_request, build_request_with_extras, curl_snippet,
         format_example_for_media_type, media_type_example, operation_schema_references, operations,
         redact_sensitive_url, request_snippets, schema_lines,
     };
@@ -464,11 +464,13 @@ mod tests {
             "",
             "",
             AuthInput::None,
-            &[
-                ("q".to_string(), "bruno".to_string()),
-                ("api_key".to_string(), "super-secret".to_string()),
-            ],
-            &[("X-Request-Id".to_string(), "abc-123".to_string())],
+            RequestExtras {
+                query: &[
+                    ("q".to_string(), "bruno".to_string()),
+                    ("api_key".to_string(), "super-secret".to_string()),
+                ],
+                headers: &[("X-Request-Id".to_string(), "abc-123".to_string())],
+            },
         )
         .unwrap();
         assert!(request.url.as_str().contains("q=bruno"));

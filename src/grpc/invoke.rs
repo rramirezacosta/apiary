@@ -779,7 +779,7 @@ message SumReply { int32 total = 1; }
             .build()
             .unwrap();
         runtime.block_on(async {
-            use prost_reflect::{DynamicMessage, ReflectMessage as _};
+            use prost_reflect::DynamicMessage;
             use std::pin::Pin;
             use std::task::{Context, Poll};
             use tonic::codegen::{Service, http};

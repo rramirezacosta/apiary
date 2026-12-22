@@ -122,14 +122,14 @@ pub(crate) fn theme_preview_card(
                 })
                 .on_key_down(move |event: &KeyDownEvent, _, app| {
                     if is_activation_key(event) {
-                        let _ = key_workspace.update(app, |this, cx| {
+                        key_workspace.update(app, |this, cx| {
                             this.set_theme_preset(preset, cx);
                             cx.notify();
                         });
                     }
                 })
                 .on_click(move |_, _, app| {
-                    let _ = workspace.update(app, |this, cx| {
+                    workspace.update(app, |this, cx| {
                         this.set_theme_preset(preset, cx);
                         cx.notify();
                     });
@@ -341,7 +341,7 @@ impl Workspace {
                         .accessibility_label(include_label.clone())
                         .tooltip(include_label)
                         .on_click(move |checked, _, cx| {
-                            let _ = checkbox_workspace.update(cx, |this, cx| {
+                            checkbox_workspace.update(cx, |this, cx| {
                                 this.set_request_param_enabled(tab_id, row_index, *checked, cx);
                             });
                         }),
@@ -433,7 +433,7 @@ impl Workspace {
                         ))
                         .tooltip(ui_text(&self.settings.ui_language, "Remove parameter"))
                         .on_click(move |_, _, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
+                            workspace.update(cx, |this, cx| {
                                 this.remove_request_param(tab_id, row_index, cx);
                             });
                         }),
@@ -554,6 +554,8 @@ impl Workspace {
     }
 }
 
+// A single-use view builder; each argument is a distinct piece of render context.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn response_block(
     response: &api::Response,
     schemas: &[(String, serde_json::Value)],
@@ -633,7 +635,7 @@ pub(crate) fn response_block(
                     PopupMenuItem::new(media_type.clone())
                         .checked(media_type == &current_content_type)
                         .on_click(move |_, _, app| {
-                            let _ = workspace.update(app, |this, cx| {
+                            workspace.update(app, |this, cx| {
                                 this.selected_response_content_types.insert(
                                     (document_id, operation_index, response_status.clone()),
                                     selected_type.clone(),

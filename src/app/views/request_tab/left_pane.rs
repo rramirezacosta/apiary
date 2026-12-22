@@ -259,7 +259,7 @@ impl Workspace {
                                         PopupMenuItem::new(media_type.clone())
                                             .checked(checked)
                                             .on_click(move |_, window, app| {
-                                                let _ = item_workspace.update(app, |this, cx| {
+                                                item_workspace.update(app, |this, cx| {
                                                     this.set_request_tab_content_type(
                                                         tab_id,
                                                         &selected_type,
@@ -325,7 +325,7 @@ impl Workspace {
                                     Checkbox::new(format!("form-row-enabled-{tab_id}-{row_index}"))
                                         .checked(enabled)
                                         .on_click(move |checked, _, app| {
-                                            let _ = cb_ws.update(app, |this, cx| {
+                                            cb_ws.update(app, |this, cx| {
                                                 this.set_request_form_row_enabled(
                                                     tab_id, row_index, *checked, cx,
                                                 );
@@ -590,7 +590,7 @@ impl Workspace {
                                     .accessibility_label(ui_text(&ui_language, "Include header"))
                                     .on_click(
                                         move |checked, _, cx| {
-                                            let _ = checkbox_workspace.update(cx, |this, cx| {
+                                            checkbox_workspace.update(cx, |this, cx| {
                                                 this.set_request_header_enabled(
                                                     tab_id, row_index, *checked, cx,
                                                 );
@@ -627,7 +627,7 @@ impl Workspace {
                                     .tooltip(ui_text(&ui_language, "Remove header"))
                                     .on_click(
                                         move |_, _, cx| {
-                                            let _ = remove_workspace.update(cx, |this, cx| {
+                                            remove_workspace.update(cx, |this, cx| {
                                                 this.remove_request_header(tab_id, row_index, cx);
                                             });
                                         },
@@ -678,7 +678,7 @@ impl Workspace {
                                 let checked = mode == menu_current.as_str();
                                 menu.item(PopupMenuItem::new(label).checked(checked).on_click(
                                     move |_, window, app| {
-                                        let _ = item_workspace.update(app, |this, cx| {
+                                        item_workspace.update(app, |this, cx| {
                                             this.set_request_tab_auth_mode(
                                                 tab_id,
                                                 &selected_mode,
@@ -1225,7 +1225,7 @@ impl Workspace {
                         is_active,
                         cx.theme(),
                         move |_, cx| {
-                            let _ = env_ws.update(cx, |this, cx| {
+                            env_ws.update(cx, |this, cx| {
                                 this.set_active_environment(name_for_click.clone(), cx);
                             });
                         },
@@ -1428,7 +1428,7 @@ impl Workspace {
                                 cx.theme(),
                                 Some(muted_bg),
                                 move |window, cx| {
-                                    let _ = server_ws.update(cx, |this, cx| {
+                                    server_ws.update(cx, |this, cx| {
                                         if let Some(tab) = this
                                             .request_tabs
                                             .iter_mut()
@@ -1574,7 +1574,7 @@ impl Workspace {
                 selected_section,
                 cx.theme(),
                 move |_, cx| {
-                    let _ = tab_ws.update(cx, |this, cx| {
+                    tab_ws.update(cx, |this, cx| {
                         if let Some(tab) = this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
                         {
                             tab.section = tab_section;

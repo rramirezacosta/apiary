@@ -132,7 +132,7 @@ impl Workspace {
                             .on_click({
                                 let workspace = workspace.clone();
                                 move |_, window, cx| {
-                                    let _ = workspace.update(cx, |this, cx| {
+                                    workspace.update(cx, |this, cx| {
                                         this.settings_search_input.update(cx, |input, cx| {
                                             input.set_value("", window, cx);
                                         });
@@ -183,7 +183,7 @@ impl Workspace {
                                 cx.theme(),
                                 Some(list_hover),
                                 move |_window, cx| {
-                                    let _ = nav_workspace.update(cx, |this, cx| {
+                                    nav_workspace.update(cx, |this, cx| {
                                         this.settings_section = section;
                                         if this
                                             .settings_feedback
@@ -430,7 +430,7 @@ impl Workspace {
                         ))
                         .accessibility_label(ui_text(ui_language, "Restore section defaults"))
                         .on_click(move |_, window, cx| {
-                            let _ = workspace.update(cx, |this, cx| {
+                            workspace.update(cx, |this, cx| {
                                 this.restore_settings_defaults(section, window, cx);
                             });
                         }),
@@ -860,7 +860,7 @@ impl Workspace {
                                 ui_text(&ui_language, "Window controls")
                             ))
                             .on_click(move |_, _, cx| {
-                                let _ = ws.update(cx, |this, cx| {
+                                ws.update(cx, |this, cx| {
                                     this.on_set_window_controls_position(position, cx);
                                 });
                             });
@@ -923,7 +923,7 @@ impl Workspace {
                                 ui_text(&ui_language, "Tab close button")
                             ))
                             .on_click(move |_, _, cx| {
-                                let _ = ws.update(cx, |this, cx| {
+                                ws.update(cx, |this, cx| {
                                     this.on_set_tab_close_button_position(position, cx);
                                 });
                             });
@@ -953,7 +953,7 @@ impl Workspace {
                         .checked(show_preview)
                         .accessibility_label(ui_text(&ui_language, "Show preview pane"))
                         .on_change(move |_, window, cx| {
-                            let _ = preview_workspace.update(cx, |this, cx| {
+                            preview_workspace.update(cx, |this, cx| {
                                 this.on_toggle_preview(&TogglePreview, window, cx);
                             });
                         }),
@@ -971,7 +971,7 @@ impl Workspace {
                         .checked(follow_cursor)
                         .accessibility_label(ui_text(&ui_language, "Follow editor cursor"))
                         .on_change(move |_, _, cx| {
-                            let _ = follow_workspace.update(cx, |this, cx| {
+                            follow_workspace.update(cx, |this, cx| {
                                 this.on_toggle_follow_cursor(cx);
                             });
                         }),
@@ -989,7 +989,7 @@ impl Workspace {
                         .checked(compact_rows)
                         .accessibility_label(ui_text(&ui_language, "Compact rows"))
                         .on_change(move |_, _, cx| {
-                            let _ = density_workspace.update(cx, |this, cx| {
+                            density_workspace.update(cx, |this, cx| {
                                 this.on_toggle_compact_rows(cx);
                             });
                         }),
@@ -1082,7 +1082,7 @@ impl Workspace {
                     .checked(show_line_numbers)
                     .accessibility_label(ui_text(&ui_language, "Show line numbers"))
                     .on_change(move |_, window, cx| {
-                        let _ = ws.update(cx, |this, cx| {
+                        ws.update(cx, |this, cx| {
                             this.on_toggle_line_numbers(window, cx);
                         });
                     }),
@@ -1101,7 +1101,7 @@ impl Workspace {
                     .checked(word_wrap)
                     .accessibility_label(ui_text(&ui_language, "Word wrap"))
                     .on_change(move |_, window, cx| {
-                        let _ = ws.update(cx, |this, cx| {
+                        ws.update(cx, |this, cx| {
                             this.on_toggle_word_wrap(window, cx);
                         });
                     }),
@@ -1128,7 +1128,7 @@ impl Workspace {
                             .selected(indent_size == 2)
                             .aria_selected(indent_size == 2)
                             .on_click(move |_, _, cx| {
-                                let _ = ws_2.update(cx, |this, cx| {
+                                ws_2.update(cx, |this, cx| {
                                     this.on_set_indent_size(2, cx);
                                 });
                             }),
@@ -1141,7 +1141,7 @@ impl Workspace {
                             .selected(indent_size == 4)
                             .aria_selected(indent_size == 4)
                             .on_click(move |_, _, cx| {
-                                let _ = ws_4.update(cx, |this, cx| {
+                                ws_4.update(cx, |this, cx| {
                                     this.on_set_indent_size(4, cx);
                                 });
                             }),
@@ -1170,7 +1170,7 @@ impl Workspace {
                         .checked(vim_mode)
                         .accessibility_label(ui_text(&ui_language, "Vim mode"))
                         .on_change(move |_, window, cx| {
-                            let _ = vim_ws.update(cx, |this, cx| {
+                            vim_ws.update(cx, |this, cx| {
                                 this.on_toggle_vim_mode(window, cx);
                             });
                         }),
@@ -1188,7 +1188,7 @@ impl Workspace {
                             .disabled(!vim_mode)
                             .accessibility_label(ui_text(&ui_language, "Vim owns Ctrl keys"))
                             .on_change(move |_, _, cx| {
-                                let _ = ctrl_ws.update(cx, |this, cx| {
+                                ctrl_ws.update(cx, |this, cx| {
                                     this.on_toggle_vim_ctrl_keys(cx);
                                 });
                             }),
@@ -1212,13 +1212,13 @@ impl Workspace {
                             vim_timeout_ms < 5000,
                             !vim_mode,
                             move |_, window, cx| {
-                                let _ = vim_dec_ws.update(cx, |this, cx| {
+                                vim_dec_ws.update(cx, |this, cx| {
                                     let next = this.settings.vim_timeout_ms.saturating_sub(100);
                                     this.set_vim_timeout(next, window, cx);
                                 });
                             },
                             move |_, window, cx| {
-                                let _ = vim_inc_ws.update(cx, |this, cx| {
+                                vim_inc_ws.update(cx, |this, cx| {
                                     let next = this.settings.vim_timeout_ms.saturating_add(100);
                                     this.set_vim_timeout(next, window, cx);
                                 });
@@ -1267,7 +1267,7 @@ impl Workspace {
                                     font_size < EDITOR_FONT_SIZE_MAX,
                                     false,
                                     move |_, window, cx| {
-                                        let _ = font_dec_ws.update(cx, |this, cx| {
+                                        font_dec_ws.update(cx, |this, cx| {
                                             this.set_editor_font_size(
                                                 this.settings.editor_font_size.saturating_sub(1),
                                                 window,
@@ -1276,7 +1276,7 @@ impl Workspace {
                                         });
                                     },
                                     move |_, window, cx| {
-                                        let _ = font_inc_ws.update(cx, |this, cx| {
+                                        font_inc_ws.update(cx, |this, cx| {
                                             this.set_editor_font_size(
                                                 this.settings.editor_font_size.saturating_add(1),
                                                 window,
@@ -1299,7 +1299,7 @@ impl Workspace {
                                             .small()
                                             .selected(font_size == preset)
                                             .on_click(move |_, window, cx| {
-                                                let _ = ws.update(cx, |this, cx| {
+                                                ws.update(cx, |this, cx| {
                                                     this.set_editor_font_size(preset, window, cx);
                                                 });
                                             })
@@ -1326,7 +1326,7 @@ impl Workspace {
                                     line_spacing < EDITOR_LINE_SPACING_MAX,
                                     false,
                                     move |_, window, cx| {
-                                        let _ = spacing_dec_ws.update(cx, |this, cx| {
+                                        spacing_dec_ws.update(cx, |this, cx| {
                                             this.set_editor_line_spacing(
                                                 this.settings
                                                     .editor_line_spacing_percent
@@ -1337,7 +1337,7 @@ impl Workspace {
                                         });
                                     },
                                     move |_, window, cx| {
-                                        let _ = spacing_inc_ws.update(cx, |this, cx| {
+                                        spacing_inc_ws.update(cx, |this, cx| {
                                             this.set_editor_line_spacing(
                                                 this.settings
                                                     .editor_line_spacing_percent
@@ -1362,7 +1362,7 @@ impl Workspace {
                                             .small()
                                             .selected(line_spacing == preset)
                                             .on_click(move |_, window, cx| {
-                                                let _ = ws.update(cx, |this, cx| {
+                                                ws.update(cx, |this, cx| {
                                                     this.set_editor_line_spacing(
                                                         preset, window, cx,
                                                     );
@@ -1524,7 +1524,7 @@ impl Workspace {
                     validation_limit_mb < 100,
                     false,
                     move |_, window, cx| {
-                        let _ = dec_ws.update(cx, |this, cx| {
+                        dec_ws.update(cx, |this, cx| {
                             let step = if this.settings.validation_limit_mb <= 5 {
                                 1
                             } else {
@@ -1538,7 +1538,7 @@ impl Workspace {
                         });
                     },
                     move |_, window, cx| {
-                        let _ = inc_ws.update(cx, |this, cx| {
+                        inc_ws.update(cx, |this, cx| {
                             let step = if this.settings.validation_limit_mb < 5 {
                                 1
                             } else {
@@ -1575,7 +1575,7 @@ impl Workspace {
                     timeout_seconds < 300,
                     false,
                     move |_, window, cx| {
-                        let _ = dec_ws.update(cx, |this, cx| {
+                        dec_ws.update(cx, |this, cx| {
                             let step = if this.settings.request_timeout_seconds <= 5 {
                                 1
                             } else {
@@ -1589,7 +1589,7 @@ impl Workspace {
                         });
                     },
                     move |_, window, cx| {
-                        let _ = inc_ws.update(cx, |this, cx| {
+                        inc_ws.update(cx, |this, cx| {
                             let step = if this.settings.request_timeout_seconds < 5 {
                                 1
                             } else {
@@ -1634,7 +1634,7 @@ impl Workspace {
                     .checked(follow_redirects)
                     .accessibility_label(ui_text(&ui_language, "Follow HTTP redirects"))
                     .on_click(move |checked, _, cx| {
-                        let _ = toggle_ws.update(cx, |this, cx| {
+                        toggle_ws.update(cx, |this, cx| {
                             this.set_follow_redirects(*checked, cx);
                         });
                     }),
@@ -1657,7 +1657,7 @@ impl Workspace {
                         "Allow self-signed TLS on localhost",
                     ))
                     .on_click(move |checked, _, cx| {
-                        let _ = toggle_ws.update(cx, |this, cx| {
+                        toggle_ws.update(cx, |this, cx| {
                             this.set_allow_insecure_localhost_tls(*checked, cx);
                         });
                     }),
@@ -1737,7 +1737,7 @@ impl Workspace {
                                     .ghost()
                                     .small()
                                     .on_click(move |_, window, cx| {
-                                        let _ = open_ws.update(cx, |this, cx| {
+                                        open_ws.update(cx, |this, cx| {
                                             this.open_config_file(path.clone(), window, cx);
                                         });
                                     }),
@@ -1776,7 +1776,7 @@ impl Workspace {
                                     .ghost()
                                     .small()
                                     .on_click(move |_, window, cx| {
-                                        let _ = open_ws.update(cx, |this, cx| {
+                                        open_ws.update(cx, |this, cx| {
                                             this.open_config_file(path.clone(), window, cx);
                                         });
                                     }),
@@ -1824,7 +1824,7 @@ impl Workspace {
                         .small()
                         .disabled(recent_count == 0)
                         .on_click(move |_, _, cx| {
-                            let _ = recent_ws.update(cx, |this, cx| {
+                            recent_ws.update(cx, |this, cx| {
                                 this.clear_recent_files(cx);
                             });
                         }),
@@ -1843,7 +1843,7 @@ impl Workspace {
                         .small()
                         .disabled(history_count == 0)
                         .on_click(move |_, _, cx| {
-                            let _ = history_ws.update(cx, |this, cx| {
+                            history_ws.update(cx, |this, cx| {
                                 this.clear_request_history(cx);
                             });
                         }),
@@ -1877,7 +1877,7 @@ impl Workspace {
                             .danger()
                             .small()
                             .on_click(move |_, window, cx| {
-                                let _ = reset_ws.update(cx, |this, cx| {
+                                reset_ws.update(cx, |this, cx| {
                                     this.confirm_restore_all_settings(window, cx);
                                 });
                             }),
@@ -1920,7 +1920,7 @@ impl Workspace {
                     };
                     menu = menu.item(PopupMenuItem::new(label).checked(selected).on_click(
                         move |_, window, cx| {
-                            let _ = workspace
+                            workspace
                                 .update(cx, |this, cx| this.on_set_ui_language(code, window, cx));
                         },
                     ));
@@ -1952,7 +1952,7 @@ impl Workspace {
                     PopupMenuItem::new(ui_text(&ui_language, "Match interface theme"))
                         .checked(current.is_empty())
                         .on_click(move |_, _, cx| {
-                            let _ = match_workspace
+                            match_workspace
                                 .update(cx, |this, cx| this.on_select_editor_theme(None, cx));
                         }),
                 );
@@ -1965,7 +1965,7 @@ impl Workspace {
                         PopupMenuItem::new(preset.label())
                             .checked(selected)
                             .on_click(move |_, _, cx| {
-                                let _ = workspace.update(cx, |this, cx| {
+                                workspace.update(cx, |this, cx| {
                                     this.on_select_editor_theme(Some(preset), cx)
                                 });
                             }),
@@ -1980,7 +1980,7 @@ impl Workspace {
                         PopupMenuItem::new(preset.label())
                             .checked(selected)
                             .on_click(move |_, _, cx| {
-                                let _ = workspace.update(cx, |this, cx| {
+                                workspace.update(cx, |this, cx| {
                                     this.on_select_editor_theme(Some(preset), cx)
                                 });
                             }),

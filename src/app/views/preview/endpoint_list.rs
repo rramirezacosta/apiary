@@ -106,7 +106,7 @@ impl Workspace {
             theme,
             Some(theme.list_hover),
             move |_window, cx| {
-                let _ = root_workspace.update(cx, |this, cx| {
+                root_workspace.update(cx, |this, cx| {
                     if let Some(document) = this
                         .documents
                         .iter_mut()
@@ -263,7 +263,7 @@ impl Workspace {
                                             theme,
                                             Some(theme.list_hover),
                                             move |_window, cx| {
-                                                let _ = tag_workspace.update(cx, |this, cx| {
+                                                tag_workspace.update(cx, |this, cx| {
                                                     this.toggle_tag(
                                                         document_id,
                                                         &activation_tag,
@@ -348,7 +348,7 @@ impl Workspace {
                                     theme,
                                     (!selected).then_some(theme.list_hover),
                                     move |window, cx| {
-                                        let _ = endpoint_workspace.update(cx, |this, cx| {
+                                        endpoint_workspace.update(cx, |this, cx| {
                                             this.switch_request_tab_operation(
                                                 document_id,
                                                 index,

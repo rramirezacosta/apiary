@@ -134,10 +134,10 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, String> {
                 "output" | "max-time" | "connect-timeout" | "proxy" | "proxy-user" | "resolve"
                 | "cacert" | "cert" | "key" | "cookie-jar" | "dump-header" | "write-out"
                 | "retry" | "retry-delay" | "interface" | "unix-socket" | "form"
-                | "form-string" | "upload-file" | "range" | "max-redirs" => {
-                    if inline_val.is_none() && idx < tokens.len() {
-                        idx += 1;
-                    }
+                | "form-string" | "upload-file" | "range" | "max-redirs"
+                    if inline_val.is_none() && idx < tokens.len() =>
+                {
+                    idx += 1;
                 }
                 // Boolean flags we safely ignore.
                 _ => {}
@@ -346,12 +346,11 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, String> {
     if body.is_some() && content_type.is_none() {
         if let Some(ref b) = body {
             let trimmed_b = b.trim();
-            if (trimmed_b.starts_with('{') && trimmed_b.ends_with('}'))
-                || (trimmed_b.starts_with('[') && trimmed_b.ends_with(']'))
+            if ((trimmed_b.starts_with('{') && trimmed_b.ends_with('}'))
+                || (trimmed_b.starts_with('[') && trimmed_b.ends_with(']')))
+                && serde_json::from_str::<Value>(trimmed_b).is_ok()
             {
-                if serde_json::from_str::<Value>(trimmed_b).is_ok() {
-                    content_type = Some("application/json".to_string());
-                }
+                content_type = Some("application/json".to_string());
             }
         }
         if content_type.is_none() {
@@ -401,15 +400,13 @@ fn push_header(
                 *auth = ParsedCurlAuth::Bearer(token.to_string());
                 return;
             }
-        } else if let Some(encoded) = strip_prefix_ignore_ascii_case(value, "basic ") {
-            if let Ok(decoded_bytes) = STANDARD.decode(encoded.trim()) {
-                if let Ok(decoded) = String::from_utf8(decoded_bytes) {
-                    if decoded.contains(':') {
-                        *auth = ParsedCurlAuth::Basic(decoded);
-                        return;
-                    }
-                }
-            }
+        } else if let Some(encoded) = strip_prefix_ignore_ascii_case(value, "basic ")
+            && let Ok(decoded_bytes) = STANDARD.decode(encoded.trim())
+            && let Ok(decoded) = String::from_utf8(decoded_bytes)
+            && decoded.contains(':')
+        {
+            *auth = ParsedCurlAuth::Basic(decoded);
+            return;
         }
     }
 

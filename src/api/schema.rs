@@ -161,10 +161,10 @@ pub fn media_type_example(media: &Value, schemas: &[(String, Value)]) -> Option<
     if let Some(example) = media.get("example") {
         return Some(example.clone());
     }
-    if let Some(examples) = media.get("examples").and_then(Value::as_object) {
-        if let Some(value) = examples.values().find_map(|example| example.get("value")) {
-            return Some(value.clone());
-        }
+    if let Some(examples) = media.get("examples").and_then(Value::as_object)
+        && let Some(value) = examples.values().find_map(|example| example.get("value"))
+    {
+        return Some(value.clone());
     }
     example_from_schema(media.get("schema")?, schemas, &mut Vec::new(), 0)
 }
@@ -225,13 +225,12 @@ fn example_from_schema(
             .and_then(|child| example_from_schema(child, schemas, visited, depth + 1));
     }
     for composition in ["oneOf", "anyOf"] {
-        if let Some(compositions) = schema.get(composition).and_then(Value::as_array) {
-            if let Some(value) = compositions
+        if let Some(compositions) = schema.get(composition).and_then(Value::as_array)
+            && let Some(value) = compositions
                 .iter()
                 .find_map(|child| example_from_schema(child, schemas, visited, depth + 1))
-            {
-                return Some(value);
-            }
+        {
+            return Some(value);
         }
     }
     if let Some(properties) = schema.get("properties").and_then(Value::as_object) {

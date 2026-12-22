@@ -78,11 +78,8 @@ pub async fn reflected_model(channel: &Channel, target_label: &str) -> Result<Pr
             }
         }
     }
-    let pool = DescriptorPool::from_file_descriptor_set(FileDescriptorSet {
-        file: files,
-        ..Default::default()
-    })
-    .map_err(|error| format!("Invalid descriptor from reflection: {error}"))?;
+    let pool = DescriptorPool::from_file_descriptor_set(FileDescriptorSet { file: files })
+        .map_err(|error| format!("Invalid descriptor from reflection: {error}"))?;
     Ok(ProtoModel::from_reflected_pool(pool, target_label))
 }
 

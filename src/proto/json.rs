@@ -89,7 +89,7 @@ fn example_kind_value(kind: &Kind, depth: usize) -> Value {
             "google.protobuf.Duration" => json!("0s"),
             "google.protobuf.Any" => json!({"@type": "", "value": {}}),
             "google.protobuf.Empty" => json!({}),
-            _ => example_message_value(&message, depth + 1),
+            _ => example_message_value(message, depth + 1),
         },
     }
 }

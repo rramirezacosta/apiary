@@ -169,13 +169,12 @@ impl Workspace {
                                                         PopupMenuItem::new(name.clone())
                                                             .checked(current_env == *name)
                                                             .on_click(move |_, _, app| {
-                                                                let _ =
-                                                                    ws.update(app, |this, cx| {
-                                                                        this.set_active_environment(
-                                                                                value.clone(),
-                                                                                cx,
-                                                                            );
-                                                                    });
+                                                                ws.update(app, |this, cx| {
+                                                                    this.set_active_environment(
+                                                                        value.clone(),
+                                                                        cx,
+                                                                    );
+                                                                });
                                                             }),
                                                     );
                                                 }
@@ -186,7 +185,7 @@ impl Workspace {
                                                         "Manage environments…",
                                                     ))
                                                     .on_click(move |_, _, app| {
-                                                        let _ = ws.update(app, |this, cx| {
+                                                        ws.update(app, |this, cx| {
                                                             this.open_settings_section(
                                                                 SettingsSection::Requests,
                                                                 cx,
@@ -326,7 +325,7 @@ impl Workspace {
                                         cx.theme(),
                                         None,
                                         move |_window, cx| {
-                                            let _ = vim_workspace.update(cx, |this, cx| {
+                                            vim_workspace.update(cx, |this, cx| {
                                                 this.open_settings_section(
                                                     SettingsSection::Editor,
                                                     cx,

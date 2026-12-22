@@ -337,7 +337,7 @@ impl Workspace {
                                         cx.theme(),
                                         Some(cx.theme().list_hover),
                                         move |window, cx| {
-                                            let _ = problem_workspace.update(cx, |this, cx| {
+                                            problem_workspace.update(cx, |this, cx| {
                                                 if let Some(editor) = this
                                                     .active()
                                                     .map(|document| document.editor.clone())

@@ -1026,7 +1026,7 @@ pub(crate) fn parameter_row(
                         .and_then(serde_json::Value::as_str)
                         .and_then(|r| r.rsplit('/').next()),
                     |this, ref_name| {
-                        this.child(tinted_pill(&format!("→ {ref_name}"), theme.magenta, None))
+                        this.child(tinted_pill(format!("→ {ref_name}"), theme.magenta, None))
                     },
                 )
                 .when_some(parameter.schema.get("default"), |this, default_val| {

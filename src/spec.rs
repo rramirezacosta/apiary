@@ -189,7 +189,7 @@ pub struct Diagnostic {
 pub enum SpecDocument {
     V30 {
         source: roas::v3_0::spec::Spec,
-        normalized: Option<roas::v3_1::spec::Spec>,
+        normalized: Option<Box<roas::v3_1::spec::Spec>>,
     },
     V31(roas::v3_1::spec::Spec),
 }
@@ -350,7 +350,7 @@ pub fn analyze(
                 Ok(normalized) => (
                     Some(SpecDocument::V30 {
                         source,
-                        normalized: Some(normalized),
+                        normalized: Some(Box::new(normalized)),
                     }),
                     None,
                 ),
@@ -378,10 +378,10 @@ pub fn analyze(
         },
         _ => unreachable!("version was restricted to OpenAPI 3.0 and 3.1"),
     };
-    if diagnostics.is_empty() {
-        if let Some(message) = model_error {
-            diagnostics.push(make_diagnostic(Severity::Error, message, None, &locations));
-        }
+    if diagnostics.is_empty()
+        && let Some(message) = model_error
+    {
+        diagnostics.push(make_diagnostic(Severity::Error, message, None, &locations));
     }
 
     // Run semantic lint checks (broken local $ref, duplicate operationId,

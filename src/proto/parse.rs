@@ -256,7 +256,7 @@ package demo;
 import "common.proto";
 message UsesShared { common.Shared shared = 1; }
 "#;
-        let analysis = analyze(source, None, &[directory.clone()]);
+        let analysis = analyze(source, None, std::slice::from_ref(&directory));
         assert!(
             analysis.diagnostics.is_empty(),
             "{:?}",

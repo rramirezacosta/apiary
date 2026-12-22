@@ -11,13 +11,13 @@ fn shorten_parent_path(path: &Path) -> String {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from);
-    if let Some(home_dir) = home {
-        if let Ok(stripped) = parent.strip_prefix(&home_dir) {
-            if stripped.as_os_str().is_empty() {
-                return "~".to_string();
-            }
-            return format!("~/{}", stripped.display());
+    if let Some(home_dir) = home
+        && let Ok(stripped) = parent.strip_prefix(&home_dir)
+    {
+        if stripped.as_os_str().is_empty() {
+            return "~".to_string();
         }
+        return format!("~/{}", stripped.display());
     }
     display
 }

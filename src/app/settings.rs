@@ -843,7 +843,7 @@ impl Workspace {
             crate::i18n::language(language).native_name.to_string()
         };
         self.status = ui_text_with(
-            &language,
+            language,
             "Interface language: {language}",
             &[("{language}", &native_name)],
         );
@@ -1364,7 +1364,7 @@ impl Workspace {
                         "This resets themes, language, editor options, and request defaults back to their original values.",
                     )))
                     .on_ok(move |_, window, cx| {
-                        let _ = workspace.update(cx, |this, cx| {
+                        workspace.update(cx, |this, cx| {
                             for section in SettingsSection::all() {
                                 this.restore_settings_defaults(section, window, cx);
                             }

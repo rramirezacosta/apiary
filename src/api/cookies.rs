@@ -69,10 +69,10 @@ impl CookieJar {
                         if v.starts_with('/') {
                             path = Some(v.to_string());
                         }
-                    } else if k.eq_ignore_ascii_case("max-age") {
-                        if let Ok(secs) = v.parse::<i64>() {
-                            max_age = Some(secs);
-                        }
+                    } else if k.eq_ignore_ascii_case("max-age")
+                        && let Ok(secs) = v.parse::<i64>()
+                    {
+                        max_age = Some(secs);
                     }
                 } else if attr.eq_ignore_ascii_case("secure") {
                     secure = true;
@@ -164,7 +164,7 @@ impl CookieJar {
         if matching.is_empty() {
             return None;
         }
-        matching.sort_by(|a, b| b.path.len().cmp(&a.path.len()));
+        matching.sort_by_key(|a| std::cmp::Reverse(a.path.len()));
         let pairs: Vec<String> = matching
             .into_iter()
             .map(|c| format!("{}={}", c.name, c.value))

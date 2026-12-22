@@ -116,7 +116,7 @@ impl CodeActionProvider for OpenApiFormatCodeActionProvider {
         };
 
         if let Some(formatted) = updated {
-            let _ = state.update(cx, |state, cx| state.replace_all(formatted, window, cx));
+            state.update(cx, |state, cx| state.replace_all(formatted, window, cx));
         }
         Task::ready(Ok(()))
     }
@@ -456,14 +456,15 @@ fn collect_component_ref_targets(document: &str) -> Vec<(String, String)> {
                 stack.pop();
             }
             stack.push((indent, key));
-            if stack.len() == 3 && stack[0].1 == "components" {
-                if let Some((_, label)) = SECTIONS.iter().find(|(sec, _)| *sec == stack[1].1) {
-                    let escaped = stack[2].1.replace('~', "~0").replace('/', "~1");
-                    results.push((
-                        format!("#/components/{}/{escaped}", stack[1].1),
-                        (*label).to_string(),
-                    ));
-                }
+            if stack.len() == 3
+                && stack[0].1 == "components"
+                && let Some((_, label)) = SECTIONS.iter().find(|(sec, _)| *sec == stack[1].1)
+            {
+                let escaped = stack[2].1.replace('~', "~0").replace('/', "~1");
+                results.push((
+                    format!("#/components/{}/{escaped}", stack[1].1),
+                    (*label).to_string(),
+                ));
             }
         }
     }
@@ -1203,24 +1204,18 @@ pub(crate) fn find_openapi_definition(
     let line = &document[line_start..line_end];
     let column = offset.saturating_sub(line_start).min(line.len());
 
-    let Some((reference_start, reference_end)) = quoted_value_at(line, column) else {
-        return None;
-    };
+    let (reference_start, reference_end) = quoted_value_at(line, column)?;
     let prefix = line[..reference_start.saturating_sub(1)].trim_end();
     if !(prefix.ends_with("$ref:") || prefix.ends_with("\"$ref\":") || prefix.ends_with("'$ref':"))
     {
         return None;
     }
-    let Some(pointer) = line[reference_start..reference_end].strip_prefix("#/") else {
-        return None;
-    };
+    let pointer = line[reference_start..reference_end].strip_prefix("#/")?;
     let segments = pointer
         .split('/')
         .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
         .collect::<Vec<_>>();
-    let Some((target_start, target_end)) = find_definition_key(&document, &segments) else {
-        return None;
-    };
+    let (target_start, target_end) = find_definition_key(&document, &segments)?;
 
     let origin_start = text.offset_to_position(line_start + reference_start);
     let origin_end = text.offset_to_position(line_start + reference_end);
@@ -1279,7 +1274,7 @@ fn find_definition_key(document: &str, segments: &[String]) -> Option<(usize, us
         let mut matched = None;
         for (line_index, (line_offset, body)) in lines.iter().enumerate().skip(search_index) {
             let indent = body.len() - body.trim_start().len();
-            if last_indent.map_or(true, |last_indent| indent > last_indent)
+            if last_indent.is_none_or(|last_indent| indent > last_indent)
                 && let Some((start, end)) = key_span_in_line(body, segment)
             {
                 matched = Some((line_index, line_offset + start, line_offset + end, indent));

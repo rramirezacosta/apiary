@@ -45,7 +45,7 @@ use notify::Watcher as _;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    api::{self, ApiInfo, AuthInput, Operation},
+    api::{self, ApiInfo, AuthInput, Operation, RequestExtras},
     design::{
         breakpoint, chrome, motion, opacity, overlay, space, text as type_scale,
         welcome as welcome_layout,
@@ -1418,18 +1418,16 @@ impl Workspace {
         if let (Some(watcher), Some(home)) = (
             file_watcher.as_mut(),
             directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
-        ) {
-            if watcher
-                .watch(&home, notify::RecursiveMode::NonRecursive)
-                .is_ok()
-            {
-                watched_directories.insert(home);
-            }
+        ) && watcher
+            .watch(&home, notify::RecursiveMode::NonRecursive)
+            .is_ok()
+        {
+            watched_directories.insert(home);
         }
         let workspace_entity = cx.entity();
         cx.spawn(async move |_, cx| {
             while let Some(path) = watch_receiver.recv().await {
-                let _ = workspace_entity.update(cx, |workspace, cx| {
+                workspace_entity.update(cx, |workspace, cx| {
                     workspace.mark_external_change(&path, cx);
                 });
             }
@@ -1634,14 +1632,13 @@ impl Workspace {
             );
             workspace.welcome_screen = true;
         }
-        if let Some(active_file) = restore_active_file.as_ref() {
-            if let Some(index) = workspace
+        if let Some(active_file) = restore_active_file.as_ref()
+            && let Some(index) = workspace
                 .documents
                 .iter()
                 .position(|document| document.path.as_ref() == Some(active_file))
-            {
-                workspace.active_document = index;
-            }
+        {
+            workspace.active_document = index;
         }
 
         workspace

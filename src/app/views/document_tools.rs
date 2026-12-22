@@ -268,7 +268,7 @@ pub(crate) fn format_menu(
             PopupMenuItem::new(ui_text(ui_language, "Convert to JSON"))
                 .checked(current == "json")
                 .on_click(move |_, window, app| {
-                    let _ = json_workspace.update(app, |this, cx| {
+                    json_workspace.update(app, |this, cx| {
                         this.convert_active("json", window, cx);
                     });
                 }),
@@ -277,7 +277,7 @@ pub(crate) fn format_menu(
             PopupMenuItem::new(ui_text(ui_language, "Convert to YAML"))
                 .checked(current == "yaml")
                 .on_click(move |_, window, app| {
-                    let _ = yaml_workspace.update(app, |this, cx| {
+                    yaml_workspace.update(app, |this, cx| {
                         this.convert_active("yaml", window, cx);
                     });
                 }),

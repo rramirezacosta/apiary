@@ -110,15 +110,12 @@ impl Workspace {
                     .text_sm()
                     .text_color(muted_foreground)
                     .child(format!(
-                        "{} {} {} {}{}",
+                        "{} {} {} {} {}{}",
                         ui_text(&self.settings.ui_language, "Showing"),
                         visible_schema_count,
                         ui_text(&self.settings.ui_language, "of"),
-                        format!(
-                            "{} {}",
-                            matching_schemas.len(),
-                            ui_text(&self.settings.ui_language, "matching schemas")
-                        ),
+                        matching_schemas.len(),
+                        ui_text(&self.settings.ui_language, "matching schemas"),
                         if filter.is_empty() && matching_schemas.len() > schema_display_limit {
                             format!(
                                 " · {}",
@@ -231,15 +228,14 @@ impl Workspace {
                     cx.theme(),
                     Some(cx.theme().list_hover),
                     move |_window, cx| {
-                        let _ = toggle_workspace.update(cx, |this, cx| {
+                        toggle_workspace.update(cx, |this, cx| {
                             if let Some(document) = this
                                 .documents
                                 .iter_mut()
                                 .find(|document| document.id == document_id)
+                                && !document.collapsed_schemas.remove(&schema_name)
                             {
-                                if !document.collapsed_schemas.remove(&schema_name) {
-                                    document.collapsed_schemas.insert(schema_name.clone());
-                                }
+                                document.collapsed_schemas.insert(schema_name.clone());
                             }
                             cx.notify();
                         });
@@ -366,7 +362,7 @@ impl Workspace {
                     let used_by_key = (document_id, name.clone());
                     let used_by_expanded = self.expanded_used_by_schemas.contains(&used_by_key);
                     let visible_refs: &[usize] = if used_by_expanded {
-                        &referring_operations
+                        referring_operations
                     } else {
                         &referring_operations[..referring_operations.len().min(USED_BY_CAP)]
                     };
@@ -397,7 +393,7 @@ impl Workspace {
                                     cx.theme(),
                                     Some(cx.theme().list_hover),
                                     move |window, cx| {
-                                        let _ = op_workspace.update(cx, |this, cx| {
+                                        op_workspace.update(cx, |this, cx| {
                                             this.navigate_to_referring_operation(
                                                 document_id,
                                                 operation_index,
@@ -485,7 +481,7 @@ impl Workspace {
                                         cx.theme(),
                                         Some(schema_line_hover),
                                         move |_, cx| {
-                                            let _ = toggle_ws.update(cx, |this, cx| {
+                                            toggle_ws.update(cx, |this, cx| {
                                                 this.toggle_schema_node(document_id, toggle_key.clone(), cx);
                                             });
                                         },
@@ -541,7 +537,7 @@ impl Workspace {
                                                     menu.item(
                                                         PopupMenuItem::new(go_to_definition.clone())
                                                             .on_click(move |_, window, app| {
-                                                                let _ = workspace.update(
+                                                                workspace.update(
                                                                     app,
                                                                     |this, cx| {
                                                                         this.navigate_to_schema_definition(

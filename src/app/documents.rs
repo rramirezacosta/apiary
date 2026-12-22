@@ -43,15 +43,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.welcome_screen = false;
-        if let Some(path) = path.as_ref() {
-            if let Some(index) = self
+        if let Some(path) = path.as_ref()
+            && let Some(index) = self
                 .documents
                 .iter()
                 .position(|document| document.path.as_ref() == Some(path))
-            {
-                self.active_document = index;
-                return;
-            }
+        {
+            self.active_document = index;
+            return;
         }
 
         let id = self.next_document_id;
@@ -183,18 +182,18 @@ impl Workspace {
         if !self.watched_directories.insert(directory.clone()) {
             return;
         }
-        if let Some(watcher) = self.file_watcher.as_mut() {
-            if let Err(error) = watcher.watch(&directory, notify::RecursiveMode::NonRecursive) {
-                self.watched_directories.remove(&directory);
-                self.status = ui_text_with(
-                    &self.settings.ui_language,
-                    "Could not watch {directory}: {error}",
-                    &[
-                        ("{directory}", &directory.display().to_string()),
-                        ("{error}", &error.to_string()),
-                    ],
-                );
-            }
+        if let Some(watcher) = self.file_watcher.as_mut()
+            && let Err(error) = watcher.watch(&directory, notify::RecursiveMode::NonRecursive)
+        {
+            self.watched_directories.remove(&directory);
+            self.status = ui_text_with(
+                &self.settings.ui_language,
+                "Could not watch {directory}: {error}",
+                &[
+                    ("{directory}", &directory.display().to_string()),
+                    ("{error}", &error.to_string()),
+                ],
+            );
         }
     }
 
@@ -210,7 +209,7 @@ impl Workspace {
             cx.background_executor()
                 .timer(Duration::from_millis(400))
                 .await;
-            let _ = workspace.update(cx, |workspace, cx| {
+            workspace.update(cx, |workspace, cx| {
                 if workspace.draft_save_generation == generation {
                     workspace.persist_drafts_now(cx);
                 }
@@ -418,12 +417,12 @@ impl Workspace {
                     .await;
                 match result {
                     Ok(analysis) => {
-                        let _ = workspace.update(cx, |workspace, cx| {
+                        workspace.update(cx, |workspace, cx| {
                             workspace.apply_proto_analysis(document_id, generation, analysis, cx);
                         });
                     }
                     Err(_) => {
-                        let _ = workspace.update(cx, |workspace, cx| {
+                        workspace.update(cx, |workspace, cx| {
                             workspace.clear_validation_pending(document_id, generation, cx);
                         });
                     }
@@ -445,12 +444,12 @@ impl Workspace {
                 .await;
             match result {
                 Ok(analysis) => {
-                    let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.update(cx, |workspace, cx| {
                         workspace.apply_analysis(document_id, generation, analysis, cx);
                     });
                 }
                 Err(_) => {
-                    let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.update(cx, |workspace, cx| {
                         workspace.clear_validation_pending(document_id, generation, cx);
                     });
                 }
@@ -753,10 +752,9 @@ impl Workspace {
             .documents
             .iter_mut()
             .find(|document| document.id == document_id)
+            && !document.collapsed_tags.remove(tag)
         {
-            if !document.collapsed_tags.remove(tag) {
-                document.collapsed_tags.insert(tag.to_string());
-            }
+            document.collapsed_tags.insert(tag.to_string());
         }
         cx.notify();
     }
@@ -784,10 +782,9 @@ impl Workspace {
             .documents
             .iter_mut()
             .find(|document| document.id == document_id)
+            && !document.collapsed_schema_nodes.remove(&node_key)
         {
-            if !document.collapsed_schema_nodes.remove(&node_key) {
-                document.collapsed_schema_nodes.insert(node_key);
-            }
+            document.collapsed_schema_nodes.insert(node_key);
         }
         cx.notify();
     }
@@ -833,14 +830,14 @@ impl Workspace {
                 self.method_filter.clear();
                 self.deprecated_only = false;
                 self.preview_section = PreviewSection::Endpoints;
-                if let Some(document) = self.documents.get_mut(document_index) {
-                    if let Some(operation) = document.operations.get(operation_index) {
-                        let tag = operation.tag.clone();
-                        document.selected_operation = operation_index;
-                        document.expanded_operations.insert(operation_index);
-                        document.collapsed_tags.remove(&tag);
-                        document.try_it_open = false;
-                    }
+                if let Some(document) = self.documents.get_mut(document_index)
+                    && let Some(operation) = document.operations.get(operation_index)
+                {
+                    let tag = operation.tag.clone();
+                    document.selected_operation = operation_index;
+                    document.expanded_operations.insert(operation_index);
+                    document.collapsed_tags.remove(&tag);
+                    document.try_it_open = false;
                 }
                 self.request_preview_scroll(PreviewScrollTarget::Operation(operation_index));
             }
@@ -1332,7 +1329,8 @@ impl Workspace {
             return false;
         };
         let contents = document.editor.read(cx).value().to_string();
-        let saved = match atomic_write(&path, contents.as_bytes()) {
+
+        match atomic_write(&path, contents.as_bytes()) {
             Ok(()) => {
                 let language = language_for_path(&path, "");
                 let Some(document) = self.documents.get_mut(self.active_document) else {
@@ -1375,8 +1373,7 @@ impl Workspace {
                 cx.notify();
                 false
             }
-        };
-        saved
+        }
     }
 
     pub(super) fn export(&mut self, target: &'static str, cx: &mut Context<Self>) {
@@ -1672,8 +1669,8 @@ impl Workspace {
                             .ok()
                             .and_then(|url| {
                                 url.path_segments()
-                                    .and_then(|segments| {
-                                        segments.filter(|segment| !segment.is_empty()).next_back()
+                                    .and_then(|mut segments| {
+                                        segments.rfind(|segment| !segment.is_empty())
                                     })
                                     .map(str::to_string)
                             })

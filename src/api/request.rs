@@ -124,6 +124,13 @@ pub enum AuthInput<'a> {
     },
 }
 
+/// Optional query parameters and headers layered on top of an operation's own.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RequestExtras<'a> {
+    pub query: &'a [(String, String)],
+    pub headers: &'a [(String, String)],
+}
+
 #[allow(dead_code)]
 pub fn build_request(
     operation: &Operation,
@@ -140,8 +147,7 @@ pub fn build_request(
         body,
         content_type,
         auth,
-        &[],
-        &[],
+        RequestExtras::default(),
     )
 }
 
@@ -152,8 +158,7 @@ pub fn build_request_with_extras(
     body: &str,
     content_type: &str,
     auth: AuthInput<'_>,
-    extra_query: &[(String, String)],
-    extra_headers: &[(String, String)],
+    extras: RequestExtras<'_>,
 ) -> Result<BuiltRequest, String> {
     let mut url = server.trim().to_string();
     if url.is_empty() {
@@ -281,12 +286,12 @@ pub fn build_request_with_extras(
         }
         AuthInput::Bearer(_) | AuthInput::Basic(_) | AuthInput::ApiKey { .. } => {}
     }
-    for (name, value) in extra_query {
+    for (name, value) in extras.query {
         if !name.trim().is_empty() {
             query.push((name.clone(), value.clone()));
         }
     }
-    for (name, value) in extra_headers {
+    for (name, value) in extras.headers {
         if name.trim().is_empty() {
             continue;
         }

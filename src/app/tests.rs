@@ -784,9 +784,11 @@ fn resolves_tab_close_button_position_from_setting_and_platform() {
         TabCloseButtonPosition::Auto
     );
 
-    let mut custom = AppSettings::default();
-    custom.window_controls_position = TabCloseButtonPosition::Left;
-    custom.tab_close_button_position = TabCloseButtonPosition::Right;
+    let custom = AppSettings {
+        window_controls_position: TabCloseButtonPosition::Left,
+        tab_close_button_position: TabCloseButtonPosition::Right,
+        ..Default::default()
+    };
     let json = serde_json::to_string(&custom).unwrap();
     let parsed: AppSettings = serde_json::from_str(&json).unwrap();
     assert_eq!(
@@ -1770,7 +1772,7 @@ message HelloReply { string message = 1; }
         Arc::new(assets::AllAssets),
         gpui_platform::current_headless_renderer,
     );
-    cx.update(|app| gpui_kit::init(app));
+    cx.update(gpui_kit::init);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -2185,7 +2187,7 @@ message HelloReply { string message = 1; }
                     .spec_locations
                     .iter()
                     .find(|(pointer, _)| pointer.starts_with("/paths/"))
-                    .map(|(_, range)| range.start_line as usize)
+                    .map(|(_, range)| range.start_line)
                     .unwrap_or(0);
                 (line, document.editor.clone())
             };
@@ -2533,8 +2535,7 @@ fn multi_language_snippets_include_fetch_go_rust_and_redact_secrets() {
         r#"{"name":"widget"}"#,
         "application/json",
         crate::api::AuthInput::Bearer("top-secret-token"),
-        &[],
-        &[],
+        crate::api::RequestExtras::default(),
     )
     .unwrap();
     let snippets = crate::api::request_snippets(&built);

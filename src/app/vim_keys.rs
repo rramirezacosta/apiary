@@ -633,11 +633,11 @@ impl Workspace {
             // engine so its next command starts from the restored state.
             // (The native actions are deferred, so this also runs on the next
             // key through `prepare_key`.)
-            if let Some((_, text, offset)) = self.vim_editor_context(cx) {
-                if let Some(document) = self.active_mut() {
-                    document.vim_engine.sync_cursor(&text, offset);
-                    outcome.summary = document.vim_engine.summary();
-                }
+            if let Some((_, text, offset)) = self.vim_editor_context(cx)
+                && let Some(document) = self.active_mut()
+            {
+                document.vim_engine.sync_cursor(&text, offset);
+                outcome.summary = document.vim_engine.summary();
             }
         }
         Self::apply_vimcore_scroll(&editor, &outcome, fallback_line_height, cx);
@@ -646,11 +646,11 @@ impl Workspace {
         if let Some(message) = outcome.effects.status_message.take() {
             self.show_vim_message(message, cx);
         }
-        if outcome.effects.search_changed {
-            if let Some(document) = self.active_mut() {
-                document.vim_search_matches = outcome.effects.search_matches.clone();
-                document.vim_search_current = outcome.effects.current_search.clone();
-            }
+        if outcome.effects.search_changed
+            && let Some(document) = self.active_mut()
+        {
+            document.vim_search_matches = outcome.effects.search_matches.clone();
+            document.vim_search_current = outcome.effects.current_search.clone();
         }
         if outcome.effects.bell {
             self.flash_vim_bell(cx);
@@ -1132,9 +1132,7 @@ fn vim_editor_selection(
     if !summary.visual {
         return None;
     }
-    let Some(visual) = visual else {
-        return None;
-    };
+    let visual = visual?;
     match visual.kind {
         VimVisualKind::Block => {
             let tab_width = summary.options.tabstop;
@@ -1188,7 +1186,7 @@ fn editor_selection_after_vim_key(
         // the editor is already showing.
         return None;
     }
-    visual_was_active.then(|| VimEditorSelection::Single {
+    visual_was_active.then_some(VimEditorSelection::Single {
         range: outcome.cursor_offset..outcome.cursor_offset,
         reversed: false,
     })

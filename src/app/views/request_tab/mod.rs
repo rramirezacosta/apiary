@@ -209,10 +209,10 @@ impl Workspace {
                 .expect("request tab checked above");
             self.request_tab_operation(tab)
         };
-        if let Some((index, _, _)) = &resolved {
-            if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
-                tab.operation_index = *index;
-            }
+        if let Some((index, _, _)) = &resolved
+            && let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+        {
+            tab.operation_index = *index;
         }
         let workspace = cx.entity();
         if resolved.is_none() {
@@ -521,7 +521,7 @@ impl Workspace {
             } else {
                 "text"
             };
-            if response_input.read(cx).value().to_string() != shown_body {
+            if response_input.read(cx).value() != shown_body {
                 response_input.update(cx, |state, cx| {
                     state.set_value(shown_body.clone(), window, cx);
                     state.set_highlighter(language, cx);
@@ -730,7 +730,7 @@ impl Workspace {
                                         PopupMenuItem::new(label)
                                             .checked(active_template == *server)
                                             .on_click(move |_, window, app| {
-                                                let _ = ws.update(app, |this, cx| {
+                                                ws.update(app, |this, cx| {
                                                     if let Some(tab) = this
                                                         .request_tabs
                                                         .iter_mut()
@@ -909,7 +909,7 @@ impl Workspace {
                                     PopupMenuItem::new(name.clone())
                                         .checked(current_env == *name)
                                         .on_click(move |_, _, app| {
-                                            let _ = ws.update(app, |this, cx| {
+                                            ws.update(app, |this, cx| {
                                                 this.set_active_environment(value.clone(), cx);
                                             });
                                         }),
@@ -937,7 +937,7 @@ impl Workspace {
                         let menu =
                             menu.item(PopupMenuItem::new("URL").on_click(move |_, _, app| {
                                 app.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                                let _ = ws.update(app, |this, cx| {
+                                ws.update(app, |this, cx| {
                                     this.status = ui_text(&this.settings.ui_language, "Copied URL");
                                     cx.notify();
                                 });
@@ -955,7 +955,7 @@ impl Workspace {
                                 app.write_to_clipboard(ClipboardItem::new_string(
                                     code_copy.clone(),
                                 ));
-                                let _ = ws.update(app, |this, cx| {
+                                ws.update(app, |this, cx| {
                                     this.status = ui_text_with(
                                         &this.settings.ui_language,
                                         "Copied {lang} snippet",
@@ -1139,6 +1139,24 @@ impl Workspace {
     }
 }
 
+pub(super) type HeaderRowView = (
+    usize,
+    bool,
+    Entity<InputState>,
+    Entity<InputState>,
+    String,
+    String,
+);
+
+pub(super) type FormRowView = (
+    usize,
+    bool,
+    Entity<InputState>,
+    Entity<InputState>,
+    FormFieldKind,
+    Option<PathBuf>,
+);
+
 pub(super) struct RequestLeftPaneProps {
     pub tab_id: u64,
     pub ui_language: String,
@@ -1162,22 +1180,8 @@ pub(super) struct RequestLeftPaneProps {
     pub effective_server: String,
     pub missing_params: Vec<String>,
     pub param_views: Vec<RequestParamRowView>,
-    pub header_rows: Vec<(
-        usize,
-        bool,
-        Entity<InputState>,
-        Entity<InputState>,
-        String,
-        String,
-    )>,
-    pub form_rows: Vec<(
-        usize,
-        bool,
-        Entity<InputState>,
-        Entity<InputState>,
-        FormFieldKind,
-        Option<PathBuf>,
-    )>,
+    pub header_rows: Vec<HeaderRowView>,
+    pub form_rows: Vec<FormRowView>,
     pub editor_preset: Option<ThemePreset>,
     pub allow_adhoc_body: bool,
     pub grpc_client_streaming: bool,

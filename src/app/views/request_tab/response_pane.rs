@@ -91,7 +91,7 @@ impl Workspace {
                 selected_section,
                 cx.theme(),
                 move |_, cx| {
-                    let _ = tab_ws.update(cx, |this, cx| {
+                    tab_ws.update(cx, |this, cx| {
                         if let Some(tab) = this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
                         {
                             tab.response_section = tab_section;
@@ -378,7 +378,7 @@ impl Workspace {
                                                     response_view == ResponseBodyView::Pretty,
                                                     cx.theme(),
                                                     move |_, cx| {
-                                                        let _ = chip_workspace.update(cx, |this, cx| {
+                                                        chip_workspace.update(cx, |this, cx| {
                                                             if let Some(tab) = this
                                                                 .request_tabs
                                                                 .iter_mut()
@@ -399,7 +399,7 @@ impl Workspace {
                                                     response_view == ResponseBodyView::Raw,
                                                     cx.theme(),
                                                     move |_, cx| {
-                                                        let _ = chip_workspace.update(cx, |this, cx| {
+                                                        chip_workspace.update(cx, |this, cx| {
                                                             if let Some(tab) = this
                                                                 .request_tabs
                                                                 .iter_mut()
@@ -424,7 +424,7 @@ impl Workspace {
                                                         response_view == ResponseBodyView::Tree,
                                                         cx.theme(),
                                                         move |_, cx| {
-                                                            let _ = chip_workspace.update(cx, |this, cx| {
+                                                            chip_workspace.update(cx, |this, cx| {
                                                                 if let Some(tab) = this
                                                                     .request_tabs
                                                                     .iter_mut()
@@ -505,7 +505,7 @@ impl Workspace {
                                                                                 body_val.clone(),
                                                                             ),
                                                                         );
-                                                                        let _ = ws_body.update(app, |this, cx| {
+                                                                        ws_body.update(app, |this, cx| {
                                                                             this.status = ui_text(
                                                                                 &this.settings.ui_language,
                                                                                 "Copied response body",
@@ -525,7 +525,7 @@ impl Workspace {
                                                                                 full_val.clone(),
                                                                             ),
                                                                         );
-                                                                        let _ = ws_full.update(app, |this, cx| {
+                                                                        ws_full.update(app, |this, cx| {
                                                                             this.status = ui_text(
                                                                                 &this.settings.ui_language,
                                                                                 "Copied response",
@@ -550,7 +550,7 @@ impl Workspace {
                                                                                 hdrs_val.clone(),
                                                                             ),
                                                                         );
-                                                                        let _ = ws_hdrs.update(app, |this, cx| {
+                                                                        ws_hdrs.update(app, |this, cx| {
                                                                             this.status = ui_text(
                                                                                 &this.settings.ui_language,
                                                                                 "Copied headers",

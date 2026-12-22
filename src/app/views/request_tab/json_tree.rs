@@ -95,87 +95,89 @@ fn json_primitive_text(value: &serde_json::Value) -> String {
     }
 }
 
-fn collect_json_rows(
-    value: &serde_json::Value,
-    path: &mut String,
-    key: Option<String>,
-    is_index: bool,
-    depth: usize,
-    state: &HashMap<String, bool>,
-    rows: &mut Vec<JsonTreeRow>,
-    truncated: &mut bool,
-) {
-    if rows.len() >= JSON_TREE_MAX_ROWS {
-        *truncated = true;
-        return;
+struct JsonRowCollector<'a> {
+    path: String,
+    state: &'a HashMap<String, bool>,
+    rows: Vec<JsonTreeRow>,
+    truncated: bool,
+}
+
+impl<'a> JsonRowCollector<'a> {
+    fn new(state: &'a HashMap<String, bool>) -> Self {
+        Self {
+            path: String::new(),
+            state,
+            rows: Vec::new(),
+            truncated: false,
+        }
     }
-    let kind = JsonNodeKind::of(value);
-    let child_count = match value {
-        serde_json::Value::Object(map) => map.len(),
-        serde_json::Value::Array(items) => items.len(),
-        _ => 0,
-    };
-    let expanded = kind.is_container() && state.get(path.as_str()).copied().unwrap_or(depth == 0);
-    let summary = if kind.is_container() {
-        match (kind, expanded, child_count) {
-            (_, _, 0) => "{}".to_string(),
-            (JsonNodeKind::Object, true, _) => "{".to_string(),
-            (JsonNodeKind::Array, true, _) => "[".to_string(),
-            (JsonNodeKind::Object, false, count) => format!("{{ {count} }}"),
-            (JsonNodeKind::Array, false, count) => format!("[ {count} ]"),
-            _ => String::new(),
+
+    fn collect(
+        &mut self,
+        value: &serde_json::Value,
+        key: Option<String>,
+        is_index: bool,
+        depth: usize,
+    ) {
+        if self.rows.len() >= JSON_TREE_MAX_ROWS {
+            self.truncated = true;
+            return;
         }
-    } else {
-        json_primitive_text(value)
-    };
-    rows.push(JsonTreeRow {
-        path: path.clone(),
-        depth,
-        key,
-        is_index,
-        kind,
-        summary,
-        expanded,
-    });
-    if !expanded {
-        return;
-    }
-    match value {
-        serde_json::Value::Object(map) => {
-            for (child_key, child) in map {
-                let saved = path.len();
-                push_pointer_segment(path, child_key);
-                collect_json_rows(
-                    child,
-                    path,
-                    Some(child_key.clone()),
-                    false,
-                    depth + 1,
-                    state,
-                    rows,
-                    truncated,
-                );
-                path.truncate(saved);
+        let kind = JsonNodeKind::of(value);
+        let child_count = match value {
+            serde_json::Value::Object(map) => map.len(),
+            serde_json::Value::Array(items) => items.len(),
+            _ => 0,
+        };
+        let expanded = kind.is_container()
+            && self
+                .state
+                .get(self.path.as_str())
+                .copied()
+                .unwrap_or(depth == 0);
+        let summary = if kind.is_container() {
+            match (kind, expanded, child_count) {
+                (_, _, 0) => "{}".to_string(),
+                (JsonNodeKind::Object, true, _) => "{".to_string(),
+                (JsonNodeKind::Array, true, _) => "[".to_string(),
+                (JsonNodeKind::Object, false, count) => format!("{{ {count} }}"),
+                (JsonNodeKind::Array, false, count) => format!("[ {count} ]"),
+                _ => String::new(),
             }
+        } else {
+            json_primitive_text(value)
+        };
+        self.rows.push(JsonTreeRow {
+            path: self.path.clone(),
+            depth,
+            key,
+            is_index,
+            kind,
+            summary,
+            expanded,
+        });
+        if !expanded {
+            return;
         }
-        serde_json::Value::Array(items) => {
-            for (index, child) in items.iter().enumerate() {
-                let saved = path.len();
-                path.push_str(&format!("/{index}"));
-                collect_json_rows(
-                    child,
-                    path,
-                    Some(format!("[{index}]")),
-                    true,
-                    depth + 1,
-                    state,
-                    rows,
-                    truncated,
-                );
-                path.truncate(saved);
+        match value {
+            serde_json::Value::Object(map) => {
+                for (child_key, child) in map {
+                    let saved = self.path.len();
+                    push_pointer_segment(&mut self.path, child_key);
+                    self.collect(child, Some(child_key.clone()), false, depth + 1);
+                    self.path.truncate(saved);
+                }
             }
+            serde_json::Value::Array(items) => {
+                for (index, child) in items.iter().enumerate() {
+                    let saved = self.path.len();
+                    self.path.push_str(&format!("/{index}"));
+                    self.collect(child, Some(format!("[{index}]")), true, depth + 1);
+                    self.path.truncate(saved);
+                }
+            }
+            _ => {}
         }
-        _ => {}
     }
 }
 
@@ -201,19 +203,10 @@ impl Workspace {
             .find(|tab| tab.id == tab_id)
             .map(|tab| tab.json_tree_state.clone())
             .unwrap_or_default();
-        let mut rows = Vec::new();
-        let mut truncated = false;
-        let mut path = String::new();
-        collect_json_rows(
-            &root,
-            &mut path,
-            None,
-            false,
-            0,
-            &state,
-            &mut rows,
-            &mut truncated,
-        );
+        let mut collector = JsonRowCollector::new(&state);
+        collector.collect(&root, None, false, 0);
+        let rows = collector.rows;
+        let truncated = collector.truncated;
 
         let row_padding = if compact { 1. } else { 2. };
         let hover = theme.list_hover;
@@ -251,7 +244,7 @@ impl Workspace {
                     &theme,
                     None,
                     move |_, cx| {
-                        let _ = toggle_workspace.update(cx, |this, cx| {
+                        toggle_workspace.update(cx, |this, cx| {
                             if let Some(tab) =
                                 this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
                             {
@@ -364,25 +357,14 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        JSON_TREE_MAX_ROWS, JSON_TREE_STRING_PREVIEW, JsonTreeRow, collect_json_rows,
+        JSON_TREE_MAX_ROWS, JSON_TREE_STRING_PREVIEW, JsonRowCollector, JsonTreeRow,
         json_string_preview, push_pointer_segment,
     };
 
     fn rows_for(value: serde_json::Value, state: &HashMap<String, bool>) -> Vec<JsonTreeRow> {
-        let mut rows = Vec::new();
-        let mut truncated = false;
-        let mut path = String::new();
-        collect_json_rows(
-            &value,
-            &mut path,
-            None,
-            false,
-            0,
-            state,
-            &mut rows,
-            &mut truncated,
-        );
-        rows
+        let mut collector = JsonRowCollector::new(state);
+        collector.collect(&value, None, false, 0);
+        collector.rows
     }
 
     #[test]
@@ -429,20 +411,10 @@ mod tests {
     #[test]
     fn row_collection_stops_at_the_cap() {
         let value = serde_json::json!((0..JSON_TREE_MAX_ROWS + 10).collect::<Vec<_>>());
-        let mut rows = Vec::new();
-        let mut truncated = false;
-        let mut path = String::new();
-        collect_json_rows(
-            &value,
-            &mut path,
-            None,
-            false,
-            0,
-            &HashMap::new(),
-            &mut rows,
-            &mut truncated,
-        );
-        assert_eq!(rows.len(), JSON_TREE_MAX_ROWS);
-        assert!(truncated);
+        let state = HashMap::new();
+        let mut collector = JsonRowCollector::new(&state);
+        collector.collect(&value, None, false, 0);
+        assert_eq!(collector.rows.len(), JSON_TREE_MAX_ROWS);
+        assert!(collector.truncated);
     }
 }

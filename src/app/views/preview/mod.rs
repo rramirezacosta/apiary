@@ -153,7 +153,7 @@ impl Workspace {
                         &theme,
                         None,
                         move |_, cx| {
-                            let _ = nav_workspace.update(cx, |this, cx| {
+                            nav_workspace.update(cx, |this, cx| {
                                 this.preview_section = section;
                                 cx.notify();
                             });
@@ -369,236 +369,230 @@ impl Workspace {
         let pending_scroll = self.pending_preview_scroll.clone();
         let mut preview_items: Vec<AnyElement> = Vec::new();
         let mut scroll_target_index: Option<usize> = None;
-        if self.preview_section == PreviewSection::Endpoints {
-            if let Some(api_info) = api_info.as_ref() {
-                let description = if api_info.description.is_empty() {
-                    ui_text(&self.settings.ui_language, "No API description provided.")
-                } else {
-                    api_info.description.clone()
-                };
-                let description_is_long =
-                    description.lines().count() > 5 || description.chars().count() > 300;
-                let displayed_description = if description_is_long && !self.expanded_api_description
-                {
-                    let mut clipped = String::new();
-                    let mut in_fence = false;
-                    for (line_idx, line) in description.lines().enumerate() {
-                        if line_idx >= 4 || clipped.chars().count() >= 240 {
-                            break;
-                        }
-                        if line.trim_start().starts_with("```") {
-                            in_fence = !in_fence;
-                        }
-                        if !clipped.is_empty() {
-                            clipped.push('\n');
-                        }
-                        clipped.push_str(line);
+        if self.preview_section == PreviewSection::Endpoints
+            && let Some(api_info) = api_info.as_ref()
+        {
+            let description = if api_info.description.is_empty() {
+                ui_text(&self.settings.ui_language, "No API description provided.")
+            } else {
+                api_info.description.clone()
+            };
+            let description_is_long =
+                description.lines().count() > 5 || description.chars().count() > 300;
+            let displayed_description = if description_is_long && !self.expanded_api_description {
+                let mut clipped = String::new();
+                let mut in_fence = false;
+                for (line_idx, line) in description.lines().enumerate() {
+                    if line_idx >= 4 || clipped.chars().count() >= 240 {
+                        break;
                     }
-                    if in_fence {
-                        clipped.push_str("\n```");
-                    } else if !clipped.ends_with('…') {
-                        clipped.push('…');
+                    if line.trim_start().starts_with("```") {
+                        in_fence = !in_fence;
                     }
-                    clipped
-                } else {
-                    description.clone()
-                };
+                    if !clipped.is_empty() {
+                        clipped.push('\n');
+                    }
+                    clipped.push_str(line);
+                }
+                if in_fence {
+                    clipped.push_str("\n```");
+                } else if !clipped.ends_with('…') {
+                    clipped.push('…');
+                }
+                clipped
+            } else {
+                description.clone()
+            };
+            preview_items.push(
+                v_flex()
+                    .flex_none()
+                    .w_full()
+                    .gap_1()
+                    .child(div().w_full().text_sm().child(TextView::markdown(
+                        "openapi-info-description",
+                        &displayed_description,
+                    )))
+                    .when(description_is_long, |this| {
+                        this.child(
+                            h_flex().child(
+                                Button::new("toggle-api-description")
+                                    .label(ui_text(
+                                        &ui_language,
+                                        if self.expanded_api_description {
+                                            "Show less"
+                                        } else {
+                                            "Show more"
+                                        },
+                                    ))
+                                    .ghost()
+                                    .small()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.expanded_api_description =
+                                            !this.expanded_api_description;
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    })
+                    .into_any_element(),
+            );
+            let metadata_links = [
+                (
+                    ui_text(&self.settings.ui_language, "External docs"),
+                    api_info.external_docs.clone(),
+                ),
+                (
+                    ui_text(&self.settings.ui_language, "Contact"),
+                    api_info.contact_url.clone(),
+                ),
+                (
+                    ui_text(&self.settings.ui_language, "License"),
+                    api_info.license_url.clone(),
+                ),
+            ];
+            if metadata_links.iter().any(|(_, url)| url.is_some()) {
                 preview_items.push(
-                    v_flex()
+                    h_flex()
                         .flex_none()
                         .w_full()
-                        .gap_1()
-                        .child(div().w_full().text_sm().child(TextView::markdown(
-                            "openapi-info-description",
-                            &displayed_description,
-                        )))
-                        .when(description_is_long, |this| {
-                            this.child(
-                                h_flex().child(
-                                    Button::new("toggle-api-description")
-                                        .label(ui_text(
-                                            &ui_language,
-                                            if self.expanded_api_description {
-                                                "Show less"
-                                            } else {
-                                                "Show more"
-                                            },
-                                        ))
-                                        .ghost()
-                                        .small()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.expanded_api_description =
-                                                !this.expanded_api_description;
-                                            cx.notify();
-                                        })),
-                                ),
+                        .flex_wrap()
+                        .items_center()
+                        .gap_3()
+                        .children(metadata_links.into_iter().filter_map(|(label, url)| {
+                            let url = url?;
+                            Some(
+                                Button::new(format!("api-metadata-{label}"))
+                                    .icon(assets::IconName::ExternalLink)
+                                    .label(label)
+                                    .ghost()
+                                    .small()
+                                    .on_click(move |_, _, cx| cx.open_url(&url)),
                             )
-                        })
+                        }))
                         .into_any_element(),
                 );
-                let metadata_links = [
-                    (
-                        ui_text(&self.settings.ui_language, "External docs"),
-                        api_info.external_docs.clone(),
-                    ),
-                    (
-                        ui_text(&self.settings.ui_language, "Contact"),
-                        api_info.contact_url.clone(),
-                    ),
-                    (
-                        ui_text(&self.settings.ui_language, "License"),
-                        api_info.license_url.clone(),
-                    ),
-                ];
-                if metadata_links.iter().any(|(_, url)| url.is_some()) {
-                    preview_items.push(
-                        h_flex()
-                            .flex_none()
-                            .w_full()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_3()
-                            .children(metadata_links.into_iter().filter_map(|(label, url)| {
-                                let url = url?;
-                                Some(
-                                    Button::new(format!("api-metadata-{label}"))
-                                        .icon(assets::IconName::ExternalLink)
-                                        .label(label)
-                                        .ghost()
-                                        .small()
-                                        .on_click(move |_, _, cx| cx.open_url(&url)),
-                                )
-                            }))
-                            .into_any_element(),
-                    );
-                }
-                if !api_info.servers.is_empty() || !api_info.security_schemes.is_empty() {
-                    let mut connection_details = v_flex()
+            }
+            if !api_info.servers.is_empty() || !api_info.security_schemes.is_empty() {
+                let mut connection_details = v_flex()
+                    .w_full()
+                    .gap_2()
+                    .rounded(cx.theme().radius_lg)
+                    .border_1()
+                    .border_color(border)
+                    .bg(cx.theme().muted)
+                    .p_3()
+                    .child({
+                        let connection_workspace = cx.entity();
+                        clickable_row(
+                            "connection-details-header",
+                            ui_text(&self.settings.ui_language, "Toggle connection details"),
+                            cx.theme(),
+                            Some(cx.theme().list_hover),
+                            move |_window, cx| {
+                                connection_workspace.update(cx, |this, cx| {
+                                    this.connection_details_open = !this.connection_details_open;
+                                    cx.notify();
+                                });
+                            },
+                        )
                         .w_full()
+                        .justify_between()
                         .gap_2()
-                        .rounded(cx.theme().radius_lg)
-                        .border_1()
-                        .border_color(border)
-                        .bg(cx.theme().muted)
-                        .p_3()
-                        .child({
-                            let connection_workspace = cx.entity();
-                            clickable_row(
-                                "connection-details-header",
-                                ui_text(&self.settings.ui_language, "Toggle connection details"),
-                                cx.theme(),
-                                Some(cx.theme().list_hover),
-                                move |_window, cx| {
-                                    let _ = connection_workspace.update(cx, |this, cx| {
-                                        this.connection_details_open =
-                                            !this.connection_details_open;
-                                        cx.notify();
-                                    });
-                                },
-                            )
-                            .w_full()
-                            .justify_between()
-                            .gap_2()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(section_label_owned(
+                                    ui_text(&self.settings.ui_language, "Connection details"),
+                                    cx.theme().foreground,
+                                ))
+                                .child(
+                                    div().text_xs().text_color(muted_foreground).child(
+                                        ui_text(
+                                            &self.settings.ui_language,
+                                            "{servers} servers · {schemes} schemes",
+                                        )
+                                        .replace("{servers}", &api_info.servers.len().to_string())
+                                        .replace(
+                                            "{schemes}",
+                                            &api_info.security_schemes.len().to_string(),
+                                        ),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            Icon::new(if self.connection_details_open {
+                                assets::IconName::ChevronUp
+                            } else {
+                                assets::IconName::ChevronDown
+                            })
+                            .small()
+                            .text_color(muted_foreground),
+                        )
+                    });
+                if self.connection_details_open && !api_info.servers.is_empty() {
+                    connection_details = connection_details.child(
+                        v_flex()
+                            .gap_1()
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap_2()
-                                    .child(section_label_owned(
-                                        ui_text(&self.settings.ui_language, "Connection details"),
-                                        cx.theme().foreground,
-                                    ))
+                                    .gap_1()
                                     .child(
-                                        div().text_xs().text_color(muted_foreground).child(
-                                            ui_text(
-                                                &self.settings.ui_language,
-                                                "{servers} servers · {schemes} schemes",
-                                            )
-                                            .replace(
-                                                "{servers}",
-                                                &api_info.servers.len().to_string(),
-                                            )
-                                            .replace(
-                                                "{schemes}",
-                                                &api_info.security_schemes.len().to_string(),
-                                            ),
-                                        ),
-                                    ),
+                                        Icon::new(assets::IconName::Globe)
+                                            .xsmall()
+                                            .text_color(muted_foreground),
+                                    )
+                                    .child(micro_label(
+                                        ui_text(&self.settings.ui_language, "Servers"),
+                                        muted_foreground,
+                                    )),
                             )
-                            .child(
-                                Icon::new(if self.connection_details_open {
-                                    assets::IconName::ChevronUp
-                                } else {
-                                    assets::IconName::ChevronDown
-                                })
-                                .small()
-                                .text_color(muted_foreground),
-                            )
-                        });
-                    if self.connection_details_open && !api_info.servers.is_empty() {
-                        connection_details = connection_details.child(
-                            v_flex()
-                                .gap_1()
-                                .child(
+                            .children(api_info.server_infos.iter().enumerate().map(
+                                |(s_idx, info)| {
                                     h_flex()
+                                        .w_full()
                                         .items_center()
-                                        .gap_1()
+                                        .justify_between()
+                                        .gap_2()
                                         .child(
-                                            Icon::new(assets::IconName::Globe)
-                                                .xsmall()
-                                                .text_color(muted_foreground),
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap_0p5()
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .font_family(mono_font.clone())
+                                                        .text_sm()
+                                                        .text_color(cx.theme().foreground)
+                                                        .child(info.url.clone()),
+                                                )
+                                                .when(
+                                                    !info.description.trim().is_empty(),
+                                                    |this| {
+                                                        this.child(
+                                                            div()
+                                                                .truncate()
+                                                                .text_xs()
+                                                                .text_color(muted_foreground)
+                                                                .child(info.description.clone()),
+                                                        )
+                                                    },
+                                                ),
                                         )
-                                        .child(micro_label(
-                                            ui_text(&self.settings.ui_language, "Servers"),
-                                            muted_foreground,
-                                        )),
-                                )
-                                .children(api_info.server_infos.iter().enumerate().map(
-                                    |(s_idx, info)| {
-                                        h_flex()
-                                            .w_full()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .child(
-                                                v_flex()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .gap_0p5()
-                                                    .child(
-                                                        div()
-                                                            .truncate()
-                                                            .font_family(mono_font.clone())
-                                                            .text_sm()
-                                                            .text_color(cx.theme().foreground)
-                                                            .child(info.url.clone()),
-                                                    )
-                                                    .when(
-                                                        !info.description.trim().is_empty(),
-                                                        |this| {
-                                                            this.child(
-                                                                div()
-                                                                    .truncate()
-                                                                    .text_xs()
-                                                                    .text_color(muted_foreground)
-                                                                    .child(
-                                                                        info.description.clone(),
-                                                                    ),
-                                                            )
-                                                        },
-                                                    ),
-                                            )
-                                            .child(
-                                                Clipboard::new(format!(
-                                                    "copy-preview-server-{document_id}-{s_idx}"
-                                                ))
-                                                .value(info.url.clone()),
-                                            )
-                                    },
-                                )),
-                        );
-                    }
-                    if self.connection_details_open && !api_info.security_schemes.is_empty() {
-                        connection_details = connection_details.child(
+                                        .child(
+                                            Clipboard::new(format!(
+                                                "copy-preview-server-{document_id}-{s_idx}"
+                                            ))
+                                            .value(info.url.clone()),
+                                        )
+                                },
+                            )),
+                    );
+                }
+                if self.connection_details_open && !api_info.security_schemes.is_empty() {
+                    connection_details = connection_details.child(
                         v_flex()
                             .gap_1()
                             .child(
@@ -713,7 +707,7 @@ impl Workspace {
                                                     ))
                                                     .checked(active_mode == *mode)
                                                     .on_click(move |_, window, app| {
-                                                        let _ = ws.update(app, |this, cx| {
+                                                        ws.update(app, |this, cx| {
                                                             this.auth_mode = mode_value.clone();
                                                             let (cred_ph, name_ph) =
                                                                 auth_field_placeholders(&this.auth_mode);
@@ -843,9 +837,8 @@ impl Workspace {
                                     )
                             }),
                     );
-                    }
-                    preview_items.push(connection_details.flex_none().into_any_element());
                 }
+                preview_items.push(connection_details.flex_none().into_any_element());
             }
         }
         if self.preview_section == PreviewSection::Endpoints {
@@ -877,7 +870,7 @@ impl Workspace {
                         selected,
                         &theme,
                         move |_, cx| {
-                            let _ = chip_workspace.update(cx, |this, cx| {
+                            chip_workspace.update(cx, |this, cx| {
                                 this.method_filter.clear();
                                 cx.notify();
                             });
@@ -897,7 +890,7 @@ impl Workspace {
                         selected,
                         &theme,
                         move |_, cx| {
-                            let _ = chip_workspace.update(cx, |this, cx| {
+                            chip_workspace.update(cx, |this, cx| {
                                 if this.method_filter == value {
                                     this.method_filter.clear();
                                 } else {
@@ -918,7 +911,7 @@ impl Workspace {
                     deprecated_only,
                     &theme,
                     move |_, cx| {
-                        let _ = deprecated_workspace.update(cx, |this, cx| {
+                        deprecated_workspace.update(cx, |this, cx| {
                             this.deprecated_only = !this.deprecated_only;
                             cx.notify();
                         });
@@ -1177,7 +1170,7 @@ impl Workspace {
                             cx.theme(),
                             Some(cx.theme().list_hover),
                             move |_window, cx| {
-                                let _ = tag_workspace.update(cx, |this, cx| {
+                                tag_workspace.update(cx, |this, cx| {
                                     this.toggle_tag(document_id, &activation_tag, cx);
                                 });
                             },

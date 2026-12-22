@@ -45,7 +45,7 @@ impl Workspace {
         if cfg!(target_os = "windows") {
             let close_workspace = cx.entity();
             window.on_window_should_close(cx, move |window, cx| {
-                let _ = close_workspace.update(cx, |this, cx| {
+                close_workspace.update(cx, |this, cx| {
                     this.close_window(window, cx);
                 });
                 // close_window opens the confirmation dialog and calls
@@ -357,7 +357,7 @@ impl Workspace {
                             menu.item(
                                 PopupMenuItem::new(ui_text(&menu_language, "Close others"))
                                     .on_click(move |_, _, app| {
-                                        let _ = close_workspace.update(app, |this, cx| {
+                                        close_workspace.update(app, |this, cx| {
                                             this.close_other_tabs(id, cx);
                                         });
                                     }),
@@ -365,7 +365,7 @@ impl Workspace {
                             .item(
                                 PopupMenuItem::new(ui_text(&menu_language, "Close to the right"))
                                     .on_click(move |_, _, app| {
-                                        let _ = close_right_workspace.update(app, |this, cx| {
+                                        close_right_workspace.update(app, |this, cx| {
                                             this.close_tabs_to_right(id, cx);
                                         });
                                     }),
@@ -378,7 +378,7 @@ impl Workspace {
                                                 path.display().to_string(),
                                             ));
                                             let copied_path = path.display().to_string();
-                                            let _ = copy_workspace.update(app, |this, cx| {
+                                            copy_workspace.update(app, |this, cx| {
                                                 this.status = ui_text_with(
                                                     &this.settings.ui_language,
                                                     "Copied {path}",
@@ -387,7 +387,7 @@ impl Workspace {
                                                 cx.notify();
                                             });
                                         } else {
-                                            let _ = copy_workspace.update(app, |this, cx| {
+                                            copy_workspace.update(app, |this, cx| {
                                                 this.status = ui_text(
                                                     &this.settings.ui_language,
                                                     "This document has no file path",
@@ -484,7 +484,7 @@ impl Workspace {
                         }),
                     )
                     .on_hover(move |hovered, _, app| {
-                        let _ = tab_workspace.update(app, |this, cx| {
+                        tab_workspace.update(app, |this, cx| {
                             this.hovered_document_tab = if *hovered {
                                 Some(id)
                             } else if this.hovered_document_tab == Some(id) {
@@ -648,7 +648,7 @@ impl Workspace {
                             title.clone()
                         };
                         menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, app| {
-                            let _ = ws.update(app, |this, cx| {
+                            ws.update(app, |this, cx| {
                                 this.active_document = idx;
                                 this.active_request_tab = None;
                                 this.settings_tab_active = false;
@@ -664,7 +664,7 @@ impl Workspace {
                             let ws = workspace.clone();
                             menu = menu.item(PopupMenuItem::new(label.clone()).on_click(
                                 move |_, _, app| {
-                                    let _ = ws.update(app, |this, cx| {
+                                    ws.update(app, |this, cx| {
                                         this.activate_request_tab(id, cx);
                                     });
                                 },
@@ -676,7 +676,7 @@ impl Workspace {
                         menu = menu.separator().item(
                             PopupMenuItem::new(ui_text(&switcher_language, "Settings")).on_click(
                                 move |_, _, app| {
-                                    let _ = ws.update(app, |this, cx| {
+                                    ws.update(app, |this, cx| {
                                         this.settings_tab_active = true;
                                         cx.notify();
                                     });

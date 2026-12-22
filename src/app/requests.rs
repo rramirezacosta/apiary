@@ -2,17 +2,28 @@
 
 use super::*;
 
+pub(super) struct RequestTabTarget<'a> {
+    pub tab_id: u64,
+    pub document_id: u64,
+    pub document_position: usize,
+    pub operation_index: usize,
+    pub operation: &'a Operation,
+}
+
 impl Workspace {
     pub(super) fn build_request_tab(
         &mut self,
-        tab_id: u64,
-        document_id: u64,
-        document_position: usize,
-        index: usize,
-        operation: &Operation,
+        target: RequestTabTarget<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> RequestTab {
+        let RequestTabTarget {
+            tab_id,
+            document_id,
+            document_position,
+            operation_index: index,
+            operation,
+        } = target;
         let mut subscriptions = Vec::new();
         let is_grpc = operation.grpc.is_some();
         let server_placeholder = ui_text(
@@ -87,10 +98,10 @@ impl Workspace {
         let content_type = if is_grpc {
             "application/json".to_string()
         } else {
-            selected_request_content_type(&operation, &self.selected_content_type)
+            selected_request_content_type(operation, &self.selected_content_type)
         };
         let form_rows = build_initial_form_rows(
-            &operation,
+            operation,
             &content_type,
             &self.settings.ui_language,
             window,
@@ -121,7 +132,7 @@ impl Workspace {
                 .map(|message| proto::example_json(&message))
                 .unwrap_or_default()
         } else {
-            request_body_example(&operation, &schemas, &content_type).unwrap_or_default()
+            request_body_example(operation, &schemas, &content_type).unwrap_or_default()
         };
         let body_language = if content_type.contains("yaml") {
             "yaml"
@@ -341,11 +352,13 @@ impl Workspace {
         let tab_id = self.next_request_tab_id;
         self.next_request_tab_id += 1;
         let tab = self.build_request_tab(
-            tab_id,
-            document_id,
-            document_position,
-            index,
-            &operation,
+            RequestTabTarget {
+                tab_id,
+                document_id,
+                document_position,
+                operation_index: index,
+                operation: &operation,
+            },
             window,
             cx,
         );
@@ -435,11 +448,13 @@ impl Workspace {
             self.cancel_request(cx);
         }
         let tab = self.build_request_tab(
-            tab_id,
-            document_id,
-            document_position,
-            index,
-            &operation,
+            RequestTabTarget {
+                tab_id,
+                document_id,
+                document_position,
+                operation_index: index,
+                operation: &operation,
+            },
             window,
             cx,
         );
@@ -641,7 +656,7 @@ impl Workspace {
                 return;
             };
             let result = atomic_write(&path, body.as_bytes());
-            let _ = workspace.update(cx, |this, cx| {
+            workspace.update(cx, |this, cx| {
                 match result {
                     Ok(()) => {
                         this.status = ui_text_with(
@@ -671,10 +686,10 @@ impl Workspace {
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
-            if let Some(row) = tab.params.get_mut(row_index) {
-                row.enabled = enabled;
-            }
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+            && let Some(row) = tab.params.get_mut(row_index)
+        {
+            row.enabled = enabled;
         }
         self.request_validation_message.clear();
         cx.notify();
@@ -686,10 +701,10 @@ impl Workspace {
         row_index: usize,
         cx: &mut Context<Self>,
     ) {
-        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
-            if row_index < tab.params.len() {
-                tab.params.remove(row_index);
-            }
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+            && row_index < tab.params.len()
+        {
+            tab.params.remove(row_index);
         }
         self.request_validation_message.clear();
         cx.notify();
@@ -752,10 +767,10 @@ impl Workspace {
         row_index: usize,
         cx: &mut Context<Self>,
     ) {
-        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
-            if row_index < tab.headers.len() {
-                tab.headers.remove(row_index);
-            }
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+            && row_index < tab.headers.len()
+        {
+            tab.headers.remove(row_index);
         }
         self.request_validation_message.clear();
         cx.notify();
@@ -768,10 +783,10 @@ impl Workspace {
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
-            if let Some(row) = tab.headers.get_mut(row_index) {
-                row.enabled = enabled;
-            }
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+            && let Some(row) = tab.headers.get_mut(row_index)
+        {
+            row.enabled = enabled;
         }
         self.request_validation_message.clear();
         cx.notify();
@@ -827,10 +842,8 @@ impl Workspace {
             tab.content_type = content_type.to_string();
             let body_is_empty = tab.body_input.read(cx).value().trim().is_empty();
             tab.body_input.update(cx, |state, cx| {
-                if body_is_empty {
-                    if let Some(example) = &example {
-                        state.set_value(example.clone(), window, cx);
-                    }
+                if body_is_empty && let Some(example) = &example {
+                    state.set_value(example.clone(), window, cx);
                 }
                 state.set_highlighter(language, cx);
             });
@@ -859,27 +872,26 @@ impl Workspace {
                                 .is_empty()
                             && tab.form_rows[0].file_path.is_none())
                 });
-            if needs_seed {
-                if let Some(operation) = self
+            if needs_seed
+                && let Some(operation) = self
                     .request_tabs
                     .iter()
                     .find(|tab| tab.id == tab_id)
                     .and_then(|tab| self.request_tab_operation(tab))
                     .map(|(_, op, _)| op)
-                {
-                    let mut subs = Vec::new();
-                    let seeded = build_initial_form_rows(
-                        &operation,
-                        content_type,
-                        &self.settings.ui_language,
-                        window,
-                        cx,
-                        &mut subs,
-                    );
-                    if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
-                        tab.form_rows = seeded;
-                        tab._subscriptions.extend(subs);
-                    }
+            {
+                let mut subs = Vec::new();
+                let seeded = build_initial_form_rows(
+                    &operation,
+                    content_type,
+                    &self.settings.ui_language,
+                    window,
+                    cx,
+                    &mut subs,
+                );
+                if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                    tab.form_rows = seeded;
+                    tab._subscriptions.extend(subs);
                 }
             }
         }
@@ -978,7 +990,7 @@ impl Workspace {
             let Some(path) = picked else {
                 return;
             };
-            let _ = workspace.update(cx, |this, cx| {
+            workspace.update(cx, |this, cx| {
                 if let Some(tab) = this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
                     && let Some(row) = tab.form_rows.get_mut(row_index)
                 {
@@ -1340,8 +1352,10 @@ impl Workspace {
             body_for_builder,
             &content_type,
             auth,
-            &extra_query,
-            &extra_headers,
+            RequestExtras {
+                query: &extra_query,
+                headers: &extra_headers,
+            },
         ) {
             Ok(request) => request,
             Err(error) => {
@@ -2188,67 +2202,68 @@ impl Workspace {
         let workspace = cx.entity();
         cx.spawn(async move |_, cx| {
             if let Some(result) = rx.recv().await {
-                let _ =
-                    workspace.update(cx, |workspace, cx| {
-                        let Some(tab_position) = workspace.request_tabs.iter().position(|tab| {
-                            tab.id == tab_id && tab.request_generation == generation
-                        }) else {
-                            return;
-                        };
-                        let (status_line, is_ok) = match &result {
-                            Ok(outcome) => (
-                                format!("{} {}", outcome.status_code, outcome.status_name),
-                                outcome.is_ok(),
-                            ),
-                            Err(_) => ("error".to_string(), false),
-                        };
-                        {
-                            let tab = &mut workspace.request_tabs[tab_position];
-                            tab.active_request = None;
-                            match result {
-                                Ok(outcome) => {
-                                    tab.request_result = format_grpc_outcome(&outcome);
-                                    tab.raw_response_body = outcome
-                                        .messages
-                                        .iter()
-                                        .filter_map(|message| proto::message_to_json(message).ok())
-                                        .collect::<Vec<_>>()
-                                        .join("\n\n");
-                                    if let Some(grpc) = tab.grpc.as_mut() {
-                                        grpc.outcome = Some(outcome);
-                                    }
-                                }
-                                Err(error) => {
-                                    tab.request_result = ui_text_with(
-                                        &workspace.settings.ui_language,
-                                        "Request failed: {error}",
-                                        &[("{error}", &error)],
-                                    );
+                workspace.update(cx, |workspace, cx| {
+                    let Some(tab_position) = workspace
+                        .request_tabs
+                        .iter()
+                        .position(|tab| tab.id == tab_id && tab.request_generation == generation)
+                    else {
+                        return;
+                    };
+                    let (status_line, is_ok) = match &result {
+                        Ok(outcome) => (
+                            format!("{} {}", outcome.status_code, outcome.status_name),
+                            outcome.is_ok(),
+                        ),
+                        Err(_) => ("error".to_string(), false),
+                    };
+                    {
+                        let tab = &mut workspace.request_tabs[tab_position];
+                        tab.active_request = None;
+                        match result {
+                            Ok(outcome) => {
+                                tab.request_result = format_grpc_outcome(&outcome);
+                                tab.raw_response_body = outcome
+                                    .messages
+                                    .iter()
+                                    .filter_map(|message| proto::message_to_json(message).ok())
+                                    .collect::<Vec<_>>()
+                                    .join("\n\n");
+                                if let Some(grpc) = tab.grpc.as_mut() {
+                                    grpc.outcome = Some(outcome);
                                 }
                             }
+                            Err(error) => {
+                                tab.request_result = ui_text_with(
+                                    &workspace.settings.ui_language,
+                                    "Request failed: {error}",
+                                    &[("{error}", &error)],
+                                );
+                            }
                         }
-                        workspace.record_grpc_history(
-                            &history_method_path,
-                            &history_target,
-                            &status_line,
-                            &history_metadata,
-                            &history_body,
-                        );
-                        workspace.status = if is_ok {
-                            ui_text_with(
-                                &workspace.settings.ui_language,
-                                "gRPC request completed with status {status}",
-                                &[("{status}", &status_line)],
-                            )
-                        } else {
-                            ui_text_with(
-                                &workspace.settings.ui_language,
-                                "gRPC request failed with status {status}",
-                                &[("{status}", &status_line)],
-                            )
-                        };
-                        cx.notify();
-                    });
+                    }
+                    workspace.record_grpc_history(
+                        &history_method_path,
+                        &history_target,
+                        &status_line,
+                        &history_metadata,
+                        &history_body,
+                    );
+                    workspace.status = if is_ok {
+                        ui_text_with(
+                            &workspace.settings.ui_language,
+                            "gRPC request completed with status {status}",
+                            &[("{status}", &status_line)],
+                        )
+                    } else {
+                        ui_text_with(
+                            &workspace.settings.ui_language,
+                            "gRPC request failed with status {status}",
+                            &[("{status}", &status_line)],
+                        )
+                    };
+                    cx.notify();
+                });
             }
         })
         .detach();
@@ -2439,7 +2454,7 @@ impl Workspace {
                     true
                 });
                 if let Some(status) = finished_status {
-                    let _ = workspace.update(cx, |workspace, _| {
+                    workspace.update(cx, |workspace, _| {
                         workspace.record_grpc_history(
                             &history_method_path,
                             &history_target,
@@ -2747,8 +2762,10 @@ impl Workspace {
             &body,
             &content_type,
             auth,
-            &custom_query,
-            &custom_headers,
+            RequestExtras {
+                query: &custom_query,
+                headers: &custom_headers,
+            },
         ) {
             Ok(built) => api::request_snippets(&built),
             Err(_) => tab.request_snippets.clone(),
@@ -2957,16 +2974,16 @@ impl Workspace {
         let Some(tab_id) = self.active_request_tab else {
             return;
         };
-        if !entry.server_url.is_empty() && !entry.server_url.contains("<invalid URL>") {
-            if let Some(input) = self
+        if !entry.server_url.is_empty()
+            && !entry.server_url.contains("<invalid URL>")
+            && let Some(input) = self
                 .request_tabs
                 .iter()
                 .find(|tab| tab.id == tab_id)
                 .map(|tab| tab.server_input.clone())
-            {
-                let url_val = entry.server_url.clone();
-                input.update(cx, |state, cx| state.set_value(url_val, window, cx));
-            }
+        {
+            let url_val = entry.server_url.clone();
+            input.update(cx, |state, cx| state.set_value(url_val, window, cx));
         }
         if !entry.content_type.is_empty() {
             self.set_request_tab_content_type(tab_id, &entry.content_type, window, cx);
