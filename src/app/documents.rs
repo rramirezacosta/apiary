@@ -145,6 +145,8 @@ impl Workspace {
             spec_locations: HashMap::new(),
             is_swagger2: false,
             is_graphql: false,
+            attached_schema: None,
+            attached_schema_source: None,
             spec_document: None,
             api_info: None,
             operations: Vec::new(),
@@ -446,6 +448,7 @@ impl Workspace {
         let workspace = cx.entity();
         let graphql_document = crate::graphql::should_analyze(&source, format, document.language);
         document.is_graphql = graphql_document;
+        let attached_schema = document.attached_schema.clone();
         cx.spawn(async move |_, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(350))
@@ -453,7 +456,12 @@ impl Workspace {
             let result = runtime
                 .spawn_blocking(move || {
                     if graphql_document {
-                        crate::graphql::analyze(&source, format)
+                        match attached_schema.as_deref() {
+                            Some(attached) => {
+                                crate::graphql::analyze_with_schema(&source, format, Some(attached))
+                            }
+                            None => crate::graphql::analyze(&source, format),
+                        }
                     } else {
                         spec::analyze(&source, format, path.as_deref(), fetch_remote_refs)
                     }
@@ -1741,6 +1749,14 @@ impl Workspace {
         let Some(document) = self.active() else {
             return;
         };
+        let document_id = document.id;
+        // Operation-only documents attach the fetched schema instead of
+        // opening a second tab; schema documents open the SDL separately.
+        let attach_to_document = document.is_graphql
+            && document
+                .operations
+                .iter()
+                .any(|operation| operation.path.starts_with("/operation/"));
         let server = document
             .api_info
             .as_ref()
@@ -1800,23 +1816,40 @@ impl Workspace {
                 entity.update(cx, |workspace, cx| match result {
                     Ok(body) => {
                         if let Some(sdl) = crate::graphql::introspection_to_sdl(&body) {
-                            let title = url::Url::parse(&server)
-                                .ok()
-                                .and_then(|url| {
-                                    url.host_str().map(|host| format!("{host}.graphql"))
-                                })
-                                .unwrap_or_else(|| "graphql-schema.graphql".to_string());
-                            workspace.pending_documents.push((
-                                title,
-                                None,
-                                sdl,
-                                crate::graphql::LANGUAGE,
-                            ));
-                            workspace.status = ui_text_with(
-                                &workspace.settings.ui_language,
-                                "Fetched GraphQL schema from {url}",
-                                &[("{url}", &safe_url_for_task)],
-                            );
+                            if attach_to_document {
+                                if let Some(document) = workspace
+                                    .documents
+                                    .iter_mut()
+                                    .find(|document| document.id == document_id)
+                                {
+                                    document.attached_schema = Some(sdl);
+                                    document.attached_schema_source = Some(server.clone());
+                                }
+                                workspace.schedule_validation(document_id, false, cx);
+                                workspace.status = ui_text_with(
+                                    &workspace.settings.ui_language,
+                                    "Attached GraphQL schema from {url}",
+                                    &[("{url}", &safe_url_for_task)],
+                                );
+                            } else {
+                                let title = url::Url::parse(&server)
+                                    .ok()
+                                    .and_then(|url| {
+                                        url.host_str().map(|host| format!("{host}.graphql"))
+                                    })
+                                    .unwrap_or_else(|| "graphql-schema.graphql".to_string());
+                                workspace.pending_documents.push((
+                                    title,
+                                    None,
+                                    sdl,
+                                    crate::graphql::LANGUAGE,
+                                ));
+                                workspace.status = ui_text_with(
+                                    &workspace.settings.ui_language,
+                                    "Fetched GraphQL schema from {url}",
+                                    &[("{url}", &safe_url_for_task)],
+                                );
+                            }
                         } else {
                             workspace.status = ui_text_with(
                                 &workspace.settings.ui_language,

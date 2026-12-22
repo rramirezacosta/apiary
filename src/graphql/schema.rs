@@ -394,6 +394,40 @@ impl Schema {
         Ok((schema, Vec::new()))
     }
 
+    /// Merges another schema into this one: existing types, roots, servers and
+    /// directives win; the other schema only fills the gaps.
+    pub fn merge(&mut self, other: Schema) {
+        for (name, named) in other.types {
+            self.types.entry(name).or_insert(named);
+        }
+        if self.query.is_none() {
+            self.query = other.query;
+        }
+        if self.mutation.is_none() {
+            self.mutation = other.mutation;
+        }
+        if self.subscription.is_none() {
+            self.subscription = other.subscription;
+        }
+        for server in other.servers {
+            if !self.servers.contains(&server) {
+                self.servers.push(server);
+            }
+        }
+        for directive in other.directives {
+            if !self
+                .directives
+                .iter()
+                .any(|existing| existing.name == directive.name)
+            {
+                self.directives.push(directive);
+            }
+        }
+        if self.description.is_none() {
+            self.description = other.description;
+        }
+    }
+
     pub fn root_types(&self) -> Vec<(&'static str, &'static str, &NamedType)> {
         [
             ("query", "Query", self.query.as_deref()),

@@ -104,6 +104,8 @@ impl Workspace {
             && api_info
                 .as_ref()
                 .is_some_and(|info| !info.servers.is_empty());
+        let attached_schema_source =
+            document.and_then(|document| document.attached_schema_source.clone());
         let filter_value = self.operation_filter.read(cx).value().to_string();
         let filter = filter_value.trim().to_lowercase();
         let method_filter = self.method_filter.clone();
@@ -314,7 +316,28 @@ impl Workspace {
                                 })
                             })
                             .child(spec_version),
-                    ),
+                    )
+                    .when_some(attached_schema_source, |this, source| {
+                        this.child(
+                            div()
+                                .id("preview-attached-schema")
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(border)
+                                .text_xs()
+                                .text_color(muted_foreground)
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(format!(
+                                        "{} {source}",
+                                        "Schema attached from"
+                                    ))
+                                    .build(window, cx)
+                                })
+                                .child(ui_text(&ui_language, "Schema attached")),
+                        )
+                    }),
             )
             .child(div().w_full().px_4().pt_3().child(preview_nav));
         if let Some(previous_location) = self.preview_nav_history.last().cloned() {

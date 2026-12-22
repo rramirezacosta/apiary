@@ -440,6 +440,10 @@ struct Document {
     is_swagger2: bool,
     /// The active document is a GraphQL schema (SDL or introspection result).
     is_graphql: bool,
+    /// SDL schema fetched from an endpoint and attached to this document.
+    attached_schema: Option<String>,
+    /// Endpoint the attached schema was fetched from.
+    attached_schema_source: Option<String>,
     spec_document: Option<SpecDocument>,
     api_info: Option<ApiInfo>,
     operations: Vec<Operation>,

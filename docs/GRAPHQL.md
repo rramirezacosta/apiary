@@ -85,8 +85,11 @@ endpoint, the subscription runs over WebSocket using the
 same event log.
 
 When a GraphQL document declares an endpoint, the preview header shows
-**Fetch schema**: it runs the standard introspection query against that endpoint
-and opens the result as a new SDL document.
+**Fetch schema**: it runs the standard introspection query against that
+endpoint. If the document contains executable operations, the fetched schema is
+attached to it (shown as a **Schema attached** chip) so the operations are
+validated and previewed against it without opening a second tab. Otherwise the
+result opens as a new SDL document.
 
 Response checks understand GraphQL: a response containing `errors` is reported
 with each error message, and a response with neither `data` nor `errors` is
@@ -103,3 +106,5 @@ instead of being dropped.
 ## Current limitations
 
 - Input objects and list arguments are edited as JSON text in the argument rows.
+- An attached schema participates in validation and preview; editor completions
+  still only consider the document text, and the attachment is not persisted.

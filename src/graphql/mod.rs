@@ -58,6 +58,17 @@ fn parse_source(source: &str, format: Format) -> Option<Value> {
 /// Analyzes a GraphQL document, producing diagnostics and an OpenAPI-shaped
 /// value that the existing preview and request tabs can consume.
 pub(crate) fn analyze(source: &str, format: Format) -> Analysis {
+    analyze_with_schema(source, format, None)
+}
+
+/// Like [`analyze`], but merges an attached SDL schema (fetched from an
+/// endpoint) so operations can be checked and completed against it. Types
+/// declared in the document itself take precedence.
+pub(crate) fn analyze_with_schema(
+    source: &str,
+    format: Format,
+    attached_schema: Option<&str>,
+) -> Analysis {
     if let Some(value) = parse_source(source, format)
         && has_introspection_schema(&value)
     {
@@ -66,7 +77,24 @@ pub(crate) fn analyze(source: &str, format: Format) -> Analysis {
     match parser::parse_sdl(source) {
         Ok(document) => {
             let executable_count = document.operations.len();
-            let (schema, mut diagnostics) = schema::Schema::from_doc(document);
+            let (mut schema, mut diagnostics) = schema::Schema::from_doc(document);
+            // Locations are collected before merging: attached-schema positions
+            // refer to a different document.
+            let locations = schema.locations();
+            if let Some(attached) = attached_schema.filter(|attached| !attached.trim().is_empty()) {
+                match parser::parse_sdl(attached) {
+                    Ok(attached_document) => {
+                        let (attached, _) = schema::Schema::from_doc(attached_document);
+                        schema.merge(attached);
+                    }
+                    Err(error) => diagnostics.push(schema::diagnostic(
+                        Severity::Warning,
+                        format!("Attached schema could not be parsed: {}", error.message),
+                        Pos::default(),
+                        Pos::default(),
+                    )),
+                }
+            }
             diagnostics.extend(schema::validate(&schema));
             if executable_count > 0 {
                 diagnostics.push(schema::diagnostic(
@@ -82,7 +110,7 @@ pub(crate) fn analyze(source: &str, format: Format) -> Analysis {
                 document: None,
                 diagnostics,
                 value: Some(schema.to_openapi()),
-                locations: schema.locations(),
+                locations,
                 is_swagger2: false,
             }
         }
@@ -597,6 +625,38 @@ type User {
                 .iter()
                 .any(|message| message.contains("Unknown field `missing`"))
         );
+    }
+
+    #[test]
+    fn validates_operations_against_an_attached_schema() {
+        let attached = "type Query { user(id: ID!): User } type User { id: ID! name: String }";
+        let good = analyze_with_schema(
+            "query Q { user(id: 1) { name } }",
+            Format::Yaml,
+            Some(attached),
+        );
+        assert!(
+            !good
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.severity == Severity::Error),
+            "{:?}",
+            good.diagnostics
+        );
+        let bad = analyze_with_schema(
+            "query Q { user(id: 1) { missing } }",
+            Format::Yaml,
+            Some(attached),
+        );
+        assert!(
+            bad.diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("Unknown field `missing`"))
+        );
+        let value = bad.value.expect("value");
+        assert!(value["components"]["schemas"]["User"].is_object());
+        // Attached-schema positions are not mapped into this document.
+        assert!(!bad.locations.contains_key("/components/schemas/User"));
     }
 
     #[test]
