@@ -150,22 +150,16 @@ impl Workspace {
                             )
                             .into_any_element(),
                         WindowControl::Close => {
-                            let mut close_button = Button::new("window-close")
-                                .icon(assets::IconName::WindowClose);
-                            if cfg!(target_os = "windows") {
-                                close_button = close_button.ghost();
-                            } else {
-                                // Desktop convention: the close control stays
-                                // quiet until hovered, then turns red.
-                                close_button = close_button.custom(
+                            // Every desktop turns the close control red on hover.
+                            let close_button = Button::new("window-close")
+                                .icon(assets::IconName::WindowClose)
+                                .custom(
                                     ButtonCustomVariant::new(cx)
                                         .foreground(cx.theme().secondary_foreground)
                                         .hover(cx.theme().red)
                                         .hover_foreground(cx.theme().danger_foreground)
                                         .active(cx.theme().danger_active),
-                                );
-                            }
-                            let close_button = close_button
+                                )
                                 .small()
                                 .w(px(chrome::WINDOW_CONTROL_WIDTH))
                                 .h(px(chrome::WINDOW_CONTROL_HEIGHT))
