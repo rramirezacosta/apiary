@@ -96,7 +96,10 @@ pub(crate) fn format_response_metric(metric: &str) -> (String, Option<String>) {
     if let Some(bytes_str) = rest.strip_suffix(" bytes") {
         if let Ok(bytes) = bytes_str.trim().parse::<u64>() {
             let formatted = if bytes >= 1024 * 1024 * 1024 {
-                format!("{prefix}{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+                format!(
+                    "{prefix}{:.2} GB",
+                    bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+                )
             } else if bytes >= 1024 * 1024 {
                 format!("{prefix}{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
             } else if bytes >= 1024 {

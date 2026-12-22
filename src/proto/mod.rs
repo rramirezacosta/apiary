@@ -15,9 +15,7 @@ pub use format::format_source;
 #[allow(unused_imports)]
 pub use json::{example_json, message_from_json, message_to_json};
 #[allow(unused_imports)]
-pub use model::{
-    ProtoEnum, ProtoField, ProtoMessage, ProtoMethod, ProtoModel, ProtoService,
-};
+pub use model::{ProtoEnum, ProtoField, ProtoMessage, ProtoMethod, ProtoModel, ProtoService};
 #[allow(unused_imports)]
 pub use parse::{Analysis, Diagnostic, Severity, SourceRange, analyze};
 #[allow(unused_imports)]

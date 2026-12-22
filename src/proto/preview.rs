@@ -97,7 +97,10 @@ pub fn preview_operations(model: &ProtoModel) -> Vec<Operation> {
                     status: "0".to_string(),
                     description: "OK".to_string(),
                     headers: Vec::new(),
-                    content: vec![("application/json".to_string(), json!({ "schema": output_schema }))],
+                    content: vec![(
+                        "application/json".to_string(),
+                        json!({ "schema": output_schema }),
+                    )],
                 }],
                 external_docs: None,
                 grpc: Some(GrpcOperation {
@@ -133,7 +136,9 @@ service Greeter {
 message HelloRequest { string name = 1; }
 message HelloReply { string message = 1; }
 "#;
-        crate::proto::analyze(source, None, &[]).model.expect("model")
+        crate::proto::analyze(source, None, &[])
+            .model
+            .expect("model")
     }
 
     #[test]
@@ -152,7 +157,11 @@ message HelloReply { string message = 1; }
         let streaming = &operations[1];
         assert_eq!(streaming.summary, "server streaming");
         assert_eq!(
-            streaming.grpc.as_ref().expect("grpc metadata").streaming_label,
+            streaming
+                .grpc
+                .as_ref()
+                .expect("grpc metadata")
+                .streaming_label,
             "server streaming"
         );
     }
@@ -161,9 +170,12 @@ message HelloReply { string message = 1; }
     fn exposes_messages_and_enums_as_preview_schemas() {
         let info = preview_api_info(&model());
         assert_eq!(info.title, "demo.v1");
-        let names = info.schemas.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>();
+        let names = info
+            .schemas
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>();
         assert!(names.contains(&"demo.v1.HelloRequest"), "{names:?}");
         assert!(names.contains(&"demo.v1.HelloReply"), "{names:?}");
     }
-
 }

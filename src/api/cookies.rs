@@ -119,9 +119,11 @@ impl CookieJar {
 
     /// Manually add or replace a cookie in the jar.
     pub fn upsert(&mut self, cookie: StoredCookie) {
-        if let Some(existing) = self.cookies.iter_mut().find(|c| {
-            c.domain == cookie.domain && c.path == cookie.path && c.name == cookie.name
-        }) {
+        if let Some(existing) = self
+            .cookies
+            .iter_mut()
+            .find(|c| c.domain == cookie.domain && c.path == cookie.path && c.name == cookie.name)
+        {
             *existing = cookie;
         } else {
             self.cookies.push(cookie);
@@ -131,7 +133,11 @@ impl CookieJar {
     /// Build the `Cookie` request header value for `url`, ordered by longest path first.
     pub fn cookie_header_for_url(&self, url: &Url, now_secs: u64) -> Option<String> {
         let host = url.host_str()?.to_ascii_lowercase();
-        let req_path = if url.path().is_empty() { "/" } else { url.path() };
+        let req_path = if url.path().is_empty() {
+            "/"
+        } else {
+            url.path()
+        };
         let is_https = url.scheme().eq_ignore_ascii_case("https");
 
         let mut matching: Vec<&StoredCookie> = self

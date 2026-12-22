@@ -65,9 +65,13 @@ pub(crate) fn format_document_contents_with_indent(
 
 pub(crate) fn parse_document_value(source: &str) -> Option<serde_json::Value> {
     if source.trim_start().starts_with('{') {
-        serde_json::from_str(source).ok().or_else(|| serde_yaml::from_str(source).ok())
+        serde_json::from_str(source)
+            .ok()
+            .or_else(|| serde_yaml::from_str(source).ok())
     } else {
-        serde_yaml::from_str(source).ok().or_else(|| serde_json::from_str(source).ok())
+        serde_yaml::from_str(source)
+            .ok()
+            .or_else(|| serde_json::from_str(source).ok())
     }
 }
 

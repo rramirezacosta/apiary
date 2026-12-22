@@ -35,7 +35,6 @@ impl ServerInfo {
     }
 }
 
-
 #[derive(Clone, Debug, Default)]
 pub struct ApiInfo {
     pub title: String,
@@ -134,7 +133,6 @@ pub struct GrpcOperation {
     /// The method accepts a stream of request messages (client/bidi streaming).
     pub client_streaming: bool,
 }
-
 
 pub fn api_info(document: &Value) -> ApiInfo {
     api_info_with_base(document, None)
@@ -307,12 +305,9 @@ pub fn operations_with_base(document: &Value, base_path: Option<&Path>) -> Vec<O
             continue;
         };
         for (path, path_item) in entries {
-            let Some(path_item) = resolve_reference_with_base(
-                document,
-                path_item,
-                base_path,
-                &mut HashSet::new(),
-            ) else {
+            let Some(path_item) =
+                resolve_reference_with_base(document, path_item, base_path, &mut HashSet::new())
+            else {
                 continue;
             };
             let Some(path_item) = path_item.as_object() else {
@@ -323,7 +318,9 @@ pub fn operations_with_base(document: &Value, base_path: Option<&Path>) -> Vec<O
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            for method in ["get", "put", "post", "delete", "options", "head", "patch", "trace"] {
+            for method in [
+                "get", "put", "post", "delete", "options", "head", "patch", "trace",
+            ] {
                 let Some(details) = path_item.get(method) else {
                     continue;
                 };
@@ -481,12 +478,7 @@ pub fn operations_with_base(document: &Value, base_path: Option<&Path>) -> Vec<O
                     server_infos,
                     parameters: parameter_map.into_values().collect(),
                     request_body: details.get("requestBody").and_then(|body| {
-                        resolve_reference_with_base(
-                            document,
-                            body,
-                            base_path,
-                            &mut HashSet::new(),
-                        )
+                        resolve_reference_with_base(document, body, base_path, &mut HashSet::new())
                     }),
                     responses,
                     external_docs: external_docs_url(details),
@@ -497,7 +489,6 @@ pub fn operations_with_base(document: &Value, base_path: Option<&Path>) -> Vec<O
     }
     operations
 }
-
 
 fn parse_server_infos(servers: Option<&Value>) -> Vec<ServerInfo> {
     servers
@@ -547,6 +538,8 @@ fn server_urls(servers: Option<&Value>) -> Vec<String> {
 }
 
 fn string_value(value: Option<&Value>, fallback: &str) -> String {
-    value.and_then(Value::as_str).unwrap_or(fallback).to_string()
+    value
+        .and_then(Value::as_str)
+        .unwrap_or(fallback)
+        .to_string()
 }
-

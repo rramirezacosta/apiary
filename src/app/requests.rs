@@ -23,9 +23,7 @@ impl Workspace {
                 "Server URL override"
             },
         );
-        let server_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(server_placeholder)
-        });
+        let server_input = cx.new(|cx| InputState::new(window, cx).placeholder(server_placeholder));
         observe_request_input(&server_input, cx, &mut subscriptions);
 
         let mut params = Vec::new();
@@ -55,7 +53,11 @@ impl Workspace {
 
         let header_name_placeholder = ui_text(
             &self.settings.ui_language,
-            if is_grpc { "Metadata key" } else { "Header name" },
+            if is_grpc {
+                "Metadata key"
+            } else {
+                "Header name"
+            },
         );
         let header_value_placeholder = ui_text(
             &self.settings.ui_language,
@@ -158,8 +160,7 @@ impl Workspace {
                 String::new(),
             ),
         };
-        let (credential_placeholder, name_placeholder) =
-            auth_field_placeholders(&auth_mode);
+        let (credential_placeholder, name_placeholder) = auth_field_placeholders(&auth_mode);
         let bearer_input = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
                 .placeholder(credential_placeholder)
@@ -214,9 +215,9 @@ impl Workspace {
                     .iter()
                     .flat_map(|scheme| scheme.oauth_flows.iter())
                     .find_map(|flow| {
-                        flow.token_url.as_ref().map(|url| {
-                            (url.clone(), flow.scopes.join(" "))
-                        })
+                        flow.token_url
+                            .as_ref()
+                            .map(|url| (url.clone(), flow.scopes.join(" ")))
                     })
             })
             .unwrap_or_default();
@@ -225,9 +226,8 @@ impl Workspace {
                 .placeholder("https://auth.example.com/oauth/token")
                 .default_value(default_token_url)
         });
-        let oauth_client_id_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Client ID")
-        });
+        let oauth_client_id_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Client ID"));
         let oauth_client_secret_input = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder("Client secret");
             state.set_masked(true, window, cx);
@@ -401,7 +401,10 @@ impl Workspace {
             !tab.request_result.is_empty()
                 || tab.active_request.is_some()
                 || tab.auth_mode != "none"
-                || tab.headers.iter().any(|h| !h.name_input.read(cx).value().trim().is_empty())
+                || tab
+                    .headers
+                    .iter()
+                    .any(|h| !h.name_input.read(cx).value().trim().is_empty())
                 || tab.params.iter().any(|p| p.custom)
                 || tab.allow_adhoc_body
         };
@@ -466,7 +469,13 @@ impl Workspace {
             .request_tabs
             .iter()
             .find(|tab| tab.id == tab_id)
-            .map(|tab| (tab.document_id, tab.method.clone(), tab.operation_path.clone()))
+            .map(|tab| {
+                (
+                    tab.document_id,
+                    tab.method.clone(),
+                    tab.operation_path.clone(),
+                )
+            })
         else {
             return;
         };
@@ -524,7 +533,12 @@ impl Workspace {
             .position(|operation| {
                 operation.method == tab.method && operation.path == tab.operation_path
             })
-            .or_else(|| document.operations.get(tab.operation_index).map(|_| tab.operation_index))?;
+            .or_else(|| {
+                document
+                    .operations
+                    .get(tab.operation_index)
+                    .map(|_| tab.operation_index)
+            })?;
         Some((
             position,
             document.operations[position].clone(),
@@ -553,9 +567,7 @@ impl Workspace {
         if let Some(tab) = self.request_tabs.iter().find(|tab| tab.id == tab_id) {
             for parameter in &operation.parameters {
                 let exists = tab.params.iter().any(|row| {
-                    !row.custom
-                        && row.location == parameter.location
-                        && row.name == parameter.name
+                    !row.custom && row.location == parameter.location && row.name == parameter.name
                 });
                 if !exists {
                     let seed = parameter_seed_value(parameter);
@@ -668,7 +680,12 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn remove_request_param(&mut self, tab_id: u64, row_index: usize, cx: &mut Context<Self>) {
+    pub(super) fn remove_request_param(
+        &mut self,
+        tab_id: u64,
+        row_index: usize,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
             if row_index < tab.params.len() {
                 tab.params.remove(row_index);
@@ -704,7 +721,12 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn add_request_header(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_request_header(
+        &mut self,
+        tab_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let header_name_placeholder = ui_text(&self.settings.ui_language, "Header name");
         let header_value_placeholder = ui_text(&self.settings.ui_language, "Header value");
         let name_input =
@@ -724,7 +746,12 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn remove_request_header(&mut self, tab_id: u64, row_index: usize, cx: &mut Context<Self>) {
+    pub(super) fn remove_request_header(
+        &mut self,
+        tab_id: u64,
+        row_index: usize,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
             if row_index < tab.headers.len() {
                 tab.headers.remove(row_index);
@@ -818,8 +845,18 @@ impl Workspace {
                 .is_some_and(|tab| {
                     tab.form_rows.is_empty()
                         || (tab.form_rows.len() == 1
-                            && tab.form_rows[0].name_input.read(cx).value().trim().is_empty()
-                            && tab.form_rows[0].value_input.read(cx).value().trim().is_empty()
+                            && tab.form_rows[0]
+                                .name_input
+                                .read(cx)
+                                .value()
+                                .trim()
+                                .is_empty()
+                            && tab.form_rows[0]
+                                .value_input
+                                .read(cx)
+                                .value()
+                                .trim()
+                                .is_empty()
                             && tab.form_rows[0].file_path.is_none())
                 });
             if needs_seed {
@@ -960,9 +997,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let domain_raw = self.new_cookie_domain_input.read(cx).value().trim().to_string();
-        let name = self.new_cookie_name_input.read(cx).value().trim().to_string();
-        let value = self.new_cookie_value_input.read(cx).value().trim().to_string();
+        let domain_raw = self
+            .new_cookie_domain_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let name = self
+            .new_cookie_name_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let value = self
+            .new_cookie_value_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         let domain = if domain_raw.is_empty() {
             default_domain.to_ascii_lowercase()
         } else {
@@ -991,7 +1043,13 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn remove_cookie(&mut self, domain: &str, path: &str, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn remove_cookie(
+        &mut self,
+        domain: &str,
+        path: &str,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
         self.cookie_jar.remove(domain, path, name);
         self.status = format!("Removed cookie `{name}`");
         cx.notify();
@@ -1003,7 +1061,12 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn send_request_tab(&mut self, tab_id: u64, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn send_request_tab(
+        &mut self,
+        tab_id: u64,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab_position) = self.request_tabs.iter().position(|tab| tab.id == tab_id) else {
             return;
         };
@@ -1057,13 +1120,19 @@ impl Workspace {
                     .or_else(|| api_info.as_ref().and_then(|info| info.server_infos.first()))
                     .map(|info| info.resolve(&server_var_overrides))
                     .or_else(|| operation.servers.first().cloned())
-                    .or_else(|| api_info.as_ref().and_then(|info| info.servers.first()).cloned())
+                    .or_else(|| {
+                        api_info
+                            .as_ref()
+                            .and_then(|info| info.servers.first())
+                            .cloned()
+                    })
                     .unwrap_or_default()
             } else {
                 let mut resolved_override = raw_server_override;
                 for (name, value) in &server_var_overrides {
                     if !value.is_empty() {
-                        resolved_override = resolved_override.replace(&format!("{{{name}}}"), value);
+                        resolved_override =
+                            resolved_override.replace(&format!("{{{name}}}"), value);
                     }
                 }
                 resolved_override
@@ -1115,12 +1184,14 @@ impl Workspace {
                     if name.is_empty() {
                         None
                     } else {
-                        let val = api::substitute_env_vars(&row.value_input.read(cx).value(), &env_vars);
+                        let val =
+                            api::substitute_env_vars(&row.value_input.read(cx).value(), &env_vars);
                         Some((name, val))
                     }
                 })
                 .collect::<Vec<_>>();
-            let raw_body_text = api::substitute_env_vars(&tab.body_input.read(cx).value(), &env_vars);
+            let raw_body_text =
+                api::substitute_env_vars(&tab.body_input.read(cx).value(), &env_vars);
             let content_type = if !tab.content_type.trim().is_empty() {
                 tab.content_type.clone()
             } else {
@@ -1135,14 +1206,17 @@ impl Workspace {
                     if name.is_empty() {
                         None
                     } else {
-                        let val = api::substitute_env_vars(&row.value_input.read(cx).value(), &env_vars);
+                        let val =
+                            api::substitute_env_vars(&row.value_input.read(cx).value(), &env_vars);
                         Some((name, val, row.kind, row.file_path.clone()))
                     }
                 })
                 .collect();
             let auth_mode = tab.auth_mode.clone();
-            let auth_name = api::substitute_env_vars(&tab.auth_name_input.read(cx).value(), &env_vars);
-            let bearer_value = api::substitute_env_vars(&tab.bearer_input.read(cx).value(), &env_vars);
+            let auth_name =
+                api::substitute_env_vars(&tab.auth_name_input.read(cx).value(), &env_vars);
+            let bearer_value =
+                api::substitute_env_vars(&tab.bearer_input.read(cx).value(), &env_vars);
             (
                 server,
                 parameter_values,
@@ -1302,7 +1376,10 @@ impl Workspace {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        if let Some(jar_cookie) = self.cookie_jar.cookie_header_for_url(&request.url, now_secs) {
+        if let Some(jar_cookie) = self
+            .cookie_jar
+            .cookie_header_for_url(&request.url, now_secs)
+        {
             if let Some((_, existing_val)) = request
                 .headers
                 .iter_mut()
@@ -1362,7 +1439,8 @@ impl Workspace {
         let generation = {
             let tab = &mut self.request_tabs[tab_position];
             tab.request_snippets = snippets;
-            tab.request_result = ui_text(&self.settings.ui_language, "Waiting for server response…");
+            tab.request_result =
+                ui_text(&self.settings.ui_language, "Waiting for server response…");
             tab.raw_response_body.clear();
             tab.json_tree_state.clear();
             tab.contract_report = None;
@@ -1443,9 +1521,7 @@ impl Workspace {
             let response = match tokio::time::timeout(request_timeout, builder.send()).await {
                 Ok(Ok(resp)) => resp,
                 Ok(Err(error)) => {
-                    let _ = tx.send(RequestStreamUpdate::Failed(
-                        format_reqwest_error(error),
-                    ));
+                    let _ = tx.send(RequestStreamUpdate::Failed(format_reqwest_error(error)));
                     return;
                 }
                 Err(_) => {
@@ -1475,7 +1551,9 @@ impl Workspace {
             let header_pairs: Vec<(String, String)> = response
                 .headers()
                 .iter()
-                .filter(|(name, _)| !matches!(name.as_str(), "set-cookie" | "authorization" | "cookie"))
+                .filter(|(name, _)| {
+                    !matches!(name.as_str(), "set-cookie" | "authorization" | "cookie")
+                })
                 .map(|(name, value)| {
                     (
                         name.to_string(),
@@ -1562,9 +1640,8 @@ impl Workspace {
                             return;
                         }
                         Err(error) => {
-                            let _ = tx.send(RequestStreamUpdate::Failed(
-                                format_reqwest_error(error),
-                            ));
+                            let _ =
+                                tx.send(RequestStreamUpdate::Failed(format_reqwest_error(error)));
                             return;
                         }
                     }
@@ -1629,12 +1706,7 @@ impl Workspace {
             };
             let display = format!(
                 "HTTP {} {} · {} ms · {}\n{}\n\n{}",
-                status_code,
-                status_reason,
-                duration,
-                body_size_summary,
-                headers,
-                body
+                status_code, status_reason, duration, body_size_summary, headers, body
             );
             let _ = tx.send(RequestStreamUpdate::Complete {
                 display,
@@ -2104,14 +2176,9 @@ impl Workspace {
         let request_task = self.runtime.spawn(async move {
             let result = async {
                 let channel = grpc::connect(&target).await?;
-                Ok::<_, String>(grpc::call_unary(
-                    channel,
-                    method,
-                    message,
-                    metadata,
-                    Some(deadline),
+                Ok::<_, String>(
+                    grpc::call_unary(channel, method, message, metadata, Some(deadline)).await,
                 )
-                .await)
             }
             .await;
             let _ = tx.send(result);
@@ -2121,66 +2188,67 @@ impl Workspace {
         let workspace = cx.entity();
         cx.spawn(async move |_, cx| {
             if let Some(result) = rx.recv().await {
-                let _ = workspace.update(cx, |workspace, cx| {
-                    let Some(tab_position) = workspace.request_tabs.iter().position(|tab| {
-                        tab.id == tab_id && tab.request_generation == generation
-                    }) else {
-                        return;
-                    };
-                    let (status_line, is_ok) = match &result {
-                        Ok(outcome) => (
-                            format!("{} {}", outcome.status_code, outcome.status_name),
-                            outcome.is_ok(),
-                        ),
-                        Err(_) => ("error".to_string(), false),
-                    };
-                    {
-                        let tab = &mut workspace.request_tabs[tab_position];
-                        tab.active_request = None;
-                        match result {
-                            Ok(outcome) => {
-                                tab.request_result = format_grpc_outcome(&outcome);
-                                tab.raw_response_body = outcome
-                                    .messages
-                                    .iter()
-                                    .filter_map(|message| proto::message_to_json(message).ok())
-                                    .collect::<Vec<_>>()
-                                    .join("\n\n");
-                                if let Some(grpc) = tab.grpc.as_mut() {
-                                    grpc.outcome = Some(outcome);
+                let _ =
+                    workspace.update(cx, |workspace, cx| {
+                        let Some(tab_position) = workspace.request_tabs.iter().position(|tab| {
+                            tab.id == tab_id && tab.request_generation == generation
+                        }) else {
+                            return;
+                        };
+                        let (status_line, is_ok) = match &result {
+                            Ok(outcome) => (
+                                format!("{} {}", outcome.status_code, outcome.status_name),
+                                outcome.is_ok(),
+                            ),
+                            Err(_) => ("error".to_string(), false),
+                        };
+                        {
+                            let tab = &mut workspace.request_tabs[tab_position];
+                            tab.active_request = None;
+                            match result {
+                                Ok(outcome) => {
+                                    tab.request_result = format_grpc_outcome(&outcome);
+                                    tab.raw_response_body = outcome
+                                        .messages
+                                        .iter()
+                                        .filter_map(|message| proto::message_to_json(message).ok())
+                                        .collect::<Vec<_>>()
+                                        .join("\n\n");
+                                    if let Some(grpc) = tab.grpc.as_mut() {
+                                        grpc.outcome = Some(outcome);
+                                    }
+                                }
+                                Err(error) => {
+                                    tab.request_result = ui_text_with(
+                                        &workspace.settings.ui_language,
+                                        "Request failed: {error}",
+                                        &[("{error}", &error)],
+                                    );
                                 }
                             }
-                            Err(error) => {
-                                tab.request_result = ui_text_with(
-                                    &workspace.settings.ui_language,
-                                    "Request failed: {error}",
-                                    &[("{error}", &error)],
-                                );
-                            }
                         }
-                    }
-                    workspace.record_grpc_history(
-                        &history_method_path,
-                        &history_target,
-                        &status_line,
-                        &history_metadata,
-                        &history_body,
-                    );
-                    workspace.status = if is_ok {
-                        ui_text_with(
-                            &workspace.settings.ui_language,
-                            "gRPC request completed with status {status}",
-                            &[("{status}", &status_line)],
-                        )
-                    } else {
-                        ui_text_with(
-                            &workspace.settings.ui_language,
-                            "gRPC request failed with status {status}",
-                            &[("{status}", &status_line)],
-                        )
-                    };
-                    cx.notify();
-                });
+                        workspace.record_grpc_history(
+                            &history_method_path,
+                            &history_target,
+                            &status_line,
+                            &history_metadata,
+                            &history_body,
+                        );
+                        workspace.status = if is_ok {
+                            ui_text_with(
+                                &workspace.settings.ui_language,
+                                "gRPC request completed with status {status}",
+                                &[("{status}", &status_line)],
+                            )
+                        } else {
+                            ui_text_with(
+                                &workspace.settings.ui_language,
+                                "gRPC request failed with status {status}",
+                                &[("{status}", &status_line)],
+                            )
+                        };
+                        cx.notify();
+                    });
             }
         })
         .detach();
@@ -2202,11 +2270,8 @@ impl Workspace {
         server_streaming: bool,
         cx: &mut Context<Self>,
     ) {
-        let history_method_path = format!(
-            "{}/{}",
-            method.parent_service().full_name(),
-            method.name()
-        );
+        let history_method_path =
+            format!("{}/{}", method.parent_service().full_name(), method.name());
         let history_target = target.authority.clone();
         let history_metadata = metadata.clone();
         let history_body = proto::message_to_json(&message).unwrap_or_default();
@@ -2236,14 +2301,8 @@ impl Workspace {
             if client_streaming {
                 let outgoing = tokio_stream::wrappers::UnboundedReceiverStream::new(out_rx);
                 if server_streaming {
-                    match grpc::call_streaming(
-                        channel,
-                        method,
-                        outgoing,
-                        metadata,
-                        Some(deadline),
-                    )
-                    .await
+                    match grpc::call_streaming(channel, method, outgoing, metadata, Some(deadline))
+                        .await
                     {
                         Ok(stream) => forward_grpc_stream(stream, tx, started).await,
                         Err(error) => {
@@ -2305,9 +2364,11 @@ impl Workspace {
             while let Some(update) = rx.recv().await {
                 let mut finished_status: Option<String> = None;
                 let updated = workspace.update(cx, |workspace, cx| {
-                    let Some(tab) = workspace.request_tabs.iter_mut().find(|tab| {
-                        tab.id == tab_id && tab.request_generation == generation
-                    }) else {
+                    let Some(tab) = workspace
+                        .request_tabs
+                        .iter_mut()
+                        .find(|tab| tab.id == tab_id && tab.request_generation == generation)
+                    else {
                         return false;
                     };
                     match update {
@@ -2501,7 +2562,10 @@ impl Workspace {
             tab.request_result.push_str(&ui_text_with(
                 &self.settings.ui_language,
                 "→ sent {sent} queued message(s) · {total} total",
-                &[("{sent}", &sent.to_string()), ("{total}", &total.to_string())],
+                &[
+                    ("{sent}", &sent.to_string()),
+                    ("{total}", &total.to_string()),
+                ],
             ));
         }
         cx.notify();
@@ -2639,7 +2703,9 @@ impl Workspace {
                 let schema = operation
                     .parameters
                     .iter()
-                    .find(|parameter| parameter.location == row.location && parameter.name == row.name)
+                    .find(|parameter| {
+                        parameter.location == row.location && parameter.name == row.name
+                    })
                     .map(|parameter| parameter.schema.clone())
                     .unwrap_or(serde_json::Value::Null);
                 values.insert(
@@ -2732,7 +2798,8 @@ impl Workspace {
         };
         if !matches!(parsed_url.scheme(), "http" | "https") {
             if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
-                tab.oauth_feedback = Some((true, "Token URL must use http:// or https://".to_string()));
+                tab.oauth_feedback =
+                    Some((true, "Token URL must use http:// or https://".to_string()));
             }
             cx.notify();
             return;
@@ -2778,8 +2845,12 @@ impl Workspace {
                     .map_err(format_reqwest_error)?;
                 let status = resp.status();
                 let (bytes, _) = read_bounded_response(resp, 256 * 1024).await?;
-                let json: serde_json::Value = serde_json::from_slice(&bytes)
-                    .map_err(|e| format!("Token endpoint did not return JSON (HTTP {}): {e}", status.as_u16()))?;
+                let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+                    format!(
+                        "Token endpoint did not return JSON (HTTP {}): {e}",
+                        status.as_u16()
+                    )
+                })?;
                 if !status.is_success() {
                     let err_msg = json
                         .get("error_description")
@@ -2820,7 +2891,9 @@ impl Workspace {
                                 tab.oauth_feedback = Some((
                                     false,
                                     match expires {
-                                        Some(secs) => format!("Access token applied (expires in {secs}s)"),
+                                        Some(secs) => {
+                                            format!("Access token applied (expires in {secs}s)")
+                                        }
                                         None => "Access token applied to Bearer auth".to_string(),
                                     },
                                 ));
@@ -2834,7 +2907,8 @@ impl Workspace {
                             auth_name_input.update(cx, |state, cx| {
                                 state.set_placeholder(name_ph, window, cx);
                             });
-                            workspace.status = "OAuth2 access token fetched and applied".to_string();
+                            workspace.status =
+                                "OAuth2 access token fetched and applied".to_string();
                         }
                         Err(error) => {
                             if let Some(tab) = workspace
@@ -2936,10 +3010,13 @@ impl Workspace {
             let name_input = cx.new(|cx| InputState::new(window, cx).default_value(h_name.clone()));
             let value_input = cx.new(|cx| InputState::new(window, cx).default_value(h_val.clone()));
             if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
-                let already = tab
-                    .headers
-                    .iter()
-                    .any(|row| row.name_input.read(cx).value().trim().eq_ignore_ascii_case(h_name));
+                let already = tab.headers.iter().any(|row| {
+                    row.name_input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .eq_ignore_ascii_case(h_name)
+                });
                 if !already {
                     observe_request_input(&name_input, cx, &mut tab._subscriptions);
                     observe_request_input(&value_input, cx, &mut tab._subscriptions);
@@ -2970,7 +3047,11 @@ impl Workspace {
         self.apply_request_body_example(document_id, index, &content_type, window, cx);
     }
 
-    pub(super) fn set_request_content_type(&mut self, content_type: String, cx: &mut Context<Self>) {
+    pub(super) fn set_request_content_type(
+        &mut self,
+        content_type: String,
+        cx: &mut Context<Self>,
+    ) {
         self.selected_content_type = content_type;
         self.request_validation_message.clear();
         cx.notify();
@@ -3012,7 +3093,8 @@ impl Workspace {
         let Some(example) = api::media_type_example(&media, &schemas) else {
             return;
         };
-        let example = api::format_example_for_media_type(content_type, &example, media.get("schema"));
+        let example =
+            api::format_example_for_media_type(content_type, &example, media.get("schema"));
         self.body_input.update(cx, |state, cx| {
             state.set_value(example, window, cx);
         });
@@ -3125,11 +3207,17 @@ fn build_initial_form_rows(
             let is_binary = prop_schema
                 .get("format")
                 .and_then(serde_json::Value::as_str)
-                .is_some_and(|f| f.eq_ignore_ascii_case("binary") || f.eq_ignore_ascii_case("byte"));
+                .is_some_and(|f| {
+                    f.eq_ignore_ascii_case("binary") || f.eq_ignore_ascii_case("byte")
+                });
             let default_val = prop_schema
                 .get("example")
                 .or_else(|| prop_schema.get("default"))
-                .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| v.to_string())
+                })
                 .unwrap_or_default();
             let name_input = cx.new(|cx| {
                 InputState::new(window, cx)

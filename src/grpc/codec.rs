@@ -77,7 +77,9 @@ impl Decoder for DynamicDecoder {
     fn decode(&mut self, src: &mut DecodeBuf<'_>) -> Result<Option<Self::Item>, Status> {
         DynamicMessage::decode(self.descriptor.clone(), src)
             .map(Some)
-            .map_err(|error| Status::internal(format!("Could not decode response message: {error}")))
+            .map_err(|error| {
+                Status::internal(format!("Could not decode response message: {error}"))
+            })
     }
 }
 

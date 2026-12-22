@@ -224,9 +224,7 @@ impl VimEngine {
         let line_count = mirror.line_count();
         VimHostAdapter {
             clipboard: self.clipboard.clone(),
-            viewport: self
-                .viewport
-                .unwrap_or((0, line_count.saturating_sub(1))),
+            viewport: self.viewport.unwrap_or((0, line_count.saturating_sub(1))),
             columns: self.columns,
             buffer_name: self.buffer_name.clone(),
             undo_hints: self.undo_hints.clone(),
@@ -323,7 +321,9 @@ impl VimEngine {
         } else {
             word_selection_bounds(text, offset)
         };
-        let cursor = previous_char_start(text, end).filter(|_| end > anchor).unwrap_or(anchor);
+        let cursor = previous_char_start(text, end)
+            .filter(|_| end > anchor)
+            .unwrap_or(anchor);
         let mirror = VimMirror::new(text);
         self.state.set_visual_range(&mirror, anchor, cursor);
     }
@@ -465,7 +465,11 @@ pub(super) fn keystroke_to_key(keystroke: &Keystroke) -> Option<Key> {
     let mut chars = match key_char {
         Some(text) => text.chars(),
         None => {
-            let shifted = if keystroke.modifiers.shift && !keystroke.modifiers.control && !keystroke.modifiers.alt && !keystroke.modifiers.platform {
+            let shifted = if keystroke.modifiers.shift
+                && !keystroke.modifiers.control
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.platform
+            {
                 keystroke.key.chars().next().map(shifted_char)
             } else {
                 None
@@ -905,8 +909,9 @@ pub(super) fn block_visual_ranges(
             let (line_start, line_end) = line_bounds(text, line);
             let start =
                 offset_at_virtual_column(text, line_start, line_end, left, false, tab_width);
-            let end = offset_at_virtual_column(text, line_start, line_end, right + 1, true, tab_width)
-                .max(start);
+            let end =
+                offset_at_virtual_column(text, line_start, line_end, right + 1, true, tab_width)
+                    .max(start);
             start..end
         })
         .collect()
@@ -1005,11 +1010,7 @@ impl VimHost for VimHostAdapter {
         self.clipboard.clone()
     }
 
-    fn set_search_highlights(
-        &mut self,
-        matches: &[Range<usize>],
-        current: Option<Range<usize>>,
-    ) {
+    fn set_search_highlights(&mut self, matches: &[Range<usize>], current: Option<Range<usize>>) {
         self.search_changed = true;
         self.search_matches = matches.to_vec();
         self.current_search = current;
@@ -1209,9 +1210,8 @@ mod tests {
     use super::{
         Key, KeyKind, Keystroke, Mode, Modifiers, Position, ScrollAnchor, SharedGlobals, VimEngine,
         VimKeyOutcome, VisualKind, block_cursor_reversed, block_insert_cursor_offsets,
-        block_visual_ranges, byte_offset_to_position, cursor_span,
-        insert_mode_chord_passthrough, keystroke_to_key, position_to_byte_offset, text_diff,
-        visual_range_for,
+        block_visual_ranges, byte_offset_to_position, cursor_span, insert_mode_chord_passthrough,
+        keystroke_to_key, position_to_byte_offset, text_diff, visual_range_for,
     };
 
     fn stroke(key: &str) -> Keystroke {
@@ -1325,7 +1325,10 @@ mod tests {
         assert_eq!(visual_range_for(text, 0, 4, VisualKind::Line), Some(0..8));
         assert_eq!(visual_range_for(text, 4, 0, VisualKind::Line), Some(0..8));
         assert_eq!(visual_range_for(text, 3, 3, VisualKind::Char), Some(3..4));
-        assert_eq!(visual_range_for(text, 12, 12, VisualKind::Char), Some(12..13));
+        assert_eq!(
+            visual_range_for(text, 12, 12, VisualKind::Char),
+            Some(12..13)
+        );
     }
 
     #[test]
@@ -1376,7 +1379,10 @@ mod tests {
             visual_range_for("one\ntwo", 4, 4, VisualKind::Line),
             Some(4..7)
         );
-        assert_eq!(visual_range_for("one\n", 4, 4, VisualKind::Line), Some(3..4));
+        assert_eq!(
+            visual_range_for("one\n", 4, 4, VisualKind::Line),
+            Some(3..4)
+        );
         assert_eq!(visual_range_for("", 0, 0, VisualKind::Line), Some(0..0));
     }
 
@@ -1388,7 +1394,10 @@ mod tests {
     #[test]
     fn cursor_style_tracks_normal_insert_replace_and_visual_modes() {
         let mut s = Session::new("abc");
-        assert_eq!(s.engine.summary().cursor_style, super::VimCursorStyle::Block);
+        assert_eq!(
+            s.engine.summary().cursor_style,
+            super::VimCursorStyle::Block
+        );
 
         s.feed("i");
         assert_eq!(s.last().summary.cursor_style, super::VimCursorStyle::Bar);
@@ -1516,8 +1525,7 @@ mod tests {
         fn feed_key(&mut self, key: Key) {
             self.engine.prepare_key(&self.text, self.cursor);
             let printable = key.printable_char();
-            let named_enter =
-                matches!(&key.kind, KeyKind::Named(name) if name.as_str() == "enter");
+            let named_enter = matches!(&key.kind, KeyKind::Named(name) if name.as_str() == "enter");
             let mut outcome = self.engine.handle_key(&self.text, key);
             if outcome.consumed {
                 self.text = outcome.text.clone();
@@ -1856,7 +1864,10 @@ mod tests {
         assert_eq!(block_insert_cursor_offsets(text, &[0, 1], 1, 0, 4), [1, 5]);
         assert_eq!(block_insert_cursor_offsets(text, &[0, 1], 1, 2, 4), [3, 7]);
         // Short rows clamp to their content end.
-        assert_eq!(block_insert_cursor_offsets("a\nlong", &[0, 1], 1, 2, 4), [1, 5]);
+        assert_eq!(
+            block_insert_cursor_offsets("a\nlong", &[0, 1], 1, 2, 4),
+            [1, 5]
+        );
     }
 
     #[test]
@@ -1977,11 +1988,17 @@ mod tests {
         };
         // GUI clipboard/undo chords stay with the editor...
         for key in ["c", "v", "x", "z", "s"] {
-            assert!(insert_mode_chord_passthrough(true, &chord(key), true), "{key}");
+            assert!(
+                insert_mode_chord_passthrough(true, &chord(key), true),
+                "{key}"
+            );
         }
         // ...Vim gets everything else, and normal mode is untouched.
         for key in ["r", "w", "u", "o", "t", "d", "a", "p", "k", "[", "n"] {
-            assert!(!insert_mode_chord_passthrough(true, &chord(key), true), "{key}");
+            assert!(
+                !insert_mode_chord_passthrough(true, &chord(key), true),
+                "{key}"
+            );
         }
         assert!(!insert_mode_chord_passthrough(false, &chord("r"), true));
         assert!(!insert_mode_chord_passthrough(true, &stroke("a"), true));

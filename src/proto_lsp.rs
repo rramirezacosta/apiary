@@ -27,7 +27,10 @@ const SCALAR_TYPES: &[(&str, &str)] = &[
 ];
 
 const KEYWORDS: &[(&str, &str)] = &[
-    ("syntax", "Declares the protobuf syntax version, e.g. proto3"),
+    (
+        "syntax",
+        "Declares the protobuf syntax version, e.g. proto3",
+    ),
     ("edition", "Declares the protobuf edition"),
     ("package", "Namespaces this file's declarations"),
     ("import", "Pulls in another .proto file"),
@@ -111,12 +114,20 @@ pub(crate) fn compute_proto_completions(
     if after_rpc {
         for (kind, name) in &declared {
             if matches!(*kind, "message") {
-                candidates.push((name.clone(), "Message type", lsp_types::CompletionItemKind::STRUCT));
+                candidates.push((
+                    name.clone(),
+                    "Message type",
+                    lsp_types::CompletionItemKind::STRUCT,
+                ));
             }
         }
     }
     if inside_service {
-        candidates.push(("rpc".to_string(), "Declare a gRPC method", lsp_types::CompletionItemKind::KEYWORD));
+        candidates.push((
+            "rpc".to_string(),
+            "Declare a gRPC method",
+            lsp_types::CompletionItemKind::KEYWORD,
+        ));
     }
     for (keyword, detail) in KEYWORDS {
         candidates.push((
@@ -225,21 +236,21 @@ pub(crate) fn compute_proto_hover(text: &Rope, offset: usize) -> Option<lsp_type
         return None;
     }
 
-    let (title, body) = if let Some((_, detail)) = SCALAR_TYPES.iter().find(|(name, _)| *name == word)
-    {
-        (format!("`{word}`"), (*detail).to_string())
-    } else if let Some((_, detail)) = KEYWORDS.iter().find(|(name, _)| *name == word) {
-        (format!("`{word}`"), (*detail).to_string())
-    } else if let Some((line, comment)) = find_declaration(&document, word) {
-        (format!("`{word}`"), format!("{comment}\n```proto\n{}\n```", line.trim_end()))
-    } else {
-        return None;
-    };
+    let (title, body) =
+        if let Some((_, detail)) = SCALAR_TYPES.iter().find(|(name, _)| *name == word) {
+            (format!("`{word}`"), (*detail).to_string())
+        } else if let Some((_, detail)) = KEYWORDS.iter().find(|(name, _)| *name == word) {
+            (format!("`{word}`"), (*detail).to_string())
+        } else if let Some((line, comment)) = find_declaration(&document, word) {
+            (
+                format!("`{word}`"),
+                format!("{comment}\n```proto\n{}\n```", line.trim_end()),
+            )
+        } else {
+            return None;
+        };
 
-    let range = lsp_types::Range::new(
-        text.offset_to_position(start),
-        text.offset_to_position(end),
-    );
+    let range = lsp_types::Range::new(text.offset_to_position(start), text.offset_to_position(end));
     Some(lsp_types::Hover {
         contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
             kind: lsp_types::MarkupKind::Markdown,
@@ -308,9 +319,7 @@ fn find_declaration(document: &str, name: &str) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Rope, compute_proto_completions, compute_proto_hover, enclosing_block,
-    };
+    use super::{Rope, compute_proto_completions, compute_proto_hover, enclosing_block};
 
     fn rope(text: &str) -> Rope {
         Rope::from(text)
@@ -320,7 +329,10 @@ mod tests {
     fn completes_declared_types_and_keywords() {
         let text = "syntax = \"proto3\";\nmessage Hello {}\nservice Greeter {\n  ";
         let items = compute_proto_completions(&rope(text), text.len());
-        let labels = items.iter().map(|item| item.label.as_str()).collect::<Vec<_>>();
+        let labels = items
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>();
         assert!(labels.contains(&"Hello"), "{labels:?}");
         assert!(labels.contains(&"rpc"), "{labels:?}");
         assert!(labels.contains(&"string"), "{labels:?}");

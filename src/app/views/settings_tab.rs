@@ -32,9 +32,7 @@ fn setting_matches(
         localized_desc,
         extra_keywords.to_lowercase(),
     );
-    query
-        .split_whitespace()
-        .all(|word| haystack.contains(word))
+    query.split_whitespace().all(|word| haystack.contains(word))
 }
 
 /// Reusable `-` / editable value / `+` numeric stepper (no duplicate value pill).
@@ -170,9 +168,7 @@ impl Workspace {
                 .child(
                     v_flex()
                         .w(px(196.))
-                        .when(narrow, |this| {
-                            this.w_full().flex_row().flex_wrap().gap_1()
-                        })
+                        .when(narrow, |this| this.w_full().flex_row().flex_wrap().gap_1())
                         .flex_none()
                         .gap_1()
                         .pt_1()
@@ -299,13 +295,12 @@ impl Workspace {
                                             .child(ui_text(&ui_language, "Settings")),
                                     )
                                     .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(theme.muted_foreground)
-                                            .child(ui_text(
+                                        div().text_sm().text_color(theme.muted_foreground).child(
+                                            ui_text(
                                                 &ui_language,
                                                 "Personalize the interface and workspace.",
-                                            )),
+                                            ),
+                                        ),
                                     ),
                             )
                             .child(
@@ -445,15 +440,9 @@ impl Workspace {
     }
 
     /// Reusable live tree-sitter editor preview shared by Appearance and Editor.
-    fn render_live_editor_preview(
-        &self,
-        theme: &Theme,
-        ui_language: &str,
-        cx: &App,
-    ) -> AnyElement {
+    fn render_live_editor_preview(&self, theme: &Theme, ui_language: &str, cx: &App) -> AnyElement {
         let font_size = self.settings.editor_font_size as f32;
-        let line_height =
-            font_size * self.settings.editor_line_spacing_percent as f32 / 100.;
+        let line_height = font_size * self.settings.editor_line_spacing_percent as f32 / 100.;
         let preview_height = (line_height * 8.0 + 20.0).clamp(150., 280.);
         let editor_preset = ThemePreset::from_id(&self.settings.editor_theme_preset);
         v_flex()
@@ -491,16 +480,12 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_appearance_settings(
-        &mut self,
-        search: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_appearance_settings(&mut self, search: &str, cx: &mut Context<Self>) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
         let workspace = cx.entity();
         let theme = cx.theme();
-        let current_preset = ThemePreset::from_id(&self.settings.theme_preset)
-            .unwrap_or(ThemePreset::VscodeDark);
+        let current_preset =
+            ThemePreset::from_id(&self.settings.theme_preset).unwrap_or(ThemePreset::VscodeDark);
         let filter = self
             .settings_theme_filter
             .read(cx)
@@ -598,15 +583,17 @@ impl Workspace {
             .map(|preset| preset.label().to_string())
             .unwrap_or_else(|| ui_text(&ui_language, "Follows interface theme"));
 
-        let mut card = panel_card(theme).w_full().gap_3().p_4().child(
-            self.settings_card_header(
+        let mut card = panel_card(theme)
+            .w_full()
+            .gap_3()
+            .p_4()
+            .child(self.settings_card_header(
                 theme,
                 SettingsSection::Appearance,
                 "Appearance",
                 "Choose the interface theme and code editor theme.",
                 &workspace,
-            ),
-        );
+            ));
 
         if show_interface_theme || show_all_rows {
             card = card
@@ -617,16 +604,13 @@ impl Workspace {
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(ui_text_with(
-                                    &ui_language,
-                                    "Interface theme · {theme}",
-                                    &[("{theme}", &interface_theme)],
-                                )),
-                        )
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(
+                            ui_text_with(
+                                &ui_language,
+                                "Interface theme · {theme}",
+                                &[("{theme}", &interface_theme)],
+                            ),
+                        ))
                         .child(
                             h_flex()
                                 .items_center()
@@ -715,11 +699,7 @@ impl Workspace {
         card.into_any_element()
     }
 
-    fn render_interface_settings(
-        &mut self,
-        search: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_interface_settings(&mut self, search: &str, cx: &mut Context<Self>) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
         let workspace = cx.entity();
         let language_control = self.language_control(&workspace);
@@ -739,10 +719,8 @@ impl Workspace {
             WindowControlsPosition::Left => ui_text(&ui_language, "Left"),
             WindowControlsPosition::Right => ui_text(&ui_language, "Right"),
         };
-        let effective_controls = resolve_window_controls_layout(
-            window_controls_position,
-            &self.window_controls_layout,
-        );
+        let effective_controls =
+            resolve_window_controls_layout(window_controls_position, &self.window_controls_layout);
         let resolved_side = match effective_controls.position {
             WindowControlsPosition::Left => ui_text(&ui_language, "Left"),
             WindowControlsPosition::Right => ui_text(&ui_language, "Right"),
@@ -803,15 +781,17 @@ impl Workspace {
             && !show_follow_row
             && !show_density_row;
 
-        let mut card = panel_card(theme).w_full().gap_3().p_4().child(
-            self.settings_card_header(
+        let mut card = panel_card(theme)
+            .w_full()
+            .gap_3()
+            .p_4()
+            .child(self.settings_card_header(
                 theme,
                 SettingsSection::Interface,
                 "Interface",
                 "Language and workspace layout.",
                 &workspace,
-            ),
-        );
+            ));
 
         if show_lang || show_all_rows {
             card = card.child(settings_row(
@@ -1075,15 +1055,17 @@ impl Workspace {
             && !show_vim_block
             && !show_typo_block;
 
-        let mut card = panel_card(theme).w_full().gap_3().p_4().child(
-            self.settings_card_header(
+        let mut card = panel_card(theme)
+            .w_full()
+            .gap_3()
+            .p_4()
+            .child(self.settings_card_header(
                 theme,
                 SettingsSection::Editor,
                 "Editor",
                 "Display options, Vim behavior and typography.",
                 &workspace,
-            ),
-        );
+            ));
 
         let has_display_rows =
             show_line_num_row || show_wrap_row || show_indent_row || show_all_rows;
@@ -1461,11 +1443,7 @@ impl Workspace {
         card.into_any_element()
     }
 
-    fn render_request_settings(
-        &mut self,
-        search: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_request_settings(&mut self, search: &str, cx: &mut Context<Self>) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
         let workspace = cx.entity();
         let validation_limit_mb = self.settings.validation_limit_mb;
@@ -1515,15 +1493,17 @@ impl Workspace {
             && !show_localhost_tls
             && !show_proto_includes;
 
-        let mut card = panel_card(theme).w_full().gap_3().p_4().child(
-            self.settings_card_header(
+        let mut card = panel_card(theme)
+            .w_full()
+            .gap_3()
+            .p_4()
+            .child(self.settings_card_header(
                 theme,
                 SettingsSection::Requests,
                 "Request behavior",
                 "Validation and timeout defaults for API requests.",
                 &workspace,
-            ),
-        );
+            ));
 
         if show_limit || show_all_rows {
             let dec_ws = workspace.clone();
@@ -1545,7 +1525,11 @@ impl Workspace {
                     false,
                     move |_, window, cx| {
                         let _ = dec_ws.update(cx, |this, cx| {
-                            let step = if this.settings.validation_limit_mb <= 5 { 1 } else { 5 };
+                            let step = if this.settings.validation_limit_mb <= 5 {
+                                1
+                            } else {
+                                5
+                            };
                             this.set_validation_limit(
                                 this.settings.validation_limit_mb.saturating_sub(step),
                                 window,
@@ -1555,7 +1539,11 @@ impl Workspace {
                     },
                     move |_, window, cx| {
                         let _ = inc_ws.update(cx, |this, cx| {
-                            let step = if this.settings.validation_limit_mb < 5 { 1 } else { 5 };
+                            let step = if this.settings.validation_limit_mb < 5 {
+                                1
+                            } else {
+                                5
+                            };
                             this.set_validation_limit(
                                 this.settings.validation_limit_mb.saturating_add(step),
                                 window,
@@ -1588,7 +1576,11 @@ impl Workspace {
                     false,
                     move |_, window, cx| {
                         let _ = dec_ws.update(cx, |this, cx| {
-                            let step = if this.settings.request_timeout_seconds <= 5 { 1 } else { 5 };
+                            let step = if this.settings.request_timeout_seconds <= 5 {
+                                1
+                            } else {
+                                5
+                            };
                             this.set_request_timeout(
                                 this.settings.request_timeout_seconds.saturating_sub(step),
                                 window,
@@ -1598,7 +1590,11 @@ impl Workspace {
                     },
                     move |_, window, cx| {
                         let _ = inc_ws.update(cx, |this, cx| {
-                            let step = if this.settings.request_timeout_seconds < 5 { 1 } else { 5 };
+                            let step = if this.settings.request_timeout_seconds < 5 {
+                                1
+                            } else {
+                                5
+                            };
                             this.set_request_timeout(
                                 this.settings.request_timeout_seconds.saturating_add(step),
                                 window,
@@ -1671,11 +1667,7 @@ impl Workspace {
         card.into_any_element()
     }
 
-    fn render_advanced_settings(
-        &mut self,
-        search: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_advanced_settings(&mut self, search: &str, cx: &mut Context<Self>) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
         let workspace = cx.entity();
         let theme = cx.theme();
@@ -1684,8 +1676,8 @@ impl Workspace {
             .as_ref()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| ui_text(&ui_language, "Unknown"));
-        let vimrc_file_path = directories::UserDirs::new()
-            .map(|dirs| dirs.home_dir().join(".vimcorerc"));
+        let vimrc_file_path =
+            directories::UserDirs::new().map(|dirs| dirs.home_dir().join(".vimcorerc"));
         let vimrc_path_display = vimrc_file_path
             .as_ref()
             .map(|path| path.display().to_string())
@@ -1716,15 +1708,17 @@ impl Workspace {
         );
         let show_all_rows = !show_files && !show_privacy && !show_reset;
 
-        let mut card = panel_card(theme).w_full().gap_3().p_4().child(
-            self.settings_card_header(
+        let mut card = panel_card(theme)
+            .w_full()
+            .gap_3()
+            .p_4()
+            .child(self.settings_card_header(
                 theme,
                 SettingsSection::Advanced,
                 "Advanced",
                 "Config file locations, data, and reset controls.",
                 &workspace,
-            ),
-        );
+            ));
 
         if show_files || show_all_rows {
             card = card
@@ -1913,10 +1907,8 @@ impl Workspace {
                     .min_w(px(180.)),
             )
             .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
-                let mut menu = menu.accessibility_label(ui_text(
-                    &ui_language,
-                    "Interface language",
-                ));
+                let mut menu =
+                    menu.accessibility_label(ui_text(&ui_language, "Interface language"));
                 for language in crate::i18n::selectable_languages() {
                     let code = language.code;
                     let workspace = workspace.clone();
@@ -1926,15 +1918,12 @@ impl Workspace {
                     } else {
                         format!("{} · {}", language.native_name, language.english_name)
                     };
-                    menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(selected)
-                            .on_click(move |_, window, cx| {
-                                let _ = workspace.update(cx, |this, cx| {
-                                    this.on_set_ui_language(code, window, cx)
-                                });
-                            }),
-                    );
+                    menu = menu.item(PopupMenuItem::new(label).checked(selected).on_click(
+                        move |_, window, cx| {
+                            let _ = workspace
+                                .update(cx, |this, cx| this.on_set_ui_language(code, window, cx));
+                        },
+                    ));
                 }
                 menu
             })
@@ -1957,10 +1946,7 @@ impl Workspace {
                     .min_w(px(180.)),
             )
             .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
-                let mut menu = menu.accessibility_label(ui_text(
-                    &ui_language,
-                    "Editor theme",
-                ));
+                let mut menu = menu.accessibility_label(ui_text(&ui_language, "Editor theme"));
                 let match_workspace = workspace.clone();
                 menu = menu.item(
                     PopupMenuItem::new(ui_text(&ui_language, "Match interface theme"))

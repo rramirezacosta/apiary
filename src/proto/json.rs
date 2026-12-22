@@ -24,9 +24,8 @@ pub fn message_from_json(
 ) -> Result<DynamicMessage, String> {
     let mut deserializer = serde_json::Deserializer::from_str(text);
     let options = DeserializeOptions::new().deny_unknown_fields(false);
-    let message =
-        DynamicMessage::deserialize_with_options(descriptor, &mut deserializer, &options)
-            .map_err(|error| error.to_string())?;
+    let message = DynamicMessage::deserialize_with_options(descriptor, &mut deserializer, &options)
+        .map_err(|error| error.to_string())?;
     deserializer.end().map_err(|error| error.to_string())?;
     Ok(message)
 }
@@ -58,7 +57,11 @@ fn example_field_value(field: &FieldDescriptor, depth: usize) -> Value {
         return json!({});
     }
     let single = example_kind_value(&field.kind(), depth);
-    if field.is_list() { json!([single]) } else { single }
+    if field.is_list() {
+        json!([single])
+    } else {
+        single
+    }
 }
 
 fn example_kind_value(kind: &Kind, depth: usize) -> Value {

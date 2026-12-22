@@ -82,12 +82,7 @@ pub(crate) fn clickable_row(
         .when_some(hover_color, |this, hover| {
             this.hover(move |this| this.bg(hover))
         })
-        .focus_visible(move |style| {
-            style
-                .rounded(radius)
-                .border_2()
-                .border_color(accent)
-        })
+        .focus_visible(move |style| style.rounded(radius).border_2().border_color(accent))
         .on_click(move |_, window, cx| click_activate(window, cx))
         .on_key_down(move |event, window, cx| {
             if is_activation_key(event) {

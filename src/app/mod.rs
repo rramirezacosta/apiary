@@ -6,18 +6,19 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        atomic::{AtomicU64, Ordering},
         OnceLock,
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use directories::ProjectDirs;
-use notify::Watcher as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
+    InteractiveElement as _, StatefulInteractiveElement as _,
     base::input::{Diagnostic, DiagnosticSeverity, Position, TabSize},
     component::{
+        Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
         alert::Alert,
         button::{Button, ButtonVariants as _},
         checkbox::Checkbox,
@@ -26,44 +27,40 @@ use gpui_kit::{
         h_flex,
         input::{
             Backspace, Delete, Editor, EditorState, Enter, IndentInline, Input, InputEvent,
-            InputState, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp,
-            MoveRight, MoveUp, OutdentInline, Redo, Undo,
+            InputState, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp, MoveRight,
+            MoveUp, OutdentInline, Redo, Undo,
         },
         kbd::Kbd,
         menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
-        resizable::{h_resizable, resizable_panel, ResizableState},
+        resizable::{ResizableState, h_resizable, resizable_panel},
         switch::Switch,
         text::TextView,
         theme::{ActiveTheme as _, Theme},
-        v_flex,
-        window_corner_radii,
-        Disableable as _,
-        Icon,
-        Selectable as _,
-        Sizable as _,
-        WindowExt as _,
+        v_flex, window_corner_radii,
     },
-    InteractiveElement as _,
-    StatefulInteractiveElement as _,
     prelude::FluentBuilder as _,
     *,
 };
+use notify::Watcher as _;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     api::{self, ApiInfo, AuthInput, Operation},
-    grpc,
-    design::{breakpoint, chrome, motion, opacity, overlay, space, text as type_scale, welcome as welcome_layout},
+    design::{
+        breakpoint, chrome, motion, opacity, overlay, space, text as type_scale,
+        welcome as welcome_layout,
+    },
     formats::{
         bundle_document_contents, convert_document, convert_swagger2_document, file_stem,
         format_document_contents_with_indent, has_yaml_comments, language_for_path,
         language_from_string, language_from_string_checked,
     },
+    grpc,
     i18n::{ui_text, ui_text_with},
     openapi_lsp::{
-        find_line_for_pointer_with_locations, find_symbol_at_line_with_locations,
         OpenApiCompletionProvider, OpenApiDefinitionProvider, OpenApiFormatCodeActionProvider,
-        OpenApiHoverProvider, OpenApiSymbolAtLine,
+        OpenApiHoverProvider, OpenApiSymbolAtLine, find_line_for_pointer_with_locations,
+        find_symbol_at_line_with_locations,
     },
     proto::{self, ProtoModel},
     proto_lsp::{ProtoCompletionProvider, ProtoHoverProvider},
@@ -71,14 +68,13 @@ use crate::{
     spec::{self, Format, SpecDocument},
     theme::{ThemePreset, apply_theme_preset},
     ui::{
-        app_logo_image, code_block, empty_state, example_code_block, method_badge, method_color,
-        micro_label, page_title, panel_card, pane_hint, pane_hint_row, parameter_row,
-        request_body_media_types,
-        required_badge, response_body_preview, response_code_block, response_copy_buttons,
-        response_status_chips, schema_node_has_children, section_label_owned,
-        selected_request_content_type, settings_row, settings_section_header, status_chip,
-        status_color, tab_label_color, tab_shell, tabular_numbers, visible_schema_tree_lines,
-        RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
+        RESPONSE_BODY_PREVIEW_CHAR_LIMIT, app_logo_image, code_block, empty_state,
+        example_code_block, method_badge, method_color, micro_label, page_title, pane_hint,
+        pane_hint_row, panel_card, parameter_row, request_body_media_types, required_badge,
+        response_body_preview, response_code_block, response_copy_buttons, response_status_chips,
+        schema_node_has_children, section_label_owned, selected_request_content_type, settings_row,
+        settings_section_header, status_chip, status_color, tab_label_color, tab_shell,
+        tabular_numbers, visible_schema_tree_lines,
     },
     window_controls::{
         TabCloseButtonPosition, WindowControl, WindowControlsLayout, WindowControlsPosition,
@@ -87,7 +83,8 @@ use crate::{
 };
 
 const WORKSPACE_CONTEXT: &str = "ApiaryWorkspace";
-const STARTER_DOCUMENT: &str = "openapi: 3.1.0\ninfo:\n  title: Untitled API\n  version: 1.0.0\npaths: {}\n";
+const STARTER_DOCUMENT: &str =
+    "openapi: 3.1.0\ninfo:\n  title: Untitled API\n  version: 1.0.0\npaths: {}\n";
 const SAMPLE_DOCUMENT: &str = "openapi: 3.1.0\ninfo:\n  title: Pet Store\n  version: 1.0.0\n  description: A small API to explore endpoint documentation and schemas.\nservers:\n  - url: https://petstore.example.com\npaths:\n  /pets:\n    get:\n      summary: List pets\n      tags: [Pets]\n      parameters:\n        - name: limit\n          in: query\n          required: false\n          schema:\n            type: integer\n            default: 20\n      responses:\n        '200':\n          description: A page of pets\n          content:\n            application/json:\n              schema:\n                type: array\n                items:\n                  $ref: '#/components/schemas/Pet'\ncomponents:\n  schemas:\n    Pet:\n      type: object\n      required: [id, name]\n      properties:\n        id:\n          type: integer\n        name:\n          type: string\n";
 const TRY_IT_RESPONSE_LIMIT: usize = 1024 * 1024;
 const URL_IMPORT_RESPONSE_LIMIT: usize = 5 * 1024 * 1024;
@@ -100,7 +97,6 @@ const EDITOR_FONT_SIZE_PRESETS: [u8; 4] = [12, 14, 16, 18];
 const EDITOR_LINE_SPACING_MIN: u8 = 100;
 const EDITOR_LINE_SPACING_MAX: u8 = 200;
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
 
 /// Formats a `reqwest::Error` without exposing the request URL (which may
 /// contain sensitive query parameters) while preserving the underlying error
@@ -125,11 +121,7 @@ async fn read_bounded_response(
     limit: usize,
 ) -> Result<(Vec<u8>, bool), String> {
     let mut body = Vec::with_capacity(limit.min(64 * 1024));
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(format_reqwest_error)?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(format_reqwest_error)? {
         if append_bounded_chunk(&mut body, &chunk, limit) {
             return Ok((body, true));
         }
@@ -174,41 +166,44 @@ fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     result
 }
 
-actions!(apiary, [
-    NewDocument,
-    OpenDocument,
-    OpenUrl,
-    ImportCurl,
-    SaveDocument,
-    SaveDocumentAs,
-    ExportJson,
-    ExportYaml,
-    ConvertToJson,
-    ConvertToYaml,
-    ConvertSwagger2,
-    BundleExternalRefs,
-    CloseDocument,
-    FormatDocument,
-    ValidateDocument,
-    ValidateRemoteRefs,
-    SearchDocument,
-    FindReplace,
-    SendActiveRequest,
-    NextTab,
-    PrevTab,
-    TogglePreview,
-    ToggleProblems,
-    ToggleTheme,
-    ShowSettings,
-    LoadSample,
-    ShowAbout,
-    OpenQuickJump,
-    DismissOverlay,
-    ShowShortcuts,
-    FocusEditorPane,
-    FocusPreviewPane,
-    SplitPanes,
-]);
+actions!(
+    apiary,
+    [
+        NewDocument,
+        OpenDocument,
+        OpenUrl,
+        ImportCurl,
+        SaveDocument,
+        SaveDocumentAs,
+        ExportJson,
+        ExportYaml,
+        ConvertToJson,
+        ConvertToYaml,
+        ConvertSwagger2,
+        BundleExternalRefs,
+        CloseDocument,
+        FormatDocument,
+        ValidateDocument,
+        ValidateRemoteRefs,
+        SearchDocument,
+        FindReplace,
+        SendActiveRequest,
+        NextTab,
+        PrevTab,
+        TogglePreview,
+        ToggleProblems,
+        ToggleTheme,
+        ShowSettings,
+        LoadSample,
+        ShowAbout,
+        OpenQuickJump,
+        DismissOverlay,
+        ShowShortcuts,
+        FocusEditorPane,
+        FocusPreviewPane,
+        SplitPanes,
+    ]
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PaneLayout {
@@ -240,12 +235,8 @@ fn toggle_preview_layout(
     welcome_screen: bool,
     narrow_window: bool,
 ) -> (PaneLayout, bool) {
-    let preview_visible = is_preview_visible(
-        pane_layout,
-        show_preview,
-        welcome_screen,
-        narrow_window,
-    );
+    let preview_visible =
+        is_preview_visible(pane_layout, show_preview, welcome_screen, narrow_window);
     if narrow_window {
         (
             if preview_visible {
@@ -351,10 +342,7 @@ const SHORTCUT_GROUPS: [(&str, &[(&str, &str)]); 4] = [
             ("Settings", shortcut_key::SETTINGS),
         ],
     ),
-    (
-        "Request",
-        &[("Send request", shortcut_key::SEND_REQUEST)],
-    ),
+    ("Request", &[("Send request", shortcut_key::SEND_REQUEST)]),
 ];
 
 /// Human-readable form of a binding suffix: `shift-s` → `Shift+S`.
@@ -790,7 +778,6 @@ pub struct Workspace {
     vim_message: Option<VimMessage>,
 }
 
-
 const AUTH_MODES: [&str; 6] = ["none", "bearer", "basic", "header", "query", "cookie"];
 
 fn auth_mode_value(mode: &str) -> &'static str {
@@ -861,11 +848,19 @@ fn relative_history_time(timestamp: u64, now: u64, language: &str) -> String {
     }
     if elapsed < 3_600 {
         let minutes = elapsed / 60;
-        return ui_text_with(language, "{count} min ago", &[("{count}", &minutes.to_string())]);
+        return ui_text_with(
+            language,
+            "{count} min ago",
+            &[("{count}", &minutes.to_string())],
+        );
     }
     if elapsed < 86_400 {
         let hours = elapsed / 3_600;
-        return ui_text_with(language, "{count} h ago", &[("{count}", &hours.to_string())]);
+        return ui_text_with(
+            language,
+            "{count} h ago",
+            &[("{count}", &hours.to_string())],
+        );
     }
     let days = elapsed / 86_400;
     if days < 30 {
@@ -909,7 +904,6 @@ fn request_parameter_value(schema: &serde_json::Value, raw: &str) -> serde_json:
     }
 }
 
-
 fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
@@ -928,11 +922,7 @@ fn sample_stats() -> (usize, usize) {
             .map(|paths| {
                 paths
                     .values()
-                    .map(|item| {
-                        item.as_object()
-                            .map(|methods| methods.len())
-                            .unwrap_or(0)
-                    })
+                    .map(|item| item.as_object().map(|methods| methods.len()).unwrap_or(0))
                     .sum()
             })
             .unwrap_or(0);
@@ -940,7 +930,6 @@ fn sample_stats() -> (usize, usize) {
         (operations, schemas)
     })
 }
-
 
 fn encode_path_segment(value: &str) -> String {
     let mut encoded = String::new();
@@ -963,10 +952,8 @@ fn request_url_preview(
     let mut resolved_path = path.to_string();
     for (location, name, value, enabled) in entries {
         if *enabled && location == "path" && !value.trim().is_empty() {
-            resolved_path = resolved_path.replace(
-                &format!("{{{name}}}"),
-                &encode_path_segment(value.trim()),
-            );
+            resolved_path =
+                resolved_path.replace(&format!("{{{name}}}"), &encode_path_segment(value.trim()));
         }
     }
     let base = server.trim().trim_end_matches('/');
@@ -985,8 +972,7 @@ fn request_url_preview(
         .map(|(_, name, value, _)| {
             format!(
                 "{}={}",
-                url::form_urlencoded::byte_serialize(name.trim().as_bytes())
-                    .collect::<String>(),
+                url::form_urlencoded::byte_serialize(name.trim().as_bytes()).collect::<String>(),
                 url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
             )
         })
@@ -1028,7 +1014,6 @@ fn observe_request_input(
         cx.notify();
     }));
 }
-
 
 /// Enter/Space activate a focused custom row, mirroring button semantics.
 fn is_activation_key(event: &KeyDownEvent) -> bool {
@@ -1096,22 +1081,86 @@ fn save_drafts(drafts: &[DocumentDraft]) {
 pub(crate) fn install_application_commands(cx: &mut App) {
     let is_mac = cx.platform_info().is_mac();
     cx.bind_keys([
-        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::NEW_DOCUMENT), NewDocument, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::OPEN_FILE), OpenDocument, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::SAVE), SaveDocument, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::SAVE_AS), SaveDocumentAs, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::CLOSE_DOCUMENT), CloseDocument, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::FORMAT), FormatDocument, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::VALIDATE), ValidateDocument, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::SEARCH), SearchDocument, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::FIND_REPLACE), FindReplace, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::SEND_REQUEST), SendActiveRequest, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::NEXT_TAB), NextTab, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::PREV_TAB), PrevTab, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::TOGGLE_PREVIEW), TogglePreview, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::QUICK_JUMP), OpenQuickJump, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(shortcut_key::platform(is_mac, "shift-p"), OpenQuickJump, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new(shortcut_key::platform(is_mac, shortcut_key::SETTINGS), ShowSettings, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, shortcut_key::NEW_DOCUMENT),
+            NewDocument,
+            Some(WORKSPACE_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, shortcut_key::OPEN_FILE),
+            OpenDocument,
+            Some(WORKSPACE_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, shortcut_key::SAVE),
+            SaveDocument,
+            Some(WORKSPACE_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, shortcut_key::SAVE_AS),
+            SaveDocumentAs,
+            Some(WORKSPACE_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, shortcut_key::CLOSE_DOCUMENT),
+            CloseDocument,
+            Some(WORKSPACE_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, shortcut_key::FORMAT),
+            FormatDocument,
+            Some(WORKSPACE_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, shortcut_key::VALIDATE),
+            ValidateDocument,
+            Some(WORKSPACE_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, shortcut_key::SEARCH),
+            SearchDocument,
+            Some(WORKSPACE_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, shortcut_key::FIND_REPLACE),
+            FindReplace,
+            Some(WORKSPACE_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, shortcut_key::SEND_REQUEST),
+            SendActiveRequest,
+            Some(WORKSPACE_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, shortcut_key::NEXT_TAB),
+            NextTab,
+            Some(WORKSPACE_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, shortcut_key::PREV_TAB),
+            PrevTab,
+            Some(WORKSPACE_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, shortcut_key::TOGGLE_PREVIEW),
+            TogglePreview,
+            Some(WORKSPACE_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, shortcut_key::QUICK_JUMP),
+            OpenQuickJump,
+            Some(WORKSPACE_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, "shift-p"),
+            OpenQuickJump,
+            Some(WORKSPACE_CONTEXT),
+        ),
+        KeyBinding::new(
+            shortcut_key::platform(is_mac, shortcut_key::SETTINGS),
+            ShowSettings,
+            Some(WORKSPACE_CONTEXT),
+        ),
         KeyBinding::new("escape", DismissOverlay, Some(WORKSPACE_CONTEXT)),
     ]);
 
@@ -1173,9 +1222,8 @@ impl Workspace {
     ) -> Self {
         let window_controls_layout = system_window_controls_layout();
         let ui_language = settings.ui_language.clone();
-        let url_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("https://… or grpc://host:port")
-        });
+        let url_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://… or grpc://host:port"));
         let body_input = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("json")
@@ -1184,8 +1232,7 @@ impl Workspace {
         });
         let credential_placeholder = ui_text(&ui_language, "Credential value (memory only)");
         let bearer_input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx)
-                .placeholder(credential_placeholder);
+            let mut state = InputState::new(window, cx).placeholder(credential_placeholder);
             state.set_masked(true, window, cx);
             state
         });
@@ -1193,13 +1240,11 @@ impl Workspace {
         let auth_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(api_key_name_placeholder));
         let endpoints_search_placeholder = ui_text(&ui_language, "Search endpoints");
-        let operation_filter = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(endpoints_search_placeholder)
-        });
+        let operation_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder(endpoints_search_placeholder));
         let schemas_search_placeholder = ui_text(&ui_language, "Search schemas");
-        let schema_filter = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(schemas_search_placeholder)
-        });
+        let schema_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder(schemas_search_placeholder));
         let filter_placeholder = ui_text(&ui_language, "Filter endpoints…");
         let endpoint_list_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder(filter_placeholder));
@@ -1245,12 +1290,10 @@ impl Workspace {
         } else {
             settings.editor_font_family.clone()
         };
-        let ui_font_family_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(ui_font_placeholder)
-        });
-        let editor_font_family_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(editor_font_placeholder)
-        });
+        let ui_font_family_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(ui_font_placeholder));
+        let editor_font_family_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(editor_font_placeholder));
         let settings_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(ui_text(&ui_language, "Search settings…"))
         });
@@ -1258,8 +1301,10 @@ impl Workspace {
             InputState::new(window, cx).placeholder(ui_text(&ui_language, "Filter themes…"))
         });
         let quick_jump_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(ui_text(&ui_language, "Jump to endpoint, schema, tab, or command…"))
+            InputState::new(window, cx).placeholder(ui_text(
+                &ui_language,
+                "Jump to endpoint, schema, tab, or command…",
+            ))
         });
         let problems_filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder(ui_text(&ui_language, "Filter problems…"))
@@ -1285,17 +1330,11 @@ impl Workspace {
             &problems_filter,
             &schema_filter,
         ] {
-            settings_subscriptions.push(cx.subscribe(
-                input,
-                |_, _, event: &InputEvent, cx| {
-                    if matches!(
-                        event,
-                        InputEvent::Change | InputEvent::PressEnter { .. }
-                    ) {
-                        cx.notify();
-                    }
-                },
-            ));
+            settings_subscriptions.push(cx.subscribe(input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                    cx.notify();
+                }
+            }));
         }
         settings_subscriptions.push(cx.subscribe(
             &quick_jump_input,
@@ -1360,8 +1399,7 @@ impl Workspace {
         let workspace_main_state = cx.new(|_| ResizableState::default());
         let workspace_main_observation = cx.observe(&workspace_main_state, |_, _, cx| cx.notify());
         let request_main_state = cx.new(|_| ResizableState::default());
-        let request_main_observation =
-            cx.observe(&request_main_state, |_, _, cx| cx.notify());
+        let request_main_observation = cx.observe(&request_main_state, |_, _, cx| cx.notify());
         let (watch_sender, mut watch_receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut file_watcher = notify::RecommendedWatcher::new(
             move |result: notify::Result<notify::Event>| {
@@ -1408,7 +1446,8 @@ impl Workspace {
             InputState::new(window, cx).placeholder(ui_text(&ui_language, "New environment…"))
         });
         let new_cookie_domain_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(ui_text(&ui_language, "Domain (e.g. api.example.com)"))
+            InputState::new(window, cx)
+                .placeholder(ui_text(&ui_language, "Domain (e.g. api.example.com)"))
         });
         let new_cookie_name_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(ui_text(&ui_language, "Cookie name"))
@@ -1419,7 +1458,8 @@ impl Workspace {
         let response_headers_filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder(ui_text(&ui_language, "Filter headers…"))
         });
-        cx.observe(&response_headers_filter, |_, _, cx| cx.notify()).detach();
+        cx.observe(&response_headers_filter, |_, _, cx| cx.notify())
+            .detach();
         let localhost_insecure_client =
             build_http_client(&settings, true).unwrap_or_else(|_| http_client.clone());
         let http_client = build_http_client(&settings, false).unwrap_or(http_client);
@@ -1776,12 +1816,7 @@ impl Workspace {
         }
     }
 
-    fn on_find_replace(
-        &mut self,
-        _: &FindReplace,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_find_replace(&mut self, _: &FindReplace, _: &mut Window, cx: &mut Context<Self>) {
         if !self.document_tab_is_active() {
             return;
         }
@@ -1828,7 +1863,10 @@ impl Workspace {
         } else {
             TabRef::Doc(self.active_document)
         };
-        let pos = order.iter().position(|entry| *entry == current).unwrap_or(0);
+        let pos = order
+            .iter()
+            .position(|entry| *entry == current)
+            .unwrap_or(0);
         let next = if forward {
             (pos + 1) % order.len()
         } else if pos == 0 {
@@ -1922,20 +1960,35 @@ impl Workspace {
         }
     }
 
-    fn on_show_shortcuts(&mut self, _: &ShowShortcuts, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_show_shortcuts(
+        &mut self,
+        _: &ShowShortcuts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.quick_jump_open = false;
         self.shortcuts_open = true;
         self.shortcuts_focus_handle.focus(window, cx);
         cx.notify();
     }
 
-    fn on_focus_editor_pane(&mut self, _: &FocusEditorPane, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_focus_editor_pane(
+        &mut self,
+        _: &FocusEditorPane,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.pane_layout = PaneLayout::Editor;
         self.status = "Editor focus enabled".to_string();
         cx.notify();
     }
 
-    fn on_focus_preview_pane(&mut self, _: &FocusPreviewPane, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_focus_preview_pane(
+        &mut self,
+        _: &FocusPreviewPane,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.pane_layout = PaneLayout::Preview;
         self.status = "Preview focus enabled".to_string();
         cx.notify();
@@ -1949,7 +2002,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn on_toggle_preview(&mut self, _: &TogglePreview, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_toggle_preview(
+        &mut self,
+        _: &TogglePreview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
         let (pane_layout, show_preview) = toggle_preview_layout(
             self.pane_layout,
@@ -2064,7 +2122,6 @@ impl Workspace {
         self.status = "Apiary — native OpenAPI editor, built with GPUI Kit".to_string();
         cx.notify();
     }
-
 }
 
 impl Render for Workspace {
@@ -2099,10 +2156,7 @@ impl Render for Workspace {
         let document = &self.documents[self.active_document];
         let title = document.title.clone();
         let dirty = document.dirty;
-        window.set_window_title(&format!(
-            "{title}{}",
-            if dirty { " •" } else { "" }
-        ));
+        window.set_window_title(&format!("{title}{}", if dirty { " •" } else { "" }));
         let document_id = document.id;
         let external_change = document.external_change;
         let is_swagger2 = document.is_swagger2;
@@ -2124,7 +2178,6 @@ impl Render for Workspace {
         let diagnostics_panel = self.render_problems_panel(&spec_diagnostics, cx);
 
         let editor_visible = self.pane_layout != PaneLayout::Preview;
-
 
         let shortcuts_overlay = self.render_shortcuts_overlay(cx);
         let quick_jump_overlay = self.render_quick_jump_overlay(cx);
@@ -2172,12 +2225,9 @@ impl Render for Workspace {
                     ),
             );
         let additional_window_border = match window.window_decorations() {
-            Decorations::Client { tiling } => (
-                !tiling.top,
-                !tiling.right,
-                !tiling.bottom,
-                !tiling.left,
-            ),
+            Decorations::Client { tiling } => {
+                (!tiling.top, !tiling.right, !tiling.bottom, !tiling.left)
+            }
             Decorations::Server => (false, false, false, false),
         };
         let settings_tab_content = if self.settings_tab_active {
@@ -2185,7 +2235,8 @@ impl Render for Workspace {
         } else {
             None
         };
-        let request_tab_content = if self.active_request_tab.is_some() && !self.settings_tab_active {
+        let request_tab_content = if self.active_request_tab.is_some() && !self.settings_tab_active
+        {
             Some(self.render_request_tab(window, cx))
         } else {
             None
@@ -2543,9 +2594,10 @@ impl Render for Workspace {
     }
 }
 
-
 pub(crate) use self::settings::{AppSettings, load_settings};
-use self::settings::{build_http_client, build_streaming_http_client, save_settings, settings_path};
+use self::settings::{
+    build_http_client, build_streaming_http_client, save_settings, settings_path,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StartupTarget {
@@ -2628,13 +2680,11 @@ use self::vim_keys::{VimBlockInsert, VimMessage, VimUndoState};
 
 #[cfg(test)]
 use gpui_kit::component::theme::ThemeMode;
+mod documents;
+mod requests;
+mod settings;
 #[cfg(test)]
 mod tests;
+mod views;
 mod vim_engine;
 mod vim_keys;
-mod requests;
-mod documents;
-mod settings;
-mod views;
-
-

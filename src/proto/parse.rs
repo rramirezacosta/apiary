@@ -3,11 +3,11 @@
 use std::path::{Path, PathBuf};
 
 use miette::Diagnostic as _;
+use prost_types::FileDescriptorSet;
+use protox::Compiler;
 use protox::file::{
     ChainFileResolver, File, FileResolver, GoogleFileResolver, IncludeFileResolver,
 };
-use prost_types::FileDescriptorSet;
-use protox::Compiler;
 
 use super::model::ProtoModel;
 
@@ -200,7 +200,11 @@ message HelloRequest { string name = 1; }
 message HelloReply { string message = 1; }
 "#;
         let analysis = analyze(source, None, &[]);
-        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
         let model = analysis.model.expect("model");
         assert_eq!(model.package, "demo.v1");
         assert_eq!(model.services.len(), 1);
@@ -253,9 +257,18 @@ import "common.proto";
 message UsesShared { common.Shared shared = 1; }
 "#;
         let analysis = analyze(source, None, &[directory.clone()]);
-        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
         let model = analysis.model.expect("model");
-        assert!(model.messages.iter().any(|message| message.name == "UsesShared"));
+        assert!(
+            model
+                .messages
+                .iter()
+                .any(|message| message.name == "UsesShared")
+        );
         std::fs::remove_dir_all(&directory).ok();
     }
 }

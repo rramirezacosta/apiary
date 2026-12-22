@@ -39,12 +39,8 @@ pub async fn call_unary(
     deadline: Option<Duration>,
 ) -> GrpcOutcome {
     let started = Instant::now();
-    let path = format!(
-        "/{}/{}",
-        method.parent_service().full_name(),
-        method.name()
-    )
-    .parse::<tonic::codegen::http::uri::PathAndQuery>();
+    let path = format!("/{}/{}", method.parent_service().full_name(), method.name())
+        .parse::<tonic::codegen::http::uri::PathAndQuery>();
     let path = match path {
         Ok(path) => path,
         Err(error) => {
@@ -80,7 +76,11 @@ pub async fn call_unary(
         );
     }
     match grpc
-        .unary(request, path, DynamicCodec::new(method.input(), method.output()))
+        .unary(
+            request,
+            path,
+            DynamicCodec::new(method.input(), method.output()),
+        )
         .await
     {
         Ok(response) => {
@@ -117,10 +117,14 @@ pub async fn call_server_streaming(
     grpc.ready()
         .await
         .map_err(|error| format!("Service was not ready: {error}"))?;
-    grpc.server_streaming(request, path, DynamicCodec::new(method.input(), method.output()))
-        .await
-        .map(|response| response.into_inner())
-        .map_err(format_status)
+    grpc.server_streaming(
+        request,
+        path,
+        DynamicCodec::new(method.input(), method.output()),
+    )
+    .await
+    .map(|response| response.into_inner())
+    .map_err(format_status)
 }
 
 /// Sends a stream of request messages and waits for the single response message.
@@ -145,10 +149,14 @@ where
     grpc.ready()
         .await
         .map_err(|error| format!("Service was not ready: {error}"))?;
-    grpc.client_streaming(request, path, DynamicCodec::new(method.input(), method.output()))
-        .await
-        .map(|response| response.into_inner())
-        .map_err(format_status)
+    grpc.client_streaming(
+        request,
+        path,
+        DynamicCodec::new(method.input(), method.output()),
+    )
+    .await
+    .map(|response| response.into_inner())
+    .map_err(format_status)
 }
 
 /// Opens a bidirectional call: request messages are streamed in, responses are streamed out.
@@ -173,13 +181,19 @@ where
     grpc.ready()
         .await
         .map_err(|error| format!("Service was not ready: {error}"))?;
-    grpc.streaming(request, path, DynamicCodec::new(method.input(), method.output()))
-        .await
-        .map(|response| response.into_inner())
-        .map_err(format_status)
+    grpc.streaming(
+        request,
+        path,
+        DynamicCodec::new(method.input(), method.output()),
+    )
+    .await
+    .map(|response| response.into_inner())
+    .map_err(format_status)
 }
 
-fn method_path(method: &MethodDescriptor) -> Result<tonic::codegen::http::uri::PathAndQuery, String> {
+fn method_path(
+    method: &MethodDescriptor,
+) -> Result<tonic::codegen::http::uri::PathAndQuery, String> {
     format!("/{}/{}", method.parent_service().full_name(), method.name())
         .parse()
         .map_err(|error| format!("Invalid method path: {error}"))
@@ -311,11 +325,9 @@ mod tests {
             use tonic::codegen::{Service, http};
             use tonic::transport::Server;
 
-            use crate::grpc::target::{connect, parse_target};
             use crate::grpc::codec::DynamicCodec;
-            use prost_reflect::{
-                DynamicMessage, MessageDescriptor, ReflectMessage as _, Value,
-            };
+            use crate::grpc::target::{connect, parse_target};
+            use prost_reflect::{DynamicMessage, MessageDescriptor, ReflectMessage as _, Value};
             use std::pin::Pin;
             use std::task::{Context, Poll};
 
@@ -399,7 +411,9 @@ service Greeter { rpc SayHello(HelloRequest) returns (HelloReply); }
 message HelloRequest { string name = 1; }
 message HelloReply { string message = 1; }
 "#;
-            let model = crate::proto::analyze(source, None, &[]).model.expect("model");
+            let model = crate::proto::analyze(source, None, &[])
+                .model
+                .expect("model");
             let method = model
                 .pool
                 .get_service_by_name("demo.Greeter")
@@ -459,8 +473,8 @@ message HelloReply { string message = 1; }
             use tonic::codegen::{Service, http};
             use tonic::transport::Server;
 
-            use crate::grpc::target::{connect, parse_target};
             use crate::grpc::codec::DynamicCodec;
+            use crate::grpc::target::{connect, parse_target};
 
             #[derive(Clone)]
             struct TestCounter {
@@ -477,16 +491,12 @@ message HelloReply { string message = 1; }
 
             impl tonic::server::ServerStreamingService<DynamicMessage> for CountService {
                 type Response = DynamicMessage;
-                type ResponseStream = tokio_stream::Iter<
-                    std::vec::IntoIter<Result<DynamicMessage, Status>>,
-                >;
+                type ResponseStream =
+                    tokio_stream::Iter<std::vec::IntoIter<Result<DynamicMessage, Status>>>;
                 type Future = Pin<
                     Box<
                         dyn std::future::Future<
-                                Output = Result<
-                                    tonic::Response<Self::ResponseStream>,
-                                    Status,
-                                >,
+                                Output = Result<tonic::Response<Self::ResponseStream>, Status>,
                             > + Send,
                     >,
                 >;
@@ -502,8 +512,7 @@ message HelloReply { string message = 1; }
                         let messages = (0..count)
                             .map(|index| {
                                 let mut reply = DynamicMessage::new(output.clone());
-                                let field =
-                                    reply.descriptor().get_field_by_name("index").unwrap();
+                                let field = reply.descriptor().get_field_by_name("index").unwrap();
                                 reply.set_field(&field, Value::I32(index));
                                 Ok(reply)
                             })
@@ -554,7 +563,9 @@ service Counter { rpc Count(CountRequest) returns (stream CountReply); }
 message CountRequest { int32 count = 1; }
 message CountReply { int32 index = 1; }
 "#;
-            let model = crate::proto::analyze(source, None, &[]).model.expect("model");
+            let model = crate::proto::analyze(source, None, &[])
+                .model
+                .expect("model");
             let method = model
                 .pool
                 .get_service_by_name("demo.Counter")
@@ -616,8 +627,8 @@ message CountReply { int32 index = 1; }
             use tonic::codegen::{Service, http};
             use tonic::transport::Server;
 
-            use crate::grpc::target::{connect, parse_target};
             use crate::grpc::codec::DynamicCodec;
+            use crate::grpc::target::{connect, parse_target};
 
             #[derive(Clone)]
             struct TestAggregator {
@@ -705,7 +716,9 @@ service Aggregator { rpc Sum(stream SumRequest) returns (SumReply); }
 message SumRequest { int32 value = 1; }
 message SumReply { int32 total = 1; }
 "#;
-            let model = crate::proto::analyze(source, None, &[]).model.expect("model");
+            let model = crate::proto::analyze(source, None, &[])
+                .model
+                .expect("model");
             let method = model
                 .pool
                 .get_service_by_name("demo.Aggregator")
@@ -837,7 +850,9 @@ package demo;
 service Chat { rpc Talk(stream ChatMessage) returns (stream ChatMessage); }
 message ChatMessage { string text = 1; }
 "#;
-            let model = crate::proto::analyze(source, None, &[]).model.expect("model");
+            let model = crate::proto::analyze(source, None, &[])
+                .model
+                .expect("model");
             let method = model
                 .pool
                 .get_service_by_name("demo.Chat")

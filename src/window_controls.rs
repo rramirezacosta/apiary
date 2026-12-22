@@ -75,7 +75,9 @@ pub(crate) struct WindowControlsLayout {
     pub(crate) order: Vec<WindowControl>,
 }
 
-pub(crate) fn default_window_controls_layout(position: WindowControlsPosition) -> WindowControlsLayout {
+pub(crate) fn default_window_controls_layout(
+    position: WindowControlsPosition,
+) -> WindowControlsLayout {
     let order = match position {
         WindowControlsPosition::Left => vec![
             WindowControl::Close,

@@ -64,13 +64,9 @@ pub async fn reflected_model(channel: &Channel, target_label: &str) -> Result<Pr
     let mut files: Vec<FileDescriptorProto> = Vec::new();
     let mut seen = HashSet::new();
     for service in &services {
-        let answer = reflection_request(
-            channel,
-            ReflectionRequest::FileContainingSymbol,
-            service,
-        )
-        .await
-        .map_err(|error| error.message)?;
+        let answer = reflection_request(channel, ReflectionRequest::FileContainingSymbol, service)
+            .await
+            .map_err(|error| error.message)?;
         let ReflectionAnswer::Files(raw) = answer else {
             continue;
         };
@@ -130,8 +126,7 @@ async fn reflection_request_v1(
     symbol: &str,
 ) -> Result<ReflectionAnswer, ReflectionError> {
     use reflection_v1::{
-        ServerReflectionRequest,
-        server_reflection_request::MessageRequest,
+        ServerReflectionRequest, server_reflection_request::MessageRequest,
         server_reflection_response::MessageResponse,
     };
     let message_request = match request {
@@ -160,7 +155,10 @@ async fn reflection_request_v1(
         })?;
     match response.message_response {
         Some(MessageResponse::ListServicesResponse(list)) => Ok(ReflectionAnswer::Services(
-            list.service.into_iter().map(|service| service.name).collect(),
+            list.service
+                .into_iter()
+                .map(|service| service.name)
+                .collect(),
         )),
         Some(MessageResponse::FileDescriptorResponse(files)) => {
             Ok(ReflectionAnswer::Files(files.file_descriptor_proto))
@@ -182,8 +180,7 @@ async fn reflection_request_v1alpha(
     symbol: &str,
 ) -> Result<ReflectionAnswer, ReflectionError> {
     use reflection_v1alpha::{
-        ServerReflectionRequest,
-        server_reflection_request::MessageRequest,
+        ServerReflectionRequest, server_reflection_request::MessageRequest,
         server_reflection_response::MessageResponse,
     };
     let message_request = match request {
@@ -212,7 +209,10 @@ async fn reflection_request_v1alpha(
         })?;
     match response.message_response {
         Some(MessageResponse::ListServicesResponse(list)) => Ok(ReflectionAnswer::Services(
-            list.service.into_iter().map(|service| service.name).collect(),
+            list.service
+                .into_iter()
+                .map(|service| service.name)
+                .collect(),
         )),
         Some(MessageResponse::FileDescriptorResponse(files)) => {
             Ok(ReflectionAnswer::Files(files.file_descriptor_proto))
@@ -296,7 +296,10 @@ message Hello { string name = 1; }
             let target = parse_target(&format!("http://{address}")).unwrap();
             let channel = connect(&target).await.unwrap();
             let services = list_services(&channel).await.expect("services");
-            assert!(services.contains(&"demo.Greeter".to_string()), "{services:?}");
+            assert!(
+                services.contains(&"demo.Greeter".to_string()),
+                "{services:?}"
+            );
 
             let model = reflected_model(&channel, "test").await.expect("model");
             assert!(

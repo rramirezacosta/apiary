@@ -63,13 +63,23 @@ fn render_schema(
     }
     let indent = "  ".repeat(depth.min(12));
     let reference = schema.get("$ref").and_then(Value::as_str);
-    let type_name = schema.get("type").and_then(Value::as_str).unwrap_or("object");
+    let type_name = schema
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("object");
     let mut details = type_name.to_string();
     if let Some(format) = schema.get("format").and_then(Value::as_str) {
         details.push_str(&format!(" ({format})"));
     }
     if let Some(values) = schema.get("enum").and_then(Value::as_array) {
-        details.push_str(&format!(" enum [{}]", values.iter().map(value_label).collect::<Vec<_>>().join(", ")));
+        details.push_str(&format!(
+            " enum [{}]",
+            values
+                .iter()
+                .map(value_label)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
     if let Some(default) = schema.get("default") {
         details.push_str(&format!(" default {}", value_label(default)));
@@ -87,7 +97,10 @@ fn render_schema(
             lines.push(format!("{indent}  (cycle omitted)"));
             return;
         }
-        let Some((_, target_schema)) = schemas.iter().find(|(schema_name, _)| schema_name == &target) else {
+        let Some((_, target_schema)) = schemas
+            .iter()
+            .find(|(schema_name, _)| schema_name == &target)
+        else {
             return;
         };
         if depth >= 8 {
@@ -110,8 +123,19 @@ fn render_schema(
         .unwrap_or_default();
     if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
         for (property, value) in properties {
-            let marker = if required.contains(&property.as_str()) { " *" } else { "" };
-            render_schema(&format!("{property}{marker}"), value, depth + 1, schemas, visited, lines);
+            let marker = if required.contains(&property.as_str()) {
+                " *"
+            } else {
+                ""
+            };
+            render_schema(
+                &format!("{property}{marker}"),
+                value,
+                depth + 1,
+                schemas,
+                visited,
+                lines,
+            );
         }
     }
     if let Some(items) = schema.get("items") {
@@ -120,7 +144,14 @@ fn render_schema(
     for composition in ["allOf", "oneOf", "anyOf"] {
         if let Some(compositions) = schema.get(composition).and_then(Value::as_array) {
             for (index, child) in compositions.iter().enumerate() {
-                render_schema(&format!("{composition}[{index}]"), child, depth + 1, schemas, visited, lines);
+                render_schema(
+                    &format!("{composition}[{index}]"),
+                    child,
+                    depth + 1,
+                    schemas,
+                    visited,
+                    lines,
+                );
             }
         }
     }
@@ -209,13 +240,17 @@ fn example_from_schema(
             if property.get("readOnly").and_then(Value::as_bool) == Some(true) {
                 continue;
             }
-            let value = example_from_schema(property, schemas, visited, depth + 1)
-                .unwrap_or(Value::Null);
+            let value =
+                example_from_schema(property, schemas, visited, depth + 1).unwrap_or(Value::Null);
             object.insert(name.clone(), value);
         }
         return Some(Value::Object(object));
     }
-    match schema.get("type").and_then(Value::as_str).unwrap_or("string") {
+    match schema
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("string")
+    {
         "object" => Some(Value::Object(serde_json::Map::new())),
         "array" => {
             let item = schema
@@ -262,10 +297,9 @@ pub fn format_example_for_media_type(
             _ => example_scalar_text(value),
         }
     } else if media_type.starts_with("text/") || media_type.contains("octet-stream") {
-        value
-            .as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()))
+        value.as_str().map(str::to_string).unwrap_or_else(|| {
+            serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+        })
     } else {
         serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
     }
@@ -336,8 +370,9 @@ fn example_scalar_text(value: &Value) -> String {
         .unwrap_or_else(|| value.to_string())
 }
 
-
 fn value_label(value: &Value) -> String {
-    value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string())
+    value
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| value.to_string())
 }
-

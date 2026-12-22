@@ -115,11 +115,7 @@ fn collect_json_rows(
         serde_json::Value::Array(items) => items.len(),
         _ => 0,
     };
-    let expanded = kind.is_container()
-        && state
-            .get(path.as_str())
-            .copied()
-            .unwrap_or(depth == 0);
+    let expanded = kind.is_container() && state.get(path.as_str()).copied().unwrap_or(depth == 0);
     let summary = if kind.is_container() {
         match (kind, expanded, child_count) {
             (_, _, 0) => "{}".to_string(),
@@ -226,66 +222,77 @@ impl Workspace {
         let mono = theme.mono_font_family.clone();
         let copy_label: SharedString = ui_text(&ui_language, "Copy").into();
 
-        let list = v_flex()
-            .w_full()
-            .children(rows.into_iter().map(|row| {
-                let JsonTreeRow {
-                    path,
-                    depth,
-                    key,
-                    is_index,
-                    kind,
-                    summary,
-                    expanded,
-                } = row;
-                let indent = depth as f32 * JSON_TREE_INDENT;
-                let key_color = if is_index { muted } else { theme.blue };
-                let value_color = kind.color(&theme);
-                let key_text = key.map(|key| {
-                    if is_index {
-                        key
-                    } else {
-                        format!("{key}:")
-                    }
-                });
-                let toggle_workspace = cx.entity();
-                let toggle_path = path.clone();
-                let toggle_next = !expanded;
-                let main: AnyElement = if kind.is_container() {
-                    let chevron = if expanded {
-                        assets::IconName::ChevronDown
-                    } else {
-                        assets::IconName::ChevronRight
-                    };
-                    clickable_row(
-                        format!("json-tree-toggle-{tab_id}-{path}"),
-                        key_text.clone().unwrap_or_else(|| "$".to_string()),
-                        &theme,
-                        None,
-                        move |_, cx| {
-                            let _ = toggle_workspace.update(cx, |this, cx| {
-                                if let Some(tab) = this
-                                    .request_tabs
-                                    .iter_mut()
-                                    .find(|tab| tab.id == tab_id)
-                                {
-                                    tab.json_tree_state
-                                        .insert(toggle_path.clone(), toggle_next);
-                                }
-                                cx.notify();
-                            });
-                        },
+        let list = v_flex().w_full().children(rows.into_iter().map(|row| {
+            let JsonTreeRow {
+                path,
+                depth,
+                key,
+                is_index,
+                kind,
+                summary,
+                expanded,
+            } = row;
+            let indent = depth as f32 * JSON_TREE_INDENT;
+            let key_color = if is_index { muted } else { theme.blue };
+            let value_color = kind.color(&theme);
+            let key_text = key.map(|key| if is_index { key } else { format!("{key}:") });
+            let toggle_workspace = cx.entity();
+            let toggle_path = path.clone();
+            let toggle_next = !expanded;
+            let main: AnyElement = if kind.is_container() {
+                let chevron = if expanded {
+                    assets::IconName::ChevronDown
+                } else {
+                    assets::IconName::ChevronRight
+                };
+                clickable_row(
+                    format!("json-tree-toggle-{tab_id}-{path}"),
+                    key_text.clone().unwrap_or_else(|| "$".to_string()),
+                    &theme,
+                    None,
+                    move |_, cx| {
+                        let _ = toggle_workspace.update(cx, |this, cx| {
+                            if let Some(tab) =
+                                this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+                            {
+                                tab.json_tree_state.insert(toggle_path.clone(), toggle_next);
+                            }
+                            cx.notify();
+                        });
+                    },
+                )
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_1()
+                .child(Icon::new(chevron).flex_none().xsmall().text_color(muted))
+                .when_some(key_text, |this, key| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .font_family(mono.clone())
+                            .text_sm()
+                            .text_color(key_color)
+                            .child(key),
                     )
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono.clone())
+                        .text_sm()
+                        .text_color(muted)
+                        .child(summary),
+                )
+                .into_any_element()
+            } else {
+                h_flex()
                     .flex_1()
                     .min_w_0()
                     .items_center()
                     .gap_1()
-                    .child(
-                        Icon::new(chevron)
-                            .flex_none()
-                            .xsmall()
-                            .text_color(muted),
-                    )
+                    .child(div().flex_none().w(px(12.)))
                     .when_some(key_text, |this, key| {
                         this.child(
                             div()
@@ -302,66 +309,39 @@ impl Workspace {
                             .truncate()
                             .font_family(mono.clone())
                             .text_sm()
-                            .text_color(muted)
+                            .text_color(value_color)
                             .child(summary),
                     )
                     .into_any_element()
-                } else {
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .gap_1()
-                        .child(div().flex_none().w(px(12.)))
-                        .when_some(key_text, |this, key| {
-                            this.child(
-                                div()
-                                    .flex_none()
-                                    .font_family(mono.clone())
-                                    .text_sm()
-                                    .text_color(key_color)
-                                    .child(key),
-                            )
-                        })
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(mono.clone())
-                                .text_sm()
-                                .text_color(value_color)
-                                .child(summary),
-                        )
-                        .into_any_element()
-                };
-                let copy_root = root.clone();
-                let copy_path = path.clone();
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap_1()
-                    .pl(px(indent))
-                    .pr_1()
-                    .py(px(row_padding))
-                    .rounded(radius)
-                    .hover(move |this| this.bg(hover))
-                    .child(main)
-                    .child(
-                        Button::new(format!("json-tree-copy-{tab_id}-{path}"))
-                            .icon(assets::IconName::Copy)
-                            .ghost()
-                            .xsmall()
-                            .tooltip(copy_label.clone())
-                            .accessibility_label(copy_label.clone())
-                            .on_click(move |_, _, app| {
-                                if let Some(value) = copy_root.pointer(&copy_path) {
-                                    let text = serde_json::to_string_pretty(value)
-                                        .unwrap_or_else(|_| value.to_string());
-                                    app.write_to_clipboard(ClipboardItem::new_string(text));
-                                }
-                            }),
-                    )
-            }));
+            };
+            let copy_root = root.clone();
+            let copy_path = path.clone();
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap_1()
+                .pl(px(indent))
+                .pr_1()
+                .py(px(row_padding))
+                .rounded(radius)
+                .hover(move |this| this.bg(hover))
+                .child(main)
+                .child(
+                    Button::new(format!("json-tree-copy-{tab_id}-{path}"))
+                        .icon(assets::IconName::Copy)
+                        .ghost()
+                        .xsmall()
+                        .tooltip(copy_label.clone())
+                        .accessibility_label(copy_label.clone())
+                        .on_click(move |_, _, app| {
+                            if let Some(value) = copy_root.pointer(&copy_path) {
+                                let text = serde_json::to_string_pretty(value)
+                                    .unwrap_or_else(|_| value.to_string());
+                                app.write_to_clipboard(ClipboardItem::new_string(text));
+                            }
+                        }),
+                )
+        }));
 
         v_flex()
             .w_full()
@@ -369,16 +349,11 @@ impl Workspace {
             .child(list)
             .when(truncated, |this| {
                 let count = JSON_TREE_MAX_ROWS.to_string();
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(ui_text_with(
-                            &ui_language,
-                            "Tree view truncated at {count} rows.",
-                            &[("{count}", &count)],
-                        )),
-                )
+                this.child(div().text_xs().text_color(muted).child(ui_text_with(
+                    &ui_language,
+                    "Tree view truncated at {count} rows.",
+                    &[("{count}", &count)],
+                )))
             })
             .into_any_element()
     }
@@ -389,15 +364,24 @@ mod tests {
     use std::collections::HashMap;
 
     use super::{
-        collect_json_rows, json_string_preview, push_pointer_segment, JsonTreeRow,
-        JSON_TREE_MAX_ROWS, JSON_TREE_STRING_PREVIEW,
+        JSON_TREE_MAX_ROWS, JSON_TREE_STRING_PREVIEW, JsonTreeRow, collect_json_rows,
+        json_string_preview, push_pointer_segment,
     };
 
     fn rows_for(value: serde_json::Value, state: &HashMap<String, bool>) -> Vec<JsonTreeRow> {
         let mut rows = Vec::new();
         let mut truncated = false;
         let mut path = String::new();
-        collect_json_rows(&value, &mut path, None, false, 0, state, &mut rows, &mut truncated);
+        collect_json_rows(
+            &value,
+            &mut path,
+            None,
+            false,
+            0,
+            state,
+            &mut rows,
+            &mut truncated,
+        );
         rows
     }
 

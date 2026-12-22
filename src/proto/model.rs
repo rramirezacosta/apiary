@@ -393,7 +393,8 @@ fn collect_message(
                 number: field.number.unwrap_or_default(),
                 type_label: field_type_label(field, pool),
                 description: comment(comments, &field_path),
-                optional: field.label() == Label::Optional && field.proto3_optional.unwrap_or(false),
+                optional: field.label() == Label::Optional
+                    && field.proto3_optional.unwrap_or(false),
             }
         })
         .collect();
@@ -540,10 +541,7 @@ pub(crate) fn kind_label(kind: &Kind) -> String {
 }
 
 /// Renders a message descriptor as a JSON-schema-like value for the preview schema tree.
-pub(crate) fn message_schema_value(
-    message: &MessageDescriptor,
-    depth: usize,
-) -> serde_json::Value {
+pub(crate) fn message_schema_value(message: &MessageDescriptor, depth: usize) -> serde_json::Value {
     use serde_json::json;
     if depth > 6 {
         return json!({"type": "object"});
