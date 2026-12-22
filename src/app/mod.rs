@@ -52,6 +52,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     api::{self, ApiInfo, AuthInput, Operation},
+    grpc,
     design::{breakpoint, chrome, motion, opacity, overlay, space, text as type_scale, welcome as welcome_layout},
     formats::{
         bundle_document_contents, convert_document, convert_swagger2_document, file_stem,
@@ -585,6 +586,15 @@ struct RequestHeaderRow {
     enabled: bool,
 }
 
+/// gRPC state layered on a request tab whose operation came from a `.proto` document.
+struct GrpcTabState {
+    method_path: String,
+    input_type: String,
+    output_type: String,
+    streaming_label: String,
+    outcome: Option<crate::grpc::GrpcOutcome>,
+}
+
 struct RequestTab {
     id: u64,
     document_id: u64,
@@ -628,6 +638,8 @@ struct RequestTab {
     sse_events: Vec<api::SseEvent>,
     sse_bytes: usize,
     sse_truncated: bool,
+    /// Set when the tab targets a gRPC method instead of an HTTP operation.
+    grpc: Option<GrpcTabState>,
     _subscriptions: Vec<Subscription>,
 }
 

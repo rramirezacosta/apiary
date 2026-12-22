@@ -14,7 +14,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> RequestTab {
         let mut subscriptions = Vec::new();
-        let server_placeholder = ui_text(&self.settings.ui_language, "Server URL override");
+        let is_grpc = operation.grpc.is_some();
+        let server_placeholder = ui_text(
+            &self.settings.ui_language,
+            if is_grpc {
+                "gRPC target (host:port)"
+            } else {
+                "Server URL override"
+            },
+        );
         let server_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(server_placeholder)
         });
@@ -45,8 +53,18 @@ impl Workspace {
             });
         }
 
-        let header_name_placeholder = ui_text(&self.settings.ui_language, "Header name");
-        let header_value_placeholder = ui_text(&self.settings.ui_language, "Header value");
+        let header_name_placeholder = ui_text(
+            &self.settings.ui_language,
+            if is_grpc { "Metadata key" } else { "Header name" },
+        );
+        let header_value_placeholder = ui_text(
+            &self.settings.ui_language,
+            if is_grpc {
+                "Metadata value"
+            } else {
+                "Header value"
+            },
+        );
         let header_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(header_name_placeholder));
         observe_request_input(&header_name_input, cx, &mut subscriptions);
@@ -64,8 +82,11 @@ impl Workspace {
             .as_ref()
             .map(|info| info.schemas.clone())
             .unwrap_or_default();
-        let content_type =
-            selected_request_content_type(&operation, &self.selected_content_type);
+        let content_type = if is_grpc {
+            "application/json".to_string()
+        } else {
+            selected_request_content_type(&operation, &self.selected_content_type)
+        };
         let form_rows = build_initial_form_rows(
             &operation,
             &content_type,
@@ -74,8 +95,23 @@ impl Workspace {
             cx,
             &mut subscriptions,
         );
-        let body_example =
-            request_body_example(&operation, &schemas, &content_type).unwrap_or_default();
+        let grpc = operation.grpc.as_ref().map(|grpc| GrpcTabState {
+            method_path: grpc.method_path.clone(),
+            input_type: grpc.input_type.clone(),
+            output_type: grpc.output_type.clone(),
+            streaming_label: grpc.streaming_label.clone(),
+            outcome: None,
+        });
+        let body_example = if let Some(grpc) = &grpc {
+            self.documents[document_position]
+                .proto_model
+                .as_ref()
+                .and_then(|model| model.message(&grpc.input_type))
+                .map(|message| proto::example_json(&message))
+                .unwrap_or_default()
+        } else {
+            request_body_example(&operation, &schemas, &content_type).unwrap_or_default()
+        };
         let body_language = if content_type.contains("yaml") {
             "yaml"
         } else {
@@ -236,6 +272,7 @@ impl Workspace {
             sse_events: Vec::new(),
             sse_bytes: 0,
             sse_truncated: false,
+            grpc,
             _subscriptions: subscriptions,
         }
     }
@@ -957,6 +994,10 @@ impl Workspace {
         let Some(tab_position) = self.request_tabs.iter().position(|tab| tab.id == tab_id) else {
             return;
         };
+        if self.request_tabs[tab_position].grpc.is_some() {
+            self.send_grpc_request_tab(tab_id, cx);
+            return;
+        }
         let resolved = self.request_tab_operation(&self.request_tabs[tab_position]);
         let Some((operation_index, operation, api_info)) = resolved else {
             let msg = ui_text(
@@ -1777,6 +1818,227 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Sends a unary gRPC request for a tab whose operation came from a `.proto` document.
+    pub(super) fn send_grpc_request_tab(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(tab_position) = self.request_tabs.iter().position(|tab| tab.id == tab_id) else {
+            return;
+        };
+        let resolved = self.request_tab_operation(&self.request_tabs[tab_position]);
+        let Some((_, operation, _)) = resolved else {
+            let msg = ui_text(
+                &self.settings.ui_language,
+                "This operation is no longer in the document. Close this tab and reopen Try it out.",
+            );
+            self.request_tabs[tab_position].request_validation_message = msg.clone();
+            self.request_validation_message = msg;
+            cx.notify();
+            return;
+        };
+        let Some(grpc_meta) = operation.grpc.clone() else {
+            return;
+        };
+        let document_id = self.request_tabs[tab_position].document_id;
+        let env_vars = self.active_env_variables();
+
+        let method = self
+            .documents
+            .iter()
+            .find(|document| document.id == document_id)
+            .and_then(|document| document.proto_model.as_ref())
+            .and_then(|model| {
+                let (service_name, method_name) = grpc_meta.method_path.split_once('/')?;
+                model
+                    .pool
+                    .get_service_by_name(service_name)?
+                    .methods()
+                    .find(|method| method.name() == method_name)
+            });
+        let Some(method) = method else {
+            let msg = ui_text(
+                &self.settings.ui_language,
+                "The gRPC method is no longer in the document. Close this tab and reopen Try it out.",
+            );
+            self.request_tabs[tab_position].request_validation_message = msg.clone();
+            self.request_validation_message = msg;
+            cx.notify();
+            return;
+        };
+
+        let (body_text, server_text, metadata_rows, auth_mode, auth_name, bearer_value) = {
+            let tab = &self.request_tabs[tab_position];
+            (
+                api::substitute_env_vars(&tab.body_input.read(cx).value(), &env_vars),
+                api::substitute_env_vars(&tab.server_input.read(cx).value(), &env_vars),
+                tab.headers
+                    .iter()
+                    .filter(|row| row.enabled)
+                    .filter_map(|row| {
+                        let name = row.name_input.read(cx).value().trim().to_string();
+                        (!name.is_empty()).then(|| {
+                            (
+                                name,
+                                api::substitute_env_vars(
+                                    &row.value_input.read(cx).value(),
+                                    &env_vars,
+                                ),
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+                tab.auth_mode.clone(),
+                tab.auth_name_input.read(cx).value().trim().to_string(),
+                api::substitute_env_vars(&tab.bearer_input.read(cx).value(), &env_vars),
+            )
+        };
+
+        let message = match proto::message_from_json(method.input(), &body_text) {
+            Ok(message) => message,
+            Err(error) => {
+                let msg = format!("Request message is not valid: {error}");
+                self.request_tabs[tab_position].request_validation_message = msg.clone();
+                self.request_validation_message = msg;
+                cx.notify();
+                return;
+            }
+        };
+
+        let target = match grpc::parse_target(&server_text) {
+            Ok(target) => target,
+            Err(error) => {
+                self.request_tabs[tab_position].request_validation_message = error.clone();
+                self.request_validation_message = error;
+                cx.notify();
+                return;
+            }
+        };
+
+        let mut metadata = metadata_rows;
+        match auth_mode_value(&auth_mode) {
+            "bearer" if !bearer_value.is_empty() => metadata.push((
+                "authorization".to_string(),
+                format!("Bearer {bearer_value}"),
+            )),
+            "basic" if !bearer_value.is_empty() => {
+                use base64::Engine as _;
+                metadata.push((
+                    "authorization".to_string(),
+                    format!(
+                        "Basic {}",
+                        base64::engine::general_purpose::STANDARD.encode(bearer_value.as_bytes())
+                    ),
+                ));
+            }
+            "header" if !bearer_value.is_empty() => metadata.push((
+                if auth_name.is_empty() {
+                    "x-api-key".to_string()
+                } else {
+                    auth_name
+                },
+                bearer_value,
+            )),
+            _ => {}
+        }
+
+        let generation = {
+            let tab = &mut self.request_tabs[tab_position];
+            tab.request_validation_message.clear();
+            tab.request_result = ui_text(&self.settings.ui_language, "Waiting for server response…");
+            tab.raw_response_body.clear();
+            tab.json_tree_state.clear();
+            tab.contract_report = None;
+            tab.response_section = RequestResponseSection::Response;
+            tab.request_generation += 1;
+            if let Some(old_task) = tab.active_request.take() {
+                old_task.abort();
+            }
+            tab.request_generation
+        };
+        let authority = target.authority.clone();
+        self.status = ui_text_with(
+            &self.settings.ui_language,
+            "Sending gRPC request to {target}…",
+            &[("{target}", &authority)],
+        );
+        let deadline = Duration::from_secs(self.settings.request_timeout_seconds);
+        let (tx, mut rx) =
+            tokio::sync::mpsc::unbounded_channel::<Result<grpc::GrpcOutcome, String>>();
+        let request_task = self.runtime.spawn(async move {
+            let result = async {
+                let channel = grpc::connect(&target).await?;
+                Ok::<_, String>(grpc::call_unary(
+                    channel,
+                    method,
+                    message,
+                    metadata,
+                    Some(deadline),
+                )
+                .await)
+            }
+            .await;
+            let _ = tx.send(result);
+        });
+        self.request_tabs[tab_position].active_request = Some(request_task);
+
+        let workspace = cx.entity();
+        cx.spawn(async move |_, cx| {
+            if let Some(result) = rx.recv().await {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    let Some(tab) = workspace.request_tabs.iter_mut().find(|tab| {
+                        tab.id == tab_id && tab.request_generation == generation
+                    }) else {
+                        return;
+                    };
+                    tab.active_request = None;
+                    match result {
+                        Ok(outcome) => {
+                            tab.request_result = format_grpc_outcome(&outcome);
+                            tab.raw_response_body = outcome
+                                .messages
+                                .iter()
+                                .filter_map(|message| proto::message_to_json(message).ok())
+                                .collect::<Vec<_>>()
+                                .join("\n\n");
+                            let status_name = outcome.status_name.clone();
+                            if let Some(grpc) = tab.grpc.as_mut() {
+                                grpc.outcome = Some(outcome);
+                            }
+                            workspace.status = if tab
+                                .grpc
+                                .as_ref()
+                                .and_then(|grpc| grpc.outcome.as_ref())
+                                .is_some_and(grpc::GrpcOutcome::is_ok)
+                            {
+                                ui_text_with(
+                                    &workspace.settings.ui_language,
+                                    "gRPC request completed with status {status}",
+                                    &[("{status}", &status_name)],
+                                )
+                            } else {
+                                ui_text_with(
+                                    &workspace.settings.ui_language,
+                                    "gRPC request failed with status {status}",
+                                    &[("{status}", &status_name)],
+                                )
+                            };
+                        }
+                        Err(error) => {
+                            tab.request_result = ui_text_with(
+                                &workspace.settings.ui_language,
+                                "Request failed: {error}",
+                                &[("{error}", &error)],
+                            );
+                            workspace.status =
+                                ui_text(&workspace.settings.ui_language, "Request failed");
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn cancel_request_tab(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
             && let Some(task) = tab.active_request.take()
@@ -1806,6 +2068,27 @@ impl Workspace {
         let Some(tab) = self.request_tabs.iter().find(|tab| tab.id == tab_id) else {
             return Vec::new();
         };
+        if let Some(grpc) = &tab.grpc {
+            let target = tab.server_input.read(cx).value().trim().to_string();
+            let target = if target.is_empty() {
+                "<host:port>".to_string()
+            } else {
+                target
+            };
+            let plaintext = if target.starts_with("https://") || target.starts_with("grpcs://") {
+                ""
+            } else {
+                "-plaintext "
+            };
+            let body = tab.body_input.read(cx).value().replace('\'', "'\\''");
+            return vec![(
+                "grpcurl",
+                format!(
+                    "grpcurl {plaintext}-d '{body}' {target} {}",
+                    grpc.method_path
+                ),
+            )];
+        }
         let Some(document) = self.documents.iter().find(|doc| doc.id == tab.document_id) else {
             return Vec::new();
         };
@@ -2262,6 +2545,35 @@ impl Workspace {
     }
 }
 
+/// Renders a gRPC outcome as the response-tab transcript: status line, metadata and messages.
+fn format_grpc_outcome(outcome: &grpc::GrpcOutcome) -> String {
+    let mut text = format!(
+        "GRPC {} {} · {} ms",
+        outcome.status_code,
+        outcome.status_name,
+        outcome.elapsed.as_millis()
+    );
+    if !outcome.status_message.is_empty() {
+        text.push_str(" · ");
+        text.push_str(&outcome.status_message);
+    }
+    if !outcome.metadata.is_empty() {
+        text.push('\n');
+        for (name, value) in &outcome.metadata {
+            text.push_str(&format!("{name}: {value}\n"));
+        }
+    }
+    text.push('\n');
+    for message in &outcome.messages {
+        text.push_str(
+            &proto::message_to_json(message)
+                .unwrap_or_else(|error| format!("<could not render message: {error}>")),
+        );
+        text.push_str("\n\n");
+    }
+    text.trim_end().to_string()
+}
+
 fn build_initial_form_rows(
     operation: &Operation,
     content_type: &str,
@@ -2334,4 +2646,26 @@ fn build_initial_form_rows(
     }
 
     rows
+}
+
+#[cfg(test)]
+mod grpc_tests {
+    use std::time::Duration;
+
+    use super::{format_grpc_outcome, grpc};
+
+    #[test]
+    fn formats_grpc_outcomes_with_status_metadata_and_messages() {
+        let outcome = grpc::GrpcOutcome {
+            messages: Vec::new(),
+            status_code: 0,
+            status_name: "OK".to_string(),
+            status_message: String::new(),
+            metadata: vec![("content-type".to_string(), "application/grpc".to_string())],
+            elapsed: Duration::from_millis(12),
+        };
+        let text = format_grpc_outcome(&outcome);
+        assert!(text.starts_with("GRPC 0 OK · 12 ms"), "{text}");
+        assert!(text.contains("content-type: application/grpc"), "{text}");
+    }
 }
