@@ -468,15 +468,19 @@ impl Workspace {
         if self.welcome_screen {
             self.render_welcome_screen(window, cx)
         } else {
-            let save_label = if save_state == SaveButtonState::Saved {
-                ui_text(&ui_language, "Saved")
-            } else {
-                ui_text(&ui_language, "Save")
-            };
-            let save_tooltip = if save_state == SaveButtonState::Saved {
-                ui_text(&ui_language, "No unsaved changes")
-            } else {
-                ui_text(&ui_language, "Save API document")
+            let (save_label, save_tooltip) = match save_state {
+                SaveButtonState::Saved => (
+                    ui_text(&ui_language, "Saved"),
+                    ui_text(&ui_language, "No unsaved changes"),
+                ),
+                SaveButtonState::Dirty => (
+                    ui_text(&ui_language, "Save"),
+                    ui_text(&ui_language, "Save API document"),
+                ),
+                SaveButtonState::Actionable => (
+                    ui_text(&ui_language, "Save As…"),
+                    ui_text(&ui_language, "Save API document"),
+                ),
             };
             let save_button = toolbar_button(
                 "editor-save",
@@ -486,7 +490,8 @@ impl Workspace {
                     assets::IconName::Save
                 },
                 save_label.clone(),
-                show_labels || save_state == SaveButtonState::Dirty,
+                show_labels
+                    || (save_state == SaveButtonState::Dirty && !overflow_editor_toolbar),
                 save_label,
                 save_tooltip.clone(),
                 cx.listener(|this, _, window, cx| {
@@ -740,32 +745,69 @@ impl Workspace {
                 }),
             )
             .tooltip_with_action(preview_action, &TogglePreview, Some(WORKSPACE_CONTEXT));
-            let cursor_breadcrumb = self.active().and_then(|document| {
+            let cursor_breadcrumb = self.active().map(|document| {
                 let editor_state = document.editor.read(cx);
                 let cursor_line = editor_state.cursor_position().line as usize;
-                find_symbol_at_line_with_locations(
-                    &editor_state.value(),
-                    cursor_line,
-                    &document.spec_locations,
+                (
+                    find_symbol_at_line_with_locations(
+                        &editor_state.value(),
+                        cursor_line,
+                        &document.spec_locations,
+                    ),
+                    document.title.clone(),
                 )
             });
-            let breadcrumb_bar = cursor_breadcrumb.map(|symbol| {
+            let breadcrumb_bar = cursor_breadcrumb.map(|(symbol, document_title)| {
                 let (badge, trail) = match symbol {
-                    OpenApiSymbolAtLine::Operation { method, path } => (
+                    Some(OpenApiSymbolAtLine::Operation { method, path }) => (
                         Some(method_badge(&method, cx.theme())),
-                        format!("paths › {path}"),
+                        vec!["paths".to_string(), path],
                     ),
-                    OpenApiSymbolAtLine::Schema { name } => (
+                    Some(OpenApiSymbolAtLine::Schema { name }) => (
                         None,
-                        format!("components › schemas › {name}"),
+                        vec!["components".to_string(), "schemas".to_string(), name],
                     ),
+                    // Not on a symbol: keep the row (and its height) stable and
+                    // fall back to the document title.
+                    None => (None, vec![document_title]),
                 };
                 let mono_font = cx.theme().mono_font_family.clone();
                 let muted_foreground = cx.theme().muted_foreground;
+                let foreground = cx.theme().foreground;
                 let border = cx.theme().border;
                 let bg = cx.theme().background;
                 let hover_bg = cx.theme().list_hover;
                 let ws = workspace_entity.clone();
+                let segment_count = trail.len();
+                let mut trail_row = h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1()
+                    .font_family(mono_font)
+                    .text_xs();
+                for (index, segment) in trail.into_iter().enumerate() {
+                    if index > 0 {
+                        trail_row = trail_row.child(
+                            div()
+                                .flex_none()
+                                .text_color(muted_foreground)
+                                .child("›"),
+                        );
+                    }
+                    let is_last = index + 1 == segment_count;
+                    trail_row = trail_row.child(
+                        div()
+                            .when(is_last, |this| this.flex_1().min_w_0().truncate())
+                            .when(!is_last, |this| this.flex_none())
+                            .text_color(if is_last {
+                                foreground
+                            } else {
+                                muted_foreground
+                            })
+                            .child(segment),
+                    );
+                }
                 clickable_row(
                     "editor-breadcrumb-bar",
                     ui_text(&ui_language, "Quick jump"),
@@ -779,7 +821,7 @@ impl Workspace {
                 )
                 .w_full()
                 .flex_none()
-                .h(px(24.))
+                .h(px(chrome::BREADCRUMB))
                 .items_center()
                 .gap_1p5()
                 .px(px(space::MD))
@@ -787,16 +829,7 @@ impl Workspace {
                 .border_color(border.opacity(opacity::BORDER_SUBTLE))
                 .bg(bg)
                 .when_some(badge, |this, b| this.child(b))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(mono_font)
-                        .text_xs()
-                        .text_color(muted_foreground)
-                        .child(trail),
-                )
+                .child(trail_row)
             });
             v_flex()
                 .size_full()
@@ -813,7 +846,7 @@ impl Workspace {
                             this.gap(px(space::XS)).px(px(space::SM))
                         })
                         .border_b_1()
-                        .border_color(cx.theme().border)
+                        .border_color(cx.theme().border.opacity(opacity::BORDER_SUBTLE))
                         .bg(cx.theme().muted)
                         .role(Role::Toolbar)
                         .aria_label(ui_text(&ui_language, "Document actions"))

@@ -1918,7 +1918,79 @@ fn renders_workspace_snapshots_inner() {
         ThemePreset::VscodeDark,
         &runtime,
         &client,
-        load_sample,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            if let Some(document) = workspace.documents.get_mut(workspace.active_document) {
+                document.validation_state = super::ValidationState::Problems;
+                document.spec_diagnostics = vec![spec::Diagnostic {
+                    severity: spec::Severity::Error,
+                    message: "Missing required property `info`".to_string(),
+                    pointer: Some("/info".to_string()),
+                    range: spec::SourceRange {
+                        start_line: 0,
+                        start_column: 0,
+                        end_line: 0,
+                        end_column: 12,
+                    },
+                }];
+            }
+        },
+    );
+
+    // Breadcrumb on a symbol line (operation trail + method badge).
+    capture(
+        &mut cx,
+        "editor-toolbar-breadcrumb-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            let (line, editor) = {
+                let document = &workspace.documents[workspace.active_document];
+                let line = document
+                    .spec_locations
+                    .iter()
+                    .find(|(pointer, _)| pointer.starts_with("/paths/"))
+                    .map(|(_, range)| range.start_line as usize)
+                    .unwrap_or(0);
+                (line, document.editor.clone())
+            };
+            let position = gpui_kit::base::input::Position::new(line as u32, 0);
+            editor.update(cx, |state, cx| {
+                state.set_cursor_position(position, window, cx);
+            });
+        },
+    );
+
+    // Unsaved edits: Save is emphasized and labeled.
+    capture(
+        &mut cx,
+        "editor-toolbar-dirty-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            if let Some(document) = workspace.documents.get_mut(workspace.active_document) {
+                document.dirty = true;
+            }
+        },
+    );
+
+    // Untitled document: Save routes to Save As, so the control says so.
+    capture(
+        &mut cx,
+        "editor-toolbar-untitled-nord-light",
+        (1440., 900.),
+        ThemePreset::NordLight,
+        &runtime,
+        &client,
+        |workspace, _, _| {
+            workspace.welcome_screen = false;
+        },
     );
 
     // Compact title bar with many tabs: pills tighten and the strip
