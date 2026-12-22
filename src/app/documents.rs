@@ -43,15 +43,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.welcome_screen = false;
-        if let Some(path) = path.as_ref() {
-            if let Some(index) = self
+        if let Some(path) = path.as_ref()
+            && let Some(index) = self
                 .documents
                 .iter()
                 .position(|document| document.path.as_ref() == Some(path))
-            {
-                self.active_document = index;
-                return;
-            }
+        {
+            self.active_document = index;
+            return;
         }
 
         let id = self.next_document_id;
@@ -75,9 +74,14 @@ impl Workspace {
                 })
                 .folding(true)
                 .default_value(contents);
-            state.lsp_mut().definition_provider = Some(Rc::new(OpenApiDefinitionProvider));
-            state.lsp_mut().completion_provider = Some(Rc::new(OpenApiCompletionProvider));
-            state.lsp_mut().hover_provider = Some(Rc::new(OpenApiHoverProvider));
+            if language == "proto" {
+                state.lsp_mut().completion_provider = Some(Rc::new(ProtoCompletionProvider));
+                state.lsp_mut().hover_provider = Some(Rc::new(ProtoHoverProvider));
+            } else {
+                state.lsp_mut().definition_provider = Some(Rc::new(OpenApiDefinitionProvider));
+                state.lsp_mut().completion_provider = Some(Rc::new(OpenApiCompletionProvider));
+                state.lsp_mut().hover_provider = Some(Rc::new(OpenApiHoverProvider));
+            }
             state
                 .lsp_mut()
                 .code_action_providers
@@ -86,7 +90,8 @@ impl Workspace {
         });
         let subscription = cx.subscribe(&editor, move |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                if let Some(document) = this.documents.iter_mut().find(|document| document.id == id) {
+                if let Some(document) = this.documents.iter_mut().find(|document| document.id == id)
+                {
                     document.dirty = true;
                 }
                 this.persist_drafts(cx);
@@ -132,6 +137,8 @@ impl Workspace {
             spec_document: None,
             api_info: None,
             operations: Vec::new(),
+            proto_model: None,
+            reflected: false,
             selected_operation: 0,
             expanded_operations: HashSet::new(),
             collapsed_tags: HashSet::new(),
@@ -165,7 +172,9 @@ impl Workspace {
     }
 
     pub(super) fn watch_path(&mut self, path: &Path) {
-        let Some(directory) = path.parent().filter(|directory| !directory.as_os_str().is_empty())
+        let Some(directory) = path
+            .parent()
+            .filter(|directory| !directory.as_os_str().is_empty())
         else {
             return;
         };
@@ -173,18 +182,18 @@ impl Workspace {
         if !self.watched_directories.insert(directory.clone()) {
             return;
         }
-        if let Some(watcher) = self.file_watcher.as_mut() {
-            if let Err(error) = watcher.watch(&directory, notify::RecursiveMode::NonRecursive) {
-                self.watched_directories.remove(&directory);
-                self.status = ui_text_with(
-                    &self.settings.ui_language,
-                    "Could not watch {directory}: {error}",
-                    &[
-                        ("{directory}", &directory.display().to_string()),
-                        ("{error}", &error.to_string()),
-                    ],
-                );
-            }
+        if let Some(watcher) = self.file_watcher.as_mut()
+            && let Err(error) = watcher.watch(&directory, notify::RecursiveMode::NonRecursive)
+        {
+            self.watched_directories.remove(&directory);
+            self.status = ui_text_with(
+                &self.settings.ui_language,
+                "Could not watch {directory}: {error}",
+                &[
+                    ("{directory}", &directory.display().to_string()),
+                    ("{error}", &error.to_string()),
+                ],
+            );
         }
     }
 
@@ -197,8 +206,10 @@ impl Workspace {
         let generation = self.draft_save_generation;
         let workspace = cx.entity();
         cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(Duration::from_millis(400)).await;
-            let _ = workspace.update(cx, |workspace, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            workspace.update(cx, |workspace, cx| {
                 if workspace.draft_save_generation == generation {
                     workspace.persist_drafts_now(cx);
                 }
@@ -297,7 +308,11 @@ impl Workspace {
             state.set_value(contents.clone(), window, cx);
             state.set_highlighter(language, cx);
         });
-        if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id) {
+        if let Some(document) = self
+            .documents
+            .iter_mut()
+            .find(|document| document.id == document_id)
+        {
             document.language = language;
             document.saved_contents = contents;
             document.dirty = false;
@@ -319,7 +334,10 @@ impl Workspace {
         diagnostics: Vec<Diagnostic>,
         cx: &mut Context<Self>,
     ) {
-        let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
+        let Some(document) = self
+            .documents
+            .iter_mut()
+            .find(|document| document.id == document_id)
         else {
             return;
         };
@@ -340,10 +358,18 @@ impl Workspace {
         fetch_remote_refs: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
+        let Some(document) = self
+            .documents
+            .iter_mut()
+            .find(|document| document.id == document_id)
         else {
             return;
         };
+        // Reflected documents are descriptor-backed; the editor text is only a placeholder.
+        if document.reflected {
+            document.validation_state = ValidationState::Valid;
+            return;
+        }
         document.validation_generation += 1;
         document.validation_state = ValidationState::Pending;
         let generation = document.validation_generation;
@@ -354,11 +380,16 @@ impl Workspace {
             Format::Yaml
         };
         let path = document.path.clone();
-        let validation_limit = self.settings.validation_limit_mb.saturating_mul(1024 * 1024);
+        let is_proto = document.language == "proto";
+        let validation_limit = self
+            .settings
+            .validation_limit_mb
+            .saturating_mul(1024 * 1024);
         if source.len() > validation_limit {
             document.validation_state = ValidationState::Skipped;
             document.spec_document = None;
             document.api_info = None;
+            document.proto_model = None;
             document.operations.clear();
             document.spec_diagnostics.clear();
             document.spec_locations.clear();
@@ -371,10 +402,41 @@ impl Workspace {
             cx.notify();
             return;
         }
+        if is_proto {
+            let include_paths = self.proto_include_paths();
+            let runtime = self.runtime.clone();
+            let workspace = cx.entity();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                let result = runtime
+                    .spawn_blocking(move || {
+                        proto::analyze(&source, path.as_deref(), &include_paths)
+                    })
+                    .await;
+                match result {
+                    Ok(analysis) => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.apply_proto_analysis(document_id, generation, analysis, cx);
+                        });
+                    }
+                    Err(_) => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.clear_validation_pending(document_id, generation, cx);
+                        });
+                    }
+                }
+            })
+            .detach();
+            return;
+        }
         let runtime = self.runtime.clone();
         let workspace = cx.entity();
         cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(Duration::from_millis(350)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(350))
+                .await;
             let result = runtime
                 .spawn_blocking(move || {
                     spec::analyze(&source, format, path.as_deref(), fetch_remote_refs)
@@ -382,12 +444,12 @@ impl Workspace {
                 .await;
             match result {
                 Ok(analysis) => {
-                    let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.update(cx, |workspace, cx| {
                         workspace.apply_analysis(document_id, generation, analysis, cx);
                     });
                 }
                 Err(_) => {
-                    let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.update(cx, |workspace, cx| {
                         workspace.clear_validation_pending(document_id, generation, cx);
                     });
                 }
@@ -404,7 +466,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let (diagnostics, problem_count) = {
-            let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
+            let Some(document) = self
+                .documents
+                .iter_mut()
+                .find(|document| document.id == document_id)
             else {
                 return;
             };
@@ -442,8 +507,13 @@ impl Workspace {
             document.selected_operation = document
                 .selected_operation
                 .min(document.operations.len().saturating_sub(1));
-            document.expanded_operations.retain(|index| *index < document.operations.len());
-            if !document.expanded_operations.contains(&document.selected_operation) {
+            document
+                .expanded_operations
+                .retain(|index| *index < document.operations.len());
+            if !document
+                .expanded_operations
+                .contains(&document.selected_operation)
+            {
                 document.try_it_open = false;
             }
             document.spec_document = analysis.document;
@@ -455,17 +525,17 @@ impl Workspace {
                     let range = Position::new(
                         diagnostic.range.start_line.try_into().unwrap_or(u32::MAX),
                         diagnostic.range.start_column.try_into().unwrap_or(u32::MAX),
-                    )..Position::new(
-                        diagnostic.range.end_line.try_into().unwrap_or(u32::MAX),
-                        diagnostic.range.end_column.try_into().unwrap_or(u32::MAX),
-                    );
+                    )
+                        ..Position::new(
+                            diagnostic.range.end_line.try_into().unwrap_or(u32::MAX),
+                            diagnostic.range.end_column.try_into().unwrap_or(u32::MAX),
+                        );
                     let severity = match diagnostic.severity {
                         spec::Severity::Error => DiagnosticSeverity::Error,
                         spec::Severity::Warning => DiagnosticSeverity::Warning,
                         spec::Severity::Info => DiagnosticSeverity::Info,
                     };
-                    Diagnostic::new(range, diagnostic.message.clone())
-                        .with_severity(severity)
+                    Diagnostic::new(range, diagnostic.message.clone()).with_severity(severity)
                 })
                 .collect::<Vec<_>>();
             (diagnostics, document.spec_diagnostics.len())
@@ -497,9 +567,7 @@ impl Workspace {
         {
             if let Some((_, _, index, summary)) = operation_updates
                 .iter()
-                .find(|(method, path, _, _)| {
-                    method == &tab.method && path == &tab.operation_path
-                })
+                .find(|(method, path, _, _)| method == &tab.method && path == &tab.operation_path)
             {
                 tab.operation_index = *index;
                 tab.summary = summary.clone();
@@ -512,6 +580,106 @@ impl Workspace {
             ui_text_with(
                 &self.settings.ui_language,
                 "OpenAPI validation found {count} problem(s)",
+                &[("{count}", &problem_count.to_string())],
+            )
+        };
+        cx.notify();
+    }
+
+    /// Extra include roots for protobuf imports, on top of the document's own directory.
+    fn proto_include_paths(&self) -> Vec<PathBuf> {
+        self.settings.proto_include_paths.clone()
+    }
+
+    pub(super) fn apply_proto_analysis(
+        &mut self,
+        document_id: u64,
+        generation: u64,
+        analysis: proto::Analysis,
+        cx: &mut Context<Self>,
+    ) {
+        let (diagnostics, problem_count) = {
+            let Some(document) = self
+                .documents
+                .iter_mut()
+                .find(|document| document.id == document_id)
+            else {
+                return;
+            };
+            if document.validation_generation != generation || document.reflected {
+                return;
+            }
+            document.validation_state = if analysis.diagnostics.is_empty() {
+                ValidationState::Valid
+            } else {
+                ValidationState::Problems
+            };
+            document.proto_model = analysis.model;
+            document.api_info = document.proto_model.as_ref().map(proto::preview_api_info);
+            document.operations = document
+                .proto_model
+                .as_ref()
+                .map(proto::preview_operations)
+                .unwrap_or_default();
+            document.selected_operation = document
+                .selected_operation
+                .min(document.operations.len().saturating_sub(1));
+            document
+                .expanded_operations
+                .retain(|index| *index < document.operations.len());
+            document.spec_document = None;
+            document.spec_diagnostics.clear();
+            document.spec_locations = document
+                .proto_model
+                .as_ref()
+                .map(|model| {
+                    model
+                        .locations
+                        .iter()
+                        .map(|(name, (line, column))| {
+                            (
+                                format!("grpc:{name}"),
+                                spec::SourceRange {
+                                    start_line: *line,
+                                    start_column: *column,
+                                    end_line: *line,
+                                    end_column: column + 1,
+                                },
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            document.is_swagger2 = false;
+            let diagnostics = analysis
+                .diagnostics
+                .iter()
+                .map(|diagnostic| {
+                    let range = Position::new(
+                        diagnostic.range.start_line.try_into().unwrap_or(u32::MAX),
+                        diagnostic.range.start_column.try_into().unwrap_or(u32::MAX),
+                    )
+                        ..Position::new(
+                            diagnostic.range.end_line.try_into().unwrap_or(u32::MAX),
+                            diagnostic.range.end_column.try_into().unwrap_or(u32::MAX),
+                        );
+                    let severity = match diagnostic.severity {
+                        proto::Severity::Error => DiagnosticSeverity::Error,
+                        proto::Severity::Warning => DiagnosticSeverity::Warning,
+                        proto::Severity::Info => DiagnosticSeverity::Info,
+                    };
+                    Diagnostic::new(range, diagnostic.message.clone()).with_severity(severity)
+                })
+                .collect::<Vec<_>>();
+            (diagnostics, analysis.diagnostics.len())
+        };
+        self.set_document_diagnostics(document_id, diagnostics, cx);
+        self.status = if problem_count == 0 {
+            ui_text(&self.settings.ui_language, "Protobuf document is valid")
+        } else {
+            ui_text_with(
+                &self.settings.ui_language,
+                "Protobuf validation found {count} problem(s)",
                 &[("{count}", &problem_count.to_string())],
             )
         };
@@ -536,9 +704,14 @@ impl Workspace {
     }
 
     pub(super) fn validate_active(&mut self, fetch_remote_refs: bool, cx: &mut Context<Self>) {
-        if let Some(document_id) = self.active().map(|document| document.id) {
+        if let Some((document_id, is_proto)) = self
+            .active()
+            .map(|document| (document.id, document.language == "proto"))
+        {
             self.schedule_validation(document_id, fetch_remote_refs, cx);
-            self.status = if fetch_remote_refs {
+            self.status = if is_proto {
+                ui_text(&self.settings.ui_language, "Validating protobuf document…")
+            } else if fetch_remote_refs {
                 "Validating, including remote references…".to_string()
             } else {
                 "Validating OpenAPI document…".to_string()
@@ -547,8 +720,16 @@ impl Workspace {
         }
     }
 
-    pub(super) fn toggle_operation(&mut self, document_id: u64, index: usize, cx: &mut Context<Self>) {
-        if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
+    pub(super) fn toggle_operation(
+        &mut self,
+        document_id: u64,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(document) = self
+            .documents
+            .iter_mut()
+            .find(|document| document.id == document_id)
         {
             if document.expanded_operations.remove(&index) {
                 if document.selected_operation == index {
@@ -567,30 +748,43 @@ impl Workspace {
     }
 
     pub(super) fn toggle_tag(&mut self, document_id: u64, tag: &str, cx: &mut Context<Self>) {
-        if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
+        if let Some(document) = self
+            .documents
+            .iter_mut()
+            .find(|document| document.id == document_id)
+            && !document.collapsed_tags.remove(tag)
         {
-            if !document.collapsed_tags.remove(tag) {
-                document.collapsed_tags.insert(tag.to_string());
-            }
+            document.collapsed_tags.insert(tag.to_string());
         }
         cx.notify();
     }
 
     pub(super) fn show_more_schemas(&mut self, document_id: u64, cx: &mut Context<Self>) {
-        if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
+        if let Some(document) = self
+            .documents
+            .iter_mut()
+            .find(|document| document.id == document_id)
         {
-            document.schema_display_limit =
-                document.schema_display_limit.saturating_add(SCHEMA_PAGE_SIZE);
+            document.schema_display_limit = document
+                .schema_display_limit
+                .saturating_add(SCHEMA_PAGE_SIZE);
         }
         cx.notify();
     }
 
-    pub(super) fn toggle_schema_node(&mut self, document_id: u64, node_key: String, cx: &mut Context<Self>) {
-        if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id)
+    pub(super) fn toggle_schema_node(
+        &mut self,
+        document_id: u64,
+        node_key: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(document) = self
+            .documents
+            .iter_mut()
+            .find(|document| document.id == document_id)
+            && !document.collapsed_schema_nodes.remove(&node_key)
         {
-            if !document.collapsed_schema_nodes.remove(&node_key) {
-                document.collapsed_schema_nodes.insert(node_key);
-            }
+            document.collapsed_schema_nodes.insert(node_key);
         }
         cx.notify();
     }
@@ -636,14 +830,14 @@ impl Workspace {
                 self.method_filter.clear();
                 self.deprecated_only = false;
                 self.preview_section = PreviewSection::Endpoints;
-                if let Some(document) = self.documents.get_mut(document_index) {
-                    if let Some(operation) = document.operations.get(operation_index) {
-                        let tag = operation.tag.clone();
-                        document.selected_operation = operation_index;
-                        document.expanded_operations.insert(operation_index);
-                        document.collapsed_tags.remove(&tag);
-                        document.try_it_open = false;
-                    }
+                if let Some(document) = self.documents.get_mut(document_index)
+                    && let Some(operation) = document.operations.get(operation_index)
+                {
+                    let tag = operation.tag.clone();
+                    document.selected_operation = operation_index;
+                    document.expanded_operations.insert(operation_index);
+                    document.collapsed_tags.remove(&tag);
+                    document.try_it_open = false;
                 }
                 self.request_preview_scroll(PreviewScrollTarget::Operation(operation_index));
             }
@@ -660,10 +854,11 @@ impl Workspace {
                 {
                     document.collapsed_schemas.remove(&name);
                     if let Some(pos) = document.api_info.as_ref().and_then(|info| {
-                        info.schemas.iter().position(|(candidate, _)| candidate == &name)
+                        info.schemas
+                            .iter()
+                            .position(|(candidate, _)| candidate == &name)
                     }) {
-                        document.schema_display_limit =
-                            document.schema_display_limit.max(pos + 1);
+                        document.schema_display_limit = document.schema_display_limit.max(pos + 1);
                     }
                 }
                 self.request_preview_scroll(PreviewScrollTarget::Schema(name));
@@ -689,13 +884,23 @@ impl Workspace {
         };
         let editor = self.documents[document_index].editor.clone();
         let locations = self.documents[document_index].spec_locations.clone();
+        let is_proto = self.documents[document_index].language == "proto";
         let source = editor.read(cx).value().to_string();
         let method_lower = method.to_ascii_lowercase();
-        let location = find_line_for_pointer_with_locations(
-            &source,
-            &["paths", path, &method_lower],
-            &locations,
-        )
+        let location = if is_proto {
+            locations
+                .get(&format!("grpc:{path}"))
+                .map(|range| (range.start_line, range.start_column))
+        } else {
+            None
+        }
+        .or_else(|| {
+            find_line_for_pointer_with_locations(
+                &source,
+                &["paths", path, &method_lower],
+                &locations,
+            )
+        })
         .or_else(|| {
             find_line_for_pointer_with_locations(
                 &source,
@@ -756,12 +961,19 @@ impl Workspace {
         };
         let editor = self.documents[document_index].editor.clone();
         let locations = self.documents[document_index].spec_locations.clone();
+        let is_proto = self.documents[document_index].language == "proto";
         let source = editor.read(cx).value().to_string();
-        if let Some((line, column)) = find_line_for_pointer_with_locations(
-            &source,
-            &["components", "schemas", schema_name],
-            &locations,
-        ) {
+        let proto_location = is_proto
+            .then(|| locations.get(&format!("grpc:{schema_name}")))
+            .flatten()
+            .map(|range| (range.start_line, range.start_column));
+        if let Some((line, column)) = proto_location.or_else(|| {
+            find_line_for_pointer_with_locations(
+                &source,
+                &["components", "schemas", schema_name],
+                &locations,
+            )
+        }) {
             let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
             if self.pane_layout == PaneLayout::Preview {
                 self.pane_layout = if narrow_window {
@@ -787,10 +999,7 @@ impl Workspace {
             self.status = ui_text_with(
                 &self.settings.ui_language,
                 "Jumped to schema {name} (line {line})",
-                &[
-                    ("{name}", schema_name),
-                    ("{line}", &(line + 1).to_string()),
-                ],
+                &[("{name}", schema_name), ("{line}", &(line + 1).to_string())],
             );
             cx.notify();
         }
@@ -815,6 +1024,59 @@ impl Workspace {
             .read(cx)
             .value()
             .to_string();
+        if self.documents[document_index].language == "proto" {
+            // The nearest declaration above the cursor drives the preview.
+            let nearest = locations
+                .iter()
+                .filter_map(|(key, range)| {
+                    key.strip_prefix("grpc:")
+                        .map(|name| (range.start_line, name.to_string()))
+                })
+                .filter(|(start_line, _)| *start_line <= line)
+                .max_by_key(|(start_line, _)| *start_line);
+            let Some((_, name)) = nearest else {
+                return;
+            };
+            let operation_index =
+                self.documents[document_index]
+                    .operations
+                    .iter()
+                    .position(|operation| {
+                        operation
+                            .grpc
+                            .as_ref()
+                            .is_some_and(|grpc| grpc.method_path == name)
+                            || operation.tag == name
+                    });
+            if let Some(operation_index) = operation_index {
+                let tag = self.documents[document_index].operations[operation_index]
+                    .tag
+                    .clone();
+                self.preview_section = PreviewSection::Endpoints;
+                let document = &mut self.documents[document_index];
+                document.selected_operation = operation_index;
+                document.expanded_operations.insert(operation_index);
+                document.collapsed_tags.remove(&tag);
+                self.request_preview_scroll(PreviewScrollTarget::Operation(operation_index));
+            } else if let Some(schema_position) = self.documents[document_index]
+                .api_info
+                .as_ref()
+                .and_then(|info| {
+                    info.schemas
+                        .iter()
+                        .position(|(candidate, _)| candidate == &name)
+                })
+            {
+                self.preview_section = PreviewSection::Schemas;
+                self.focused_schema = Some(name.clone());
+                let document = &mut self.documents[document_index];
+                document.collapsed_schemas.remove(&name);
+                document.schema_display_limit =
+                    document.schema_display_limit.max(schema_position + 1);
+                self.request_preview_scroll(PreviewScrollTarget::Schema(name));
+            }
+            return;
+        }
         match find_symbol_at_line_with_locations(&source, line, &locations) {
             Some(OpenApiSymbolAtLine::Operation { path, method }) => {
                 if let Some(op_index) = self.documents[document_index]
@@ -834,14 +1096,15 @@ impl Workspace {
                 }
             }
             Some(OpenApiSymbolAtLine::Schema { name }) => {
-                let schema_pos = self.documents[document_index]
-                    .api_info
-                    .as_ref()
-                    .and_then(|info| {
-                        info.schemas
-                            .iter()
-                            .position(|(candidate, _)| candidate == &name)
-                    });
+                let schema_pos =
+                    self.documents[document_index]
+                        .api_info
+                        .as_ref()
+                        .and_then(|info| {
+                            info.schemas
+                                .iter()
+                                .position(|(candidate, _)| candidate == &name)
+                        });
                 if let Some(pos) = schema_pos {
                     self.preview_section = PreviewSection::Schemas;
                     self.focused_schema = Some(name.clone());
@@ -870,14 +1133,24 @@ impl Workspace {
                 name: current_schema,
             });
         }
-        let Some(document_index) = self.documents.iter().position(|document| document.id == document_id)
+        let Some(document_index) = self
+            .documents
+            .iter()
+            .position(|document| document.id == document_id)
         else {
             return;
         };
-        let Some((tag, method, path)) = self.documents[document_index]
-            .operations
-            .get(index)
-            .map(|operation| (operation.tag.clone(), operation.method.clone(), operation.path.clone()))
+        let Some((tag, method, path)) =
+            self.documents[document_index]
+                .operations
+                .get(index)
+                .map(|operation| {
+                    (
+                        operation.tag.clone(),
+                        operation.method.clone(),
+                        operation.path.clone(),
+                    )
+                })
         else {
             return;
         };
@@ -943,7 +1216,11 @@ impl Workspace {
         });
         self.preview_section = PreviewSection::Schemas;
         self.focused_schema = Some(target.clone());
-        if let Some(document) = self.documents.iter_mut().find(|document| document.id == document_id) {
+        if let Some(document) = self
+            .documents
+            .iter_mut()
+            .find(|document| document.id == document_id)
+        {
             document.collapsed_schemas.remove(&target);
             if let Some(pos) = document.api_info.as_ref().and_then(|info| {
                 info.schemas
@@ -962,7 +1239,7 @@ impl Workspace {
         cx.notify();
     }
 
-// ---- next extracted chunk ----
+    // ---- next extracted chunk ----
     pub(super) fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let contents = match fs::read_to_string(path) {
             Ok(contents) => contents,
@@ -1004,7 +1281,7 @@ impl Workspace {
 
     pub(super) fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("OpenAPI and Swagger", &["yaml", "yml", "json"])
+            .add_filter("API documents", &["yaml", "yml", "json", "proto"])
             .pick_file()
         {
             self.open_path(&path, window, cx);
@@ -1032,7 +1309,7 @@ impl Workspace {
             .map(|document| format!("{}.{}", file_stem(&document.title), document.language))
             .unwrap_or_else(|| "openapi.yaml".to_string());
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("OpenAPI and Swagger", &["yaml", "yml", "json"])
+            .add_filter("API documents", &["yaml", "yml", "json", "proto"])
             .set_file_name(file_name)
             .save_file()
         {
@@ -1052,7 +1329,8 @@ impl Workspace {
             return false;
         };
         let contents = document.editor.read(cx).value().to_string();
-        let saved = match atomic_write(&path, contents.as_bytes()) {
+
+        match atomic_write(&path, contents.as_bytes()) {
             Ok(()) => {
                 let language = language_for_path(&path, "");
                 let Some(document) = self.documents.get_mut(self.active_document) else {
@@ -1068,7 +1346,9 @@ impl Workspace {
                 document.saved_contents = contents;
                 document.dirty = false;
                 document.external_change = false;
-                document.editor.update(cx, |state, cx| state.set_highlighter(language, cx));
+                document
+                    .editor
+                    .update(cx, |state, cx| state.set_highlighter(language, cx));
                 self.add_recent_file(path.clone());
                 self.watch_path(&path);
                 self.status = ui_text_with(
@@ -1093,8 +1373,7 @@ impl Workspace {
                 cx.notify();
                 false
             }
-        };
-        saved
+        }
     }
 
     pub(super) fn export(&mut self, target: &'static str, cx: &mut Context<Self>) {
@@ -1137,7 +1416,12 @@ impl Workspace {
         }
     }
 
-    pub(super) fn convert_active(&mut self, target: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn convert_active(
+        &mut self,
+        target: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(document) = self.active() else {
             return;
         };
@@ -1176,11 +1460,37 @@ impl Workspace {
         let Some(document) = self.active() else {
             return;
         };
+        if document.reflected {
+            return;
+        }
         let language = document.language;
         let editor = document.editor.clone();
         let source = editor.read(cx).value().to_string();
         let indent_size = self.settings.indent_size;
         let had_yaml_comments = language == "yaml" && has_yaml_comments(&source);
+        if language == "proto" {
+            if document.proto_model.is_none() {
+                self.status = ui_text(
+                    &self.settings.ui_language,
+                    "Fix the protobuf errors before formatting",
+                );
+                cx.notify();
+                return;
+            }
+            let formatted = proto::format_source(&source, indent_size as usize);
+            if formatted == source {
+                self.status = ui_text(&self.settings.ui_language, "Document is already formatted");
+            } else {
+                editor.update(cx, |state, cx| state.replace_all(formatted, window, cx));
+                if let Some(document) = self.documents.get_mut(self.active_document) {
+                    document.dirty = true;
+                }
+                self.persist_drafts(cx);
+                self.status = ui_text(&self.settings.ui_language, "Formatted document");
+            }
+            cx.notify();
+            return;
+        }
         match format_document_contents_with_indent(&source, language, indent_size)
             .or_else(|| convert_document(&source, language))
         {
@@ -1313,6 +1623,10 @@ impl Workspace {
     }
 
     pub(super) fn open_url_string(&mut self, url: String, cx: &mut Context<Self>) {
+        if url.starts_with("grpc://") || url.starts_with("grpcs://") {
+            self.connect_grpc_target(url, cx);
+            return;
+        }
         let safe_url = api::safe_url_for_display(&url);
         self.status = ui_text_with(
             &self.settings.ui_language,
@@ -1334,7 +1648,8 @@ impl Workspace {
                     .map_err(format_reqwest_error)?
                     .error_for_status()
                     .map_err(format_reqwest_error)?;
-                let (contents, truncated) = read_bounded_response(response, URL_IMPORT_RESPONSE_LIMIT).await?;
+                let (contents, truncated) =
+                    read_bounded_response(response, URL_IMPORT_RESPONSE_LIMIT).await?;
                 if truncated {
                     return Err("URL response exceeds the 5 MiB import limit".to_string());
                 }
@@ -1354,13 +1669,17 @@ impl Workspace {
                             .ok()
                             .and_then(|url| {
                                 url.path_segments()
-                                    .and_then(|segments| segments.filter(|segment| !segment.is_empty()).next_back())
+                                    .and_then(|mut segments| {
+                                        segments.rfind(|segment| !segment.is_empty())
+                                    })
                                     .map(str::to_string)
                             })
                             .filter(|title| title != "%3CREDACTED%3E")
                             .unwrap_or_else(|| "remote-spec.yaml".to_string());
                         let language = language_for_path(Path::new(&title), &contents);
-                        workspace.pending_documents.push((title, None, contents, language));
+                        workspace
+                            .pending_documents
+                            .push((title, None, contents, language));
                         workspace.status = ui_text_with(
                             &workspace.settings.ui_language,
                             "Opened {url}",
@@ -1380,6 +1699,92 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Connects to a gRPC server and opens its reflected services as a browsable document.
+    pub(super) fn connect_grpc_target(&mut self, input: String, cx: &mut Context<Self>) {
+        let input = api::substitute_env_vars(&input, &self.active_env_variables());
+        let target = match grpc::parse_target(&input) {
+            Ok(target) => target,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
+        };
+        let label = target.uri();
+        self.status = ui_text_with(
+            &self.settings.ui_language,
+            "Connecting to {target}…",
+            &[("{target}", &label)],
+        );
+        cx.notify();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let task_target = target.clone();
+        self.runtime.spawn(async move {
+            let result = async {
+                let channel = grpc::connect(&task_target).await?;
+                grpc::reflected_model(&channel, &task_target.uri()).await
+            }
+            .await;
+            let _ = sender.send(result);
+        });
+        let entity = cx.entity();
+        cx.spawn(async move |_, cx| {
+            if let Ok(result) = receiver.await {
+                entity.update(cx, |workspace, cx| match result {
+                    Ok(model) => {
+                        workspace
+                            .pending_reflected_documents
+                            .push((format!("gRPC {label}"), model));
+                        workspace.status = ui_text_with(
+                            &workspace.settings.ui_language,
+                            "Discovered gRPC services at {target}",
+                            &[("{target}", &label)],
+                        );
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        workspace.status = ui_text_with(
+                            &workspace.settings.ui_language,
+                            "Could not connect to gRPC server: {error}",
+                            &[("{error}", &error)],
+                        );
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Adds a read-only document whose preview comes from reflected descriptors.
+    pub(super) fn add_reflected_document(
+        &mut self,
+        title: String,
+        model: ProtoModel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let contents = format!(
+            "// gRPC descriptors reflected from {title}.\n// Browse the services in the API preview; request tabs talk to the server.\n"
+        );
+        self.add_document(title, None, contents, "proto", window, cx);
+        let Some(document) = self.documents.last_mut() else {
+            return;
+        };
+        document.reflected = true;
+        document.validation_state = ValidationState::Valid;
+        document.api_info = Some(proto::preview_api_info(&model));
+        document.operations = proto::preview_operations(&model);
+        document.proto_model = Some(model);
+        document.spec_document = None;
+        document.spec_diagnostics.clear();
+        document.spec_locations.clear();
+        document.is_swagger2 = false;
+        let document_id = document.id;
+        self.set_document_diagnostics(document_id, Vec::new(), cx);
+        cx.notify();
     }
 
     pub(super) fn open_url_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1415,10 +1820,8 @@ impl Workspace {
                     let empty = workspace.update(cx, |workspace, cx| {
                         let value = workspace.url_input.read(cx).value().trim().to_string();
                         if value.is_empty() {
-                            let message = ui_text(
-                                &workspace.settings.ui_language,
-                                "Enter a URL to open",
-                            );
+                            let message =
+                                ui_text(&workspace.settings.ui_language, "Enter a URL to open");
                             workspace.status = message.clone();
                             cx.notify();
                             Some(message)
@@ -1442,16 +1845,10 @@ impl Workspace {
                     let cancel_label = ui_text(&dialog_language, "Cancel");
                     let open_label = ui_text(&dialog_language, "Open");
                     DialogFooter::new()
+                        .child(DialogClose::new().trigger(move |button| button.label(cancel_label)))
                         .child(
-                            DialogClose::new()
-                                .trigger(move |button| button.label(cancel_label)),
-                        )
-                        .child(
-                            DialogAction::new().child(
-                                Button::new("submit-open-url")
-                                    .primary()
-                                    .label(open_label),
-                            ),
+                            DialogAction::new()
+                                .child(Button::new("submit-open-url").primary().label(open_label)),
                         )
                 })
         });
@@ -1571,8 +1968,12 @@ impl Workspace {
     ) -> Result<(), String> {
         let parsed = api::parse_curl(raw)?;
         let yaml = api::curl_to_openapi_yaml(&parsed);
-        let title = format!("{} {}.yaml", parsed.method, parsed.path.trim_start_matches('/'))
-            .replace(" .yaml", " root.yaml");
+        let title = format!(
+            "{} {}.yaml",
+            parsed.method,
+            parsed.path.trim_start_matches('/')
+        )
+        .replace(" .yaml", " root.yaml");
         self.add_document(title, None, yaml.clone(), "yaml", window, cx);
         let Some(doc_index) = self.documents.len().checked_sub(1) else {
             return Err("Could not create document".to_string());
@@ -1636,8 +2037,10 @@ impl Workspace {
                 let mut header_rows = Vec::new();
                 let mut new_subs = Vec::new();
                 for (name, value) in &parsed.headers {
-                    let name_input = cx.new(|cx| InputState::new(window, cx).default_value(name.clone()));
-                    let value_input = cx.new(|cx| InputState::new(window, cx).default_value(value.clone()));
+                    let name_input =
+                        cx.new(|cx| InputState::new(window, cx).default_value(name.clone()));
+                    let value_input =
+                        cx.new(|cx| InputState::new(window, cx).default_value(value.clone()));
                     observe_request_input(&name_input, cx, &mut new_subs);
                     observe_request_input(&value_input, cx, &mut new_subs);
                     header_rows.push(RequestHeaderRow {
@@ -1832,10 +2235,7 @@ impl Workspace {
                 })
                 .footer(
                     DialogFooter::new()
-                        .child(
-                            DialogClose::new()
-                                .trigger(move |button| button.label(cancel_label)),
-                        )
+                        .child(DialogClose::new().trigger(move |button| button.label(cancel_label)))
                         .child(
                             Button::new("discard-document")
                                 .danger()
@@ -1913,7 +2313,11 @@ impl Workspace {
         active_id: u64,
         cx: &mut Context<Self>,
     ) {
-        let Some(active_index) = self.documents.iter().position(|document| document.id == active_id) else {
+        let Some(active_index) = self
+            .documents
+            .iter()
+            .position(|document| document.id == active_id)
+        else {
             return;
         };
         let mut keep_after_close = keep_ids;
@@ -1986,7 +2390,11 @@ impl Workspace {
     }
 
     pub(super) fn close_tabs_to_right(&mut self, document_id: u64, cx: &mut Context<Self>) {
-        let Some(index) = self.documents.iter().position(|document| document.id == document_id) else {
+        let Some(index) = self
+            .documents
+            .iter()
+            .position(|document| document.id == document_id)
+        else {
             return;
         };
         let keep_ids = self.documents[..=index]
@@ -2012,7 +2420,7 @@ impl Workspace {
         save_settings(&self.settings);
     }
 
-// ---- next extracted chunk ----
+    // ---- next extracted chunk ----
     pub(super) fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.add_document(
             "Untitled API".to_string(),
@@ -2024,5 +2432,4 @@ impl Workspace {
         );
         self.status = "Created new document".to_string();
     }
-
 }

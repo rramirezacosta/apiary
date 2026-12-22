@@ -1,16 +1,15 @@
-use super::{
-    append_bounded_chunk, atomic_write, auth_field_placeholders, auth_mode_label,
-    auth_mode_value, format_reqwest_error, is_preview_visible,
-    parameter_seed_value, relative_history_time, request_parameter_value,
-    request_url_preview, sample_stats, should_send_escape_to_vim, toggle_preview_layout,
-    utc_date_from_timestamp, AppSettings, PaneLayout, RequestHistoryEntry, SettingsFeedback,
-    EDITOR_FONT_SIZE_MIN, EDITOR_LINE_SPACING_MAX, SAMPLE_DOCUMENT,
-};
+use super::documents::{SaveButtonState, save_button_state};
 use super::settings::{
     accumulate_zoom_scroll_delta, bounded_setting_value, build_http_client,
     build_streaming_http_client, normalize_settings, step_editor_font_size,
 };
-use super::documents::{save_button_state, SaveButtonState};
+use super::{
+    AppSettings, EDITOR_FONT_SIZE_MIN, EDITOR_LINE_SPACING_MAX, PaneLayout, RequestHistoryEntry,
+    SAMPLE_DOCUMENT, SettingsFeedback, append_bounded_chunk, atomic_write, auth_field_placeholders,
+    auth_mode_label, auth_mode_value, format_reqwest_error, is_preview_visible,
+    parameter_seed_value, relative_history_time, request_parameter_value, request_url_preview,
+    sample_stats, should_send_escape_to_vim, toggle_preview_layout, utc_date_from_timestamp,
+};
 use crate::api::Operation;
 use crate::formats::{
     convert_document, format_document_code_action, format_document_contents, language_for_path,
@@ -19,20 +18,24 @@ use crate::i18n::ui_text;
 use crate::openapi_lsp::find_openapi_definition;
 use crate::response::{parse_response, split_request_result};
 use crate::spec::{self, Format};
-use crate::theme::{vscode_dark_theme_config, vscode_light_theme_config, ThemePreset};
+use crate::theme::{ThemePreset, vscode_dark_theme_config, vscode_light_theme_config};
 use crate::ui::{
-    example_language, form_example_highlights, json_example_highlights, request_body_media_types,
-    response_body_preview, selected_request_content_type, visible_schema_tree_lines,
-    xml_example_highlights, ExampleLanguage, RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
+    ExampleLanguage, RESPONSE_BODY_PREVIEW_CHAR_LIMIT, example_language, form_example_highlights,
+    json_example_highlights, request_body_media_types, response_body_preview,
+    selected_request_content_type, visible_schema_tree_lines, xml_example_highlights,
 };
 use crate::window_controls::{
+    TabCloseButtonPosition, WindowControl, WindowControlsLayout, WindowControlsPosition,
     default_window_controls_layout, gnome_button_layout, kde_button_layout,
-    resolve_tab_close_position, resolve_window_controls_layout, TabCloseButtonPosition,
-    WindowControl, WindowControlsLayout, WindowControlsPosition,
+    resolve_tab_close_position, resolve_window_controls_layout,
 };
 use gpui_kit::component::theme::Theme;
-use gpui_kit::{point, px, Hsla, ScrollDelta, TouchPhase};
-use std::{fs, path::Path, time::{SystemTime, UNIX_EPOCH}};
+use gpui_kit::{Hsla, ScrollDelta, TouchPhase, point, px};
+use std::{
+    fs,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 #[test]
 fn save_button_stays_actionable_whenever_save_would_do_real_work() {
@@ -106,8 +109,14 @@ fn app_settings_keep_defaults_for_older_files_and_round_trip_preferences() {
     assert_eq!(legacy.editor_font_size, 14);
     assert_eq!(legacy.editor_line_spacing_percent, 150);
     assert_eq!(legacy.ui_language, "en");
-    assert_eq!(ui_text("es", "Show line numbers"), "Mostrar números de línea");
-    assert_eq!(ui_text("es", "Copy response body"), "Copiar cuerpo de la respuesta");
+    assert_eq!(
+        ui_text("es", "Show line numbers"),
+        "Mostrar números de línea"
+    );
+    assert_eq!(
+        ui_text("es", "Copy response body"),
+        "Copiar cuerpo de la respuesta"
+    );
     assert_eq!(ui_text("es", "Settings"), "Configuración");
     assert_eq!(ui_text("es", "Enabled"), "Activado");
     assert_eq!(ui_text("es", "Disabled"), "Desactivado");
@@ -142,7 +151,10 @@ fn editor_typography_settings_are_bounded_and_reject_non_numbers() {
         ..AppSettings::default()
     });
     assert_eq!(settings.editor_font_size, EDITOR_FONT_SIZE_MIN);
-    assert_eq!(settings.editor_line_spacing_percent, EDITOR_LINE_SPACING_MAX);
+    assert_eq!(
+        settings.editor_line_spacing_percent,
+        EDITOR_LINE_SPACING_MAX
+    );
 }
 
 #[test]
@@ -175,53 +187,97 @@ fn ctrl_wheel_scroll_delta_accumulates_pixels_and_steps_lines() {
 
     // Discrete line ticks step immediately.
     assert_eq!(
-        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Lines(point(0.0, 1.0)), TouchPhase::Moved),
+        accumulate_zoom_scroll_delta(
+            &mut accum,
+            ScrollDelta::Lines(point(0.0, 1.0)),
+            TouchPhase::Moved
+        ),
         1
     );
     assert_eq!(
-        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Lines(point(0.0, -1.0)), TouchPhase::Moved),
+        accumulate_zoom_scroll_delta(
+            &mut accum,
+            ScrollDelta::Lines(point(0.0, -1.0)),
+            TouchPhase::Moved
+        ),
         -1
     );
     assert_eq!(
-        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Lines(point(1.0, 0.0)), TouchPhase::Moved),
+        accumulate_zoom_scroll_delta(
+            &mut accum,
+            ScrollDelta::Lines(point(1.0, 0.0)),
+            TouchPhase::Moved
+        ),
         0
     );
 
     // High-resolution pixel deltas accumulate until threshold.
     assert_eq!(
-        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(12.0))), TouchPhase::Moved),
+        accumulate_zoom_scroll_delta(
+            &mut accum,
+            ScrollDelta::Pixels(point(px(0.0), px(12.0))),
+            TouchPhase::Moved
+        ),
         0
     );
     assert_eq!(
-        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(12.0))), TouchPhase::Moved),
+        accumulate_zoom_scroll_delta(
+            &mut accum,
+            ScrollDelta::Pixels(point(px(0.0), px(12.0))),
+            TouchPhase::Moved
+        ),
         1
     );
 
     // Direction reversal resets prior partial accumulation.
     assert_eq!(
-        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(15.0))), TouchPhase::Moved),
+        accumulate_zoom_scroll_delta(
+            &mut accum,
+            ScrollDelta::Pixels(point(px(0.0), px(15.0))),
+            TouchPhase::Moved
+        ),
         0
     );
     assert_eq!(
-        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(-15.0))), TouchPhase::Moved),
+        accumulate_zoom_scroll_delta(
+            &mut accum,
+            ScrollDelta::Pixels(point(px(0.0), px(-15.0))),
+            TouchPhase::Moved
+        ),
         0
     );
     assert_eq!(
-        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(-10.0))), TouchPhase::Moved),
+        accumulate_zoom_scroll_delta(
+            &mut accum,
+            ScrollDelta::Pixels(point(px(0.0), px(-10.0))),
+            TouchPhase::Moved
+        ),
         -1
     );
 
     // Gesture end resets partial accumulation.
     assert_eq!(
-        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(20.0))), TouchPhase::Moved),
+        accumulate_zoom_scroll_delta(
+            &mut accum,
+            ScrollDelta::Pixels(point(px(0.0), px(20.0))),
+            TouchPhase::Moved
+        ),
         0
     );
     assert_eq!(
-        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(0.0))), TouchPhase::Ended),
+        accumulate_zoom_scroll_delta(
+            &mut accum,
+            ScrollDelta::Pixels(point(px(0.0), px(0.0))),
+            TouchPhase::Ended
+        ),
         0
     );
     assert_eq!(
-        accumulate_zoom_scroll_delta(&mut accum, ScrollDelta::Pixels(point(px(0.0), px(10.0))), TouchPhase::Moved),
+        accumulate_zoom_scroll_delta(
+            &mut accum,
+            ScrollDelta::Pixels(point(px(0.0), px(10.0))),
+            TouchPhase::Moved
+        ),
         0
     );
 }
@@ -244,7 +300,12 @@ fn request_url_preview_substitutes_path_and_enabled_query_params() {
         "https://example.test/v1/",
         "/pets/{id}",
         &[
-            ("path".to_string(), "id".to_string(), "a/b".to_string(), true),
+            (
+                "path".to_string(),
+                "id".to_string(),
+                "a/b".to_string(),
+                true,
+            ),
             (
                 "query".to_string(),
                 "q".to_string(),
@@ -300,6 +361,22 @@ fn split_request_result_separates_summary_headers_and_body() {
     assert!(summary.is_none());
     assert!(headers.is_empty());
     assert_eq!(body, "Request failed: boom");
+    let (summary, headers, body) =
+        split_request_result("GRPC 0 OK · 405 ms\ncontent-type: application/grpc\n\n{\"v\":\"6\"}");
+    assert_eq!(summary.as_deref(), Some("GRPC 0 OK · 405 ms"));
+    assert_eq!(headers, "content-type: application/grpc");
+    assert_eq!(body, "{\"v\":\"6\"}");
+    let (summary, headers, body) =
+        split_request_result("GRPC stream · 2 message(s) received\n\n{\"v\":\"6\"}");
+    assert_eq!(
+        summary.as_deref(),
+        Some("GRPC stream · 2 message(s) received")
+    );
+    assert!(headers.is_empty());
+    assert_eq!(body, "{\"v\":\"6\"}");
+    let (summary, _, body) = split_request_result("GRPC 0 OK · 5 ms");
+    assert_eq!(summary.as_deref(), Some("GRPC 0 OK · 5 ms"));
+    assert!(body.is_empty());
 }
 
 #[test]
@@ -310,7 +387,10 @@ fn sample_stats_count_sample_operations_and_schemas() {
 #[test]
 fn parse_response_extracts_status_metrics_headers_and_body() {
     let parsed = parse_response("HTTP 404 Not Found · 3 ms · 9 bytes\nx-a: 1\n\nmissing");
-    assert_eq!(parsed.summary.as_deref(), Some("HTTP 404 Not Found · 3 ms · 9 bytes"));
+    assert_eq!(
+        parsed.summary.as_deref(),
+        Some("HTTP 404 Not Found · 3 ms · 9 bytes")
+    );
     assert_eq!(parsed.status, "HTTP 404 Not Found");
     assert_eq!(parsed.status_code(), Some("404"));
     assert_eq!(parsed.metrics, ["3 ms", "9 bytes"]);
@@ -322,6 +402,14 @@ fn parse_response_extracts_status_metrics_headers_and_body() {
     assert_eq!(failed.status_code(), None);
     assert!(failed.metrics.is_empty());
     assert_eq!(failed.body, "Request failed: boom");
+
+    let grpc_ok =
+        parse_response("GRPC 0 OK · 405 ms\ncontent-type: application/grpc\n\n{\"v\":\"6\"}");
+    assert_eq!(grpc_ok.status, "GRPC 0 OK");
+    assert_eq!(grpc_ok.status_code(), Some("0"));
+    assert_eq!(grpc_ok.metrics, ["405 ms"]);
+    assert_eq!(grpc_ok.headers, "content-type: application/grpc");
+    assert_eq!(grpc_ok.body, "{\"v\":\"6\"}");
 
     let empty = parse_response("");
     assert!(empty.summary.is_none());
@@ -381,7 +469,11 @@ fn vscode_dark_theme_configuration_is_valid() {
 fn all_theme_presets_have_valid_configurations() {
     let mut ids = std::collections::HashSet::new();
     for preset in ThemePreset::all() {
-        assert!(ids.insert(preset.id()), "duplicate theme id {}", preset.id());
+        assert!(
+            ids.insert(preset.id()),
+            "duplicate theme id {}",
+            preset.id()
+        );
         assert_eq!(ThemePreset::from_id(preset.id()), Some(preset));
         let config = preset.config();
         assert!(!config.name.is_empty(), "{}", preset.id());
@@ -652,7 +744,10 @@ ButtonsOnRight=IAX
         }),
     );
 
-    assert_eq!(kde_button_layout("[Windows]\nBorderlessMaximizedWindows=true\n"), None);
+    assert_eq!(
+        kde_button_layout("[Windows]\nBorderlessMaximizedWindows=true\n"),
+        None
+    );
 }
 
 #[test]
@@ -680,16 +775,30 @@ fn resolves_tab_close_button_position_from_setting_and_platform() {
     // Older settings files without the field default to Auto, and explicit
     // values round-trip cleanly.
     let legacy: AppSettings = serde_json::from_str("{}").unwrap();
-    assert_eq!(legacy.window_controls_position, TabCloseButtonPosition::Auto);
-    assert_eq!(legacy.tab_close_button_position, TabCloseButtonPosition::Auto);
+    assert_eq!(
+        legacy.window_controls_position,
+        TabCloseButtonPosition::Auto
+    );
+    assert_eq!(
+        legacy.tab_close_button_position,
+        TabCloseButtonPosition::Auto
+    );
 
-    let mut custom = AppSettings::default();
-    custom.window_controls_position = TabCloseButtonPosition::Left;
-    custom.tab_close_button_position = TabCloseButtonPosition::Right;
+    let custom = AppSettings {
+        window_controls_position: TabCloseButtonPosition::Left,
+        tab_close_button_position: TabCloseButtonPosition::Right,
+        ..Default::default()
+    };
     let json = serde_json::to_string(&custom).unwrap();
     let parsed: AppSettings = serde_json::from_str(&json).unwrap();
-    assert_eq!(parsed.window_controls_position, TabCloseButtonPosition::Left);
-    assert_eq!(parsed.tab_close_button_position, TabCloseButtonPosition::Right);
+    assert_eq!(
+        parsed.window_controls_position,
+        TabCloseButtonPosition::Left
+    );
+    assert_eq!(
+        parsed.tab_close_button_position,
+        TabCloseButtonPosition::Right
+    );
 
     // Overriding window controls switches side and default button order, while
     // keeping a custom system order when the requested side already matches.
@@ -720,8 +829,14 @@ fn detects_language_from_extension_and_content() {
     assert_eq!(language_for_path(Path::new("api.json"), "{}"), "json");
     assert_eq!(language_for_path(Path::new("api.JSON"), "{}"), "json");
     assert_eq!(language_for_path(Path::new("api.yml"), "{}"), "yaml");
-    assert_eq!(language_for_path(Path::new("api"), " {\"openapi\": \"3.1.0\"}"), "json");
-    assert_eq!(language_for_path(Path::new("api"), "openapi: 3.1.0"), "yaml");
+    assert_eq!(
+        language_for_path(Path::new("api"), " {\"openapi\": \"3.1.0\"}"),
+        "json"
+    );
+    assert_eq!(
+        language_for_path(Path::new("api"), "openapi: 3.1.0"),
+        "yaml"
+    );
 }
 
 #[test]
@@ -788,8 +903,16 @@ fn old_request_history_without_operation_path_remains_loadable() {
 fn embedded_sample_is_a_valid_openapi_document() {
     let analysis = spec::analyze(SAMPLE_DOCUMENT, Format::Yaml, None, false);
 
-    assert!(analysis.document.is_some(), "sample failed to parse: {:?}", analysis.diagnostics);
-    assert!(analysis.diagnostics.is_empty(), "sample has diagnostics: {:?}", analysis.diagnostics);
+    assert!(
+        analysis.document.is_some(),
+        "sample failed to parse: {:?}",
+        analysis.diagnostics
+    );
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "sample has diagnostics: {:?}",
+        analysis.diagnostics
+    );
 }
 
 #[test]
@@ -805,10 +928,16 @@ fn collapsed_schema_branch_hides_only_its_descendants() {
     let visible = visible_schema_tree_lines("Pet", &lines, &collapsed);
 
     assert_eq!(
-        visible.iter().map(|(_, line, _, _)| line.as_str()).collect::<Vec<_>>(),
+        visible
+            .iter()
+            .map(|(_, line, _, _)| line.as_str())
+            .collect::<Vec<_>>(),
         vec!["Pet: object", "  address: object", "  name: string"]
     );
-    assert!(visible[1].3, "the collapsed property should remain expandable");
+    assert!(
+        visible[1].3,
+        "the collapsed property should remain expandable"
+    );
 }
 
 #[test]
@@ -852,13 +981,17 @@ fn request_content_type_defaults_to_json_and_accepts_declared_types() {
         })),
         responses: Vec::new(),
         external_docs: None,
+        grpc: None,
     };
 
     let media_types = request_body_media_types(&operation);
     assert_eq!(media_types.len(), 2);
     assert!(media_types.contains(&"application/json".to_string()));
     assert!(media_types.contains(&"application/xml".to_string()));
-    assert_eq!(selected_request_content_type(&operation, ""), "application/json");
+    assert_eq!(
+        selected_request_content_type(&operation, ""),
+        "application/json"
+    );
     assert_eq!(
         selected_request_content_type(&operation, "application/xml"),
         "application/xml"
@@ -902,7 +1035,8 @@ fn highlights_example_payloads_by_media_type() {
             .any(|(range, style)| &code[range.clone()] == text && style.color == Some(color))
     };
 
-    let json = "{\n  \"id\": 10,\n  \"name\": \"doggie\",\n  \"active\": true,\n  \"note\": null\n}";
+    let json =
+        "{\n  \"id\": 10,\n  \"name\": \"doggie\",\n  \"active\": true,\n  \"note\": null\n}";
     assert_eq!(
         example_language("application/json", json),
         ExampleLanguage::Json
@@ -914,14 +1048,16 @@ fn highlights_example_payloads_by_media_type() {
     assert!(has(&spans, json, "true", theme.magenta));
     assert!(has(&spans, json, "null", theme.red));
     assert!(
-        spans
-            .iter()
-            .all(|(range, _)| json.is_char_boundary(range.start)
-                && json.is_char_boundary(range.end))
+        spans.iter().all(
+            |(range, _)| json.is_char_boundary(range.start) && json.is_char_boundary(range.end)
+        )
     );
 
     let xml = "<pet id=\"10\">doggie</pet>";
-    assert_eq!(example_language("application/xml", xml), ExampleLanguage::Xml);
+    assert_eq!(
+        example_language("application/xml", xml),
+        ExampleLanguage::Xml
+    );
     let spans = xml_example_highlights(xml, &theme);
     assert!(has(&spans, xml, "pet", theme.blue));
     assert!(has(&spans, xml, "id", theme.cyan));
@@ -979,15 +1115,14 @@ fn settings_feedback_distinguishes_success_from_errors() {
 fn vim_arrow_keys_drive_the_engine_instead_of_the_host_caret() {
     use super::vim_engine::position_to_byte_offset;
     use super::{Workspace, install_application_commands};
-    use gpui_kit::{assets, px, AppContext as _, Focusable as _, HeadlessAppContext, Keystroke, Size};
+    use gpui_kit::{
+        AppContext as _, Focusable as _, HeadlessAppContext, Keystroke, Size, assets, px,
+    };
     use std::sync::Arc;
 
     let text_system = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
-    let mut cx = HeadlessAppContext::with_platform(
-        text_system,
-        Arc::new(assets::AllAssets),
-        || Ok(None),
-    );
+    let mut cx =
+        HeadlessAppContext::with_platform(text_system, Arc::new(assets::AllAssets), || Ok(None));
     cx.update(|app| {
         gpui_kit::init(app);
         // Same bindings as the real app, so Escape goes through
@@ -1092,14 +1227,21 @@ fn vim_arrow_keys_drive_the_engine_instead_of_the_host_caret() {
     );
     // Up is `k`: back to the start.
     dispatch(&mut cx, "up");
-    assert_eq!(snapshot(&mut cx).engine, initial, "<Up> returns to the start");
+    assert_eq!(
+        snapshot(&mut cx).engine,
+        initial,
+        "<Up> returns to the start"
+    );
 
     // Visual mode extends through the engine like `vj`: the editor's
     // selection is exactly the engine's visual range.
     dispatch(&mut cx, "v");
     dispatch(&mut cx, "down");
     let visual = snapshot(&mut cx);
-    assert!(visual.visual, "<Down> in visual mode keeps the selection alive");
+    assert!(
+        visual.visual,
+        "<Down> in visual mode keeps the selection alive"
+    );
     assert_eq!(
         visual.engine_selection,
         Some(visual.host_selection.clone()),
@@ -1133,8 +1275,15 @@ fn vim_arrow_keys_drive_the_engine_instead_of_the_host_caret() {
     dispatch(&mut cx, "left");
     let prompt = snapshot(&mut cx);
     assert_eq!(prompt.command_line.as_deref(), Some(":set nu"));
-    assert_eq!(prompt.command_line_cursor, Some(5), "two <Left> moved the prompt cursor");
-    assert_eq!(prompt.text, after, "command-line arrows never edit the buffer");
+    assert_eq!(
+        prompt.command_line_cursor,
+        Some(5),
+        "two <Left> moved the prompt cursor"
+    );
+    assert_eq!(
+        prompt.text, after,
+        "command-line arrows never edit the buffer"
+    );
     dispatch(&mut cx, "escape");
 
     // Insert mode keeps native caret movement and inserts no letter.
@@ -1153,13 +1302,13 @@ fn vim_arrow_keys_drive_the_engine_instead_of_the_host_caret() {
 #[test]
 fn vim_colon_w_saves_current_document() {
     use super::{Workspace, install_application_commands};
-    use gpui_kit::{assets, px, AppContext as _, Focusable as _, HeadlessAppContext, Keystroke, Size};
+    use gpui_kit::{
+        AppContext as _, Focusable as _, HeadlessAppContext, Keystroke, Size, assets, px,
+    };
     use std::sync::Arc;
 
-    let temp_dir = std::env::temp_dir().join(format!(
-        "apiary-vim-save-test-{}",
-        std::process::id()
-    ));
+    let temp_dir =
+        std::env::temp_dir().join(format!("apiary-vim-save-test-{}", std::process::id()));
     let _ = fs::remove_dir_all(&temp_dir);
     fs::create_dir_all(&temp_dir).expect("temp dir");
     let file_path = temp_dir.join("spec.yaml");
@@ -1167,11 +1316,8 @@ fn vim_colon_w_saves_current_document() {
     fs::write(&file_path, initial).expect("seed file");
 
     let text_system = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
-    let mut cx = HeadlessAppContext::with_platform(
-        text_system,
-        Arc::new(assets::AllAssets),
-        || Ok(None),
-    );
+    let mut cx =
+        HeadlessAppContext::with_platform(text_system, Arc::new(assets::AllAssets), || Ok(None));
     cx.update(|app| {
         gpui_kit::init(app);
         install_application_commands(app);
@@ -1217,7 +1363,12 @@ fn vim_colon_w_saves_current_document() {
                     let document = workspace.active().expect("document");
                     let text = document.editor.read(cx).value().to_string();
                     let summary = document.vim_engine.summary();
-                    (text, document.dirty, summary.command_line, summary.cursor_offset)
+                    (
+                        text,
+                        document.dirty,
+                        summary.command_line,
+                        summary.cursor_offset,
+                    )
                 })
                 .expect("state")
         })
@@ -1226,9 +1377,15 @@ fn vim_colon_w_saves_current_document() {
     // Normal-mode Enter moves down a line without inserting a newline.
     dispatch(&mut cx, "enter");
     let (after_enter_text, dirty_after_enter, _, cursor_after_enter) = state(&mut cx);
-    assert_eq!(after_enter_text, initial, "Normal-mode Enter must not edit text");
+    assert_eq!(
+        after_enter_text, initial,
+        "Normal-mode Enter must not edit text"
+    );
     assert!(!dirty_after_enter);
-    assert!(cursor_after_enter > 0, "Normal-mode Enter moves to the next line");
+    assert!(
+        cursor_after_enter > 0,
+        "Normal-mode Enter moves to the next line"
+    );
 
     // Edit the buffer in Vim mode so the document becomes dirty.
     dispatch(&mut cx, "g");
@@ -1246,8 +1403,14 @@ fn vim_colon_w_saves_current_document() {
     dispatch(&mut cx, "enter");
 
     let (saved_text, dirty_after_save, cmdline_after_save, _) = state(&mut cx);
-    assert_eq!(cmdline_after_save, None, "Enter submits and closes the command line");
-    assert_eq!(saved_text, edited_text, "Enter in cmdline must not insert a newline");
+    assert_eq!(
+        cmdline_after_save, None,
+        "Enter submits and closes the command line"
+    );
+    assert_eq!(
+        saved_text, edited_text,
+        "Enter in cmdline must not insert a newline"
+    );
     assert!(!dirty_after_save, ":w clears the dirty flag");
     assert_eq!(
         fs::read_to_string(&file_path).expect("read saved file"),
@@ -1282,17 +1445,14 @@ fn vim_colon_w_saves_current_document() {
 fn title_bar_drag_covers_entire_empty_bar() {
     use super::{Workspace, install_application_commands};
     use gpui_kit::{
-        assets, point, px, AppContext as _, HeadlessAppContext, Modifiers, MouseButton,
-        MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Size,
+        AppContext as _, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent,
+        MouseMoveEvent, MouseUpEvent, PlatformInput, Size, assets, point, px,
     };
     use std::sync::Arc;
 
     let text_system = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
-    let mut cx = HeadlessAppContext::with_platform(
-        text_system,
-        Arc::new(assets::AllAssets),
-        || Ok(None),
-    );
+    let mut cx =
+        HeadlessAppContext::with_platform(text_system, Arc::new(assets::AllAssets), || Ok(None));
     cx.update(|app| {
         gpui_kit::init(app);
         install_application_commands(app);
@@ -1379,7 +1539,11 @@ fn title_bar_drag_covers_entire_empty_bar() {
         ("empty tab area", 600., 19.),
         ("right drag spacer", 1200., 19.),
         ("top edge of title bar", 600., 2.),
-        ("bottom edge of title bar", 600., 35.),
+        (
+            "bottom edge of title bar",
+            600.,
+            crate::design::chrome::TAB_BAR - 3.,
+        ),
     ] {
         mouse_down(&mut cx, x, y);
         assert_eq!(
@@ -1411,26 +1575,50 @@ fn title_bar_drag_covers_entire_empty_bar() {
     mouse_up(&mut cx, 1418., 19.);
 }
 
+/// Returns whether a headless renderer is available for pixel tests.
+///
+/// Machines without Vulkan/GL support (for example containers with no GPU and
+/// no software rasterizer such as Mesa's lavapipe) cannot render pixels, so
+/// pixel-based tests skip with a warning instead of failing for an
+/// environmental reason. Any other renderer error still fails the test.
+fn headless_gpu_available(test_name: &str) -> bool {
+    match gpui_platform::current_headless_renderer() {
+        Ok(Some(_)) => true,
+        Ok(None) => {
+            eprintln!("skipping {test_name}: no headless renderer available");
+            false
+        }
+        Err(error) => {
+            let message = format!("{error:#}");
+            if message.contains("No usable headless GPU adapter found")
+                || message.contains("No GPU adapters found")
+            {
+                eprintln!("skipping {test_name}: {message}");
+                false
+            } else {
+                panic!("headless renderer: {message}");
+            }
+        }
+    }
+}
+
 /// Renders a matrix of workspace states to `target/ui-snapshots` through
 /// GPUI's headless wgpu renderer. Set `APIARY_UI_SNAPSHOTS=1` to run; the
 /// images are then inspected manually or diffed between runs.
 fn renders_workspace_snapshots_inner() {
-    use super::{apply_theme_preset, PreviewSection, SettingsSection, Workspace};
-    use gpui_kit::{
-        assets, px, AppContext as _, Context, HeadlessAppContext, Size, Window,
-    };
+    use super::{PreviewSection, SettingsSection, Workspace, apply_theme_preset};
+    use gpui_kit::{AppContext as _, Context, HeadlessAppContext, Size, Window, assets, px};
     use std::collections::HashSet;
     use std::sync::Arc;
 
     if std::env::var("APIARY_UI_SNAPSHOTS").is_err() {
         return;
     }
+    if !headless_gpu_available("renders_workspace_snapshots") {
+        return;
+    }
 
-    fn load_sample(
-        workspace: &mut Workspace,
-        window: &mut Window,
-        cx: &mut Context<Workspace>,
-    ) {
+    fn load_sample(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
         workspace.add_document(
             "Pet Store".to_string(),
             None,
@@ -1445,6 +1633,42 @@ fn renders_workspace_snapshots_inner() {
         };
         let analysis = spec::analyze(SAMPLE_DOCUMENT, Format::Yaml, None, false);
         workspace.apply_analysis(document_id, generation, analysis, cx);
+    }
+
+    fn load_proto_sample(
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let source = r#"
+syntax = "proto3";
+package demo.v1;
+
+// Greets callers.
+service Greeter {
+  // Says hello.
+  rpc SayHello(HelloRequest) returns (HelloReply);
+  // Uploads greetings.
+  rpc UploadHellos(stream HelloRequest) returns (HelloReply);
+}
+
+message HelloRequest { string name = 1; }
+message HelloReply { string message = 1; }
+"#;
+        workspace.add_document(
+            "demo.proto".to_string(),
+            None,
+            source.to_string(),
+            "proto",
+            window,
+            cx,
+        );
+        let (document_id, generation) = {
+            let document = &workspace.documents[workspace.active_document];
+            (document.id, document.validation_generation)
+        };
+        let analysis = crate::proto::analyze(source, None, &[]);
+        workspace.apply_proto_analysis(document_id, generation, analysis, cx);
     }
 
     fn parse_rgb_hex(value: &str) -> Option<(u8, u8, u8)> {
@@ -1519,7 +1743,11 @@ fn renders_workspace_snapshots_inner() {
             (size.1 * scale).round() as u32,
             "{name}: render does not match the requested aspect ratio"
         );
-        let distinct = image.pixels().map(|pixel| pixel.0).collect::<HashSet<_>>().len();
+        let distinct = image
+            .pixels()
+            .map(|pixel| pixel.0)
+            .collect::<HashSet<_>>()
+            .len();
         assert!(distinct > 20, "{name}: looks blank ({distinct} colors)");
 
         // The dominant pixel must be one of the theme's main surfaces,
@@ -1578,7 +1806,7 @@ fn renders_workspace_snapshots_inner() {
         Arc::new(assets::AllAssets),
         gpui_platform::current_headless_renderer,
     );
-    cx.update(|app| gpui_kit::init(app));
+    cx.update(gpui_kit::init);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -1754,6 +1982,46 @@ fn renders_workspace_snapshots_inner() {
             load_sample(workspace, window, cx);
             let document_id = workspace.documents[workspace.active_document].id;
             workspace.open_request_tab(document_id, 0, window, cx);
+        },
+    );
+    capture(
+        &mut cx,
+        "preview-grpc-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_proto_sample(workspace, window, cx);
+        },
+    );
+    capture(
+        &mut cx,
+        "request-tab-grpc-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_proto_sample(workspace, window, cx);
+            let document_id = workspace.documents[workspace.active_document].id;
+            workspace.open_request_tab(document_id, 0, window, cx);
+        },
+    );
+    capture(
+        &mut cx,
+        "request-tab-grpc-streaming-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_proto_sample(workspace, window, cx);
+            let document_id = workspace.documents[workspace.active_document].id;
+            workspace.open_request_tab(document_id, 1, window, cx);
+            let tab_id = workspace.request_tabs[0].id;
+            workspace.request_tabs[0].section = super::RequestSection::Body;
+            workspace.queue_grpc_message(tab_id, cx);
         },
     );
     capture(
@@ -1953,7 +2221,7 @@ fn renders_workspace_snapshots_inner() {
                     .spec_locations
                     .iter()
                     .find(|(pointer, _)| pointer.starts_with("/paths/"))
-                    .map(|(_, range)| range.start_line as usize)
+                    .map(|(_, range)| range.start_line)
                     .unwrap_or(0);
                 (line, document.editor.clone())
             };
@@ -2158,7 +2426,7 @@ fn renders_workspace_snapshots() {
 
 #[test]
 fn toolbar_tier_follows_centralized_breakpoints() {
-    use super::views::{toolbar_tier, ToolbarTier};
+    use super::views::{ToolbarTier, toolbar_tier};
     use crate::design::breakpoint;
 
     assert_eq!(toolbar_tier(0.), ToolbarTier::Overflow);
@@ -2174,10 +2442,7 @@ fn toolbar_tier_follows_centralized_breakpoints() {
         toolbar_tier(breakpoint::COMPACT_TOOLBAR - 0.5),
         ToolbarTier::Compact
     );
-    assert_eq!(
-        toolbar_tier(breakpoint::COMPACT_TOOLBAR),
-        ToolbarTier::Wide
-    );
+    assert_eq!(toolbar_tier(breakpoint::COMPACT_TOOLBAR), ToolbarTier::Wide);
     assert_eq!(toolbar_tier(1440.), ToolbarTier::Wide);
 }
 
@@ -2204,7 +2469,7 @@ fn curl_command_escapes_arguments_and_redacts_auth() {
 
 #[test]
 fn settings_normalize_indent_size_and_format_json_with_four_spaces() {
-    use super::settings::{normalize_settings, AppSettings};
+    use super::settings::{AppSettings, normalize_settings};
     use crate::formats::format_document_contents_with_indent;
 
     let mut settings = AppSettings::default();
@@ -2225,8 +2490,12 @@ fn settings_normalize_indent_size_and_format_json_with_four_spaces() {
         format_document_contents_with_indent("openapi: 3.1.0\ninfo:\n  title: Demo\n", "yaml", 4)
             .unwrap();
     assert!(yaml_four.contains("    title: Demo"));
-    assert!(crate::formats::has_yaml_comments("# header comment\nopenapi: 3.1.0\n"));
-    assert!(!crate::formats::has_yaml_comments("openapi: 3.1.0\n$ref: '#/components/schemas/Pet'\n"));
+    assert!(crate::formats::has_yaml_comments(
+        "# header comment\nopenapi: 3.1.0\n"
+    ));
+    assert!(!crate::formats::has_yaml_comments(
+        "openapi: 3.1.0\n$ref: '#/components/schemas/Pet'\n"
+    ));
 }
 
 #[test]
@@ -2238,7 +2507,10 @@ fn settings_normalize_environments_and_http_client_options() {
     settings.active_environment = "Missing".to_string();
     let normalized = normalize_settings(settings);
     assert!(!normalized.environments.is_empty());
-    assert_eq!(normalized.active_environment, normalized.environments[0].name);
+    assert_eq!(
+        normalized.active_environment,
+        normalized.environments[0].name
+    );
     assert!(build_http_client(&normalized, false).is_ok());
     assert!(build_http_client(&normalized, true).is_ok());
     assert!(build_streaming_http_client(&normalized, false).is_ok());
@@ -2256,8 +2528,8 @@ fn format_reqwest_error_preserves_cause_without_leaking_url() {
     let port = listener.local_addr().expect("local addr").port();
     drop(listener);
 
-    let client = build_streaming_http_client(&AppSettings::default(), false)
-        .expect("streaming client");
+    let client =
+        build_streaming_http_client(&AppSettings::default(), false).expect("streaming client");
     let secret_url = format!("http://127.0.0.1:{port}/health?api_key=super-secret-value");
     let error = runtime
         .block_on(client.get(&secret_url).send())
@@ -2268,7 +2540,8 @@ fn format_reqwest_error_preserves_cause_without_leaking_url() {
         "formatted error leaked query secret: {formatted}"
     );
     assert!(
-        formatted.contains("error sending request") && formatted.len() > "error sending request".len(),
+        formatted.contains("error sending request")
+            && formatted.len() > "error sending request".len(),
         "formatted error should include underlying cause, got: {formatted}"
     );
 }
@@ -2296,8 +2569,7 @@ fn multi_language_snippets_include_fetch_go_rust_and_redact_secrets() {
         r#"{"name":"widget"}"#,
         "application/json",
         crate::api::AuthInput::Bearer("top-secret-token"),
-        &[],
-        &[],
+        crate::api::RequestExtras::default(),
     )
     .unwrap();
     let snippets = crate::api::request_snippets(&built);
@@ -2316,9 +2588,14 @@ fn multi_language_snippets_include_fetch_go_rust_and_redact_secrets() {
 
 #[test]
 fn parses_cli_startup_arguments_and_file_uris() {
-    use super::{parse_startup_args, CliAction, StartupTarget};
+    use super::{CliAction, StartupTarget, parse_startup_args};
     use std::path::PathBuf;
 
+    let (file_uri, file_path) = if cfg!(target_os = "windows") {
+        ("file:///C:/tmp/demo.yaml", r"C:\tmp\demo.yaml")
+    } else {
+        ("file:///tmp/demo.yaml", "/tmp/demo.yaml")
+    };
     assert_eq!(parse_startup_args(["--help"]), CliAction::Help);
     assert_eq!(parse_startup_args(["-V"]), CliAction::Version);
     assert_eq!(
@@ -2326,14 +2603,14 @@ fn parses_cli_startup_arguments_and_file_uris() {
             "-psn_0_12345",
             "specs/petstore.yaml",
             "https://example.com/openapi.json",
-            "file:///tmp/demo.yaml",
+            file_uri,
             "--",
             "-literal.yaml",
         ]),
         CliAction::Run(vec![
             StartupTarget::File(PathBuf::from("specs/petstore.yaml")),
             StartupTarget::Url("https://example.com/openapi.json".to_string()),
-            StartupTarget::File(PathBuf::from("/tmp/demo.yaml")),
+            StartupTarget::File(PathBuf::from(file_path)),
             StartupTarget::File(PathBuf::from("-literal.yaml")),
         ])
     );
@@ -2341,15 +2618,18 @@ fn parses_cli_startup_arguments_and_file_uris() {
 
 #[test]
 fn separate_editor_theme_paints_distinct_editor_background() {
-    use super::{apply_theme_preset, Workspace};
+    use super::{Workspace, apply_theme_preset};
     use crate::theme::ThemePreset;
-    use gpui_kit::{assets, px, AppContext as _, HeadlessAppContext, Size};
+    use gpui_kit::{AppContext as _, HeadlessAppContext, Size, assets, px};
     use std::sync::Arc;
 
     // Deep element trees can exceed the default test thread stack in debug builds.
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
+            if !headless_gpu_available("separate_editor_theme_paints_distinct_editor_background") {
+                return;
+            }
             let text_system = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
             let mut cx = HeadlessAppContext::with_platform(
                 text_system,
@@ -2443,11 +2723,10 @@ fn format_response_metric_formats_bytes_and_durations() {
 
 #[test]
 fn tokenize_url_preview_highlights_placeholders_and_query() {
-    use super::views::request_tab::{tokenize_url_preview, UrlSegmentKind};
+    use super::views::request_tab::{UrlSegmentKind, tokenize_url_preview};
 
-    let tokens = tokenize_url_preview(
-        "https://{{host}}/pet/{petId}?status=available&tag={{myTag}}",
-    );
+    let tokens =
+        tokenize_url_preview("https://{{host}}/pet/{petId}?status=available&tag={{myTag}}");
     assert_eq!(
         tokens,
         vec![

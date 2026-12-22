@@ -21,7 +21,8 @@ struct SafeHttpRetriever;
 
 impl Retrieve for SafeHttpRetriever {
     fn retrieve(&self, url: &str) -> Result<Vec<u8>, RetrieveError> {
-        let mut current = Url::parse(url).map_err(|_| RetrieveError::new("Invalid remote reference URL"))?;
+        let mut current =
+            Url::parse(url).map_err(|_| RetrieveError::new("Invalid remote reference URL"))?;
         let mut visited = HashSet::new();
         for redirect_count in 0..=MAX_REMOTE_REF_REDIRECTS {
             if !visited.insert(current.as_str().to_string()) {
@@ -48,26 +49,34 @@ impl Retrieve for SafeHttpRetriever {
                 .map_err(|_| RetrieveError::new("Could not fetch remote reference"))?;
             if response.status().is_redirection() {
                 if redirect_count == MAX_REMOTE_REF_REDIRECTS {
-                    return Err(RetrieveError::new("Remote reference exceeded redirect limit"));
+                    return Err(RetrieveError::new(
+                        "Remote reference exceeded redirect limit",
+                    ));
                 }
                 let location = response
                     .headers()
                     .get(reqwest::header::LOCATION)
                     .and_then(|value| value.to_str().ok())
-                    .ok_or_else(|| RetrieveError::new("Remote reference redirect has no valid location"))?;
+                    .ok_or_else(|| {
+                        RetrieveError::new("Remote reference redirect has no valid location")
+                    })?;
                 current = current
                     .join(location)
                     .map_err(|_| RetrieveError::new("Remote reference redirect URL is invalid"))?;
                 continue;
             }
             if !response.status().is_success() {
-                return Err(RetrieveError::new("Remote reference returned an unsuccessful status"));
+                return Err(RetrieveError::new(
+                    "Remote reference returned an unsuccessful status",
+                ));
             }
             if response
                 .content_length()
                 .is_some_and(|length| length > MAX_REMOTE_REF_BYTES as u64)
             {
-                return Err(RetrieveError::new("Remote reference exceeds the 2 MiB size limit"));
+                return Err(RetrieveError::new(
+                    "Remote reference exceeds the 2 MiB size limit",
+                ));
             }
             let mut bytes = Vec::with_capacity(MAX_REMOTE_REF_BYTES.min(64 * 1024));
             response
@@ -75,11 +84,15 @@ impl Retrieve for SafeHttpRetriever {
                 .read_to_end(&mut bytes)
                 .map_err(|_| RetrieveError::new("Could not read remote reference"))?;
             if bytes.len() > MAX_REMOTE_REF_BYTES {
-                return Err(RetrieveError::new("Remote reference exceeds the 2 MiB size limit"));
+                return Err(RetrieveError::new(
+                    "Remote reference exceeds the 2 MiB size limit",
+                ));
             }
             return Ok(bytes);
         }
-        Err(RetrieveError::new("Remote reference exceeded redirect limit"))
+        Err(RetrieveError::new(
+            "Remote reference exceeded redirect limit",
+        ))
     }
 }
 
@@ -90,7 +103,9 @@ fn public_addresses(url: &Url) -> Result<Vec<SocketAddr>, String> {
     {
         return Err("Only credential-free HTTP(S) references are allowed".to_string());
     }
-    let host = url.host_str().ok_or_else(|| "Remote reference has no host".to_string())?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| "Remote reference has no host".to_string())?;
     let normalized_host = host.trim_end_matches('.').to_ascii_lowercase();
     if normalized_host == "localhost"
         || normalized_host.ends_with(".localhost")
@@ -98,7 +113,9 @@ fn public_addresses(url: &Url) -> Result<Vec<SocketAddr>, String> {
     {
         return Err("Remote references to local hosts are not allowed".to_string());
     }
-    let port = url.port_or_known_default().ok_or_else(|| "Remote reference has no port".to_string())?;
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| "Remote reference has no port".to_string())?;
     let addresses = (host, port)
         .to_socket_addrs()
         .map_err(|_| "Could not resolve remote reference host".to_string())?
@@ -172,7 +189,7 @@ pub struct Diagnostic {
 pub enum SpecDocument {
     V30 {
         source: roas::v3_0::spec::Spec,
-        normalized: Option<roas::v3_1::spec::Spec>,
+        normalized: Option<Box<roas::v3_1::spec::Spec>>,
     },
     V31(roas::v3_1::spec::Spec),
 }
@@ -180,7 +197,9 @@ pub enum SpecDocument {
 impl SpecDocument {
     pub fn version_label(&self) -> &'static str {
         match self {
-            Self::V30 { source: _source, .. } => "OpenAPI 3.0",
+            Self::V30 {
+                source: _source, ..
+            } => "OpenAPI 3.0",
             Self::V31(_spec) => "OpenAPI 3.1",
         }
     }
@@ -215,7 +234,8 @@ impl Location {
             start_line: self.start_line,
             start_column: self.start_column,
             end_line: self.end_line.max(self.start_line),
-            end_column: if self.end_line == self.start_line && self.end_column <= self.start_column {
+            end_column: if self.end_line == self.start_line && self.end_column <= self.start_column
+            {
                 self.start_column + 1
             } else {
                 self.end_column
@@ -318,12 +338,9 @@ pub fn analyze(
             .iter()
             .map(|error| validation_diagnostic(error, &locations))
             .collect(),
-        Outcome::Error(message) => vec![make_diagnostic(
-            Severity::Error,
-            message,
-            None,
-            &locations,
-        )],
+        Outcome::Error(message) => {
+            vec![make_diagnostic(Severity::Error, message, None, &locations)]
+        }
     };
 
     let preview_value = value.clone();
@@ -333,7 +350,7 @@ pub fn analyze(
                 Ok(normalized) => (
                     Some(SpecDocument::V30 {
                         source,
-                        normalized: Some(normalized),
+                        normalized: Some(Box::new(normalized)),
                     }),
                     None,
                 ),
@@ -342,21 +359,29 @@ pub fn analyze(
                         source,
                         normalized: None,
                     }),
-                    Some(format!("Could not normalize the OpenAPI 3.0 model: {error}")),
+                    Some(format!(
+                        "Could not normalize the OpenAPI 3.0 model: {error}"
+                    )),
                 ),
             },
-            Err(error) => (None, Some(format!("Could not build the OpenAPI 3.0 model: {error}"))),
+            Err(error) => (
+                None,
+                Some(format!("Could not build the OpenAPI 3.0 model: {error}")),
+            ),
         },
         SpecVersion::V3_1 => match serde_json::from_value::<roas::v3_1::spec::Spec>(value) {
             Ok(spec) => (Some(SpecDocument::V31(spec)), None),
-            Err(error) => (None, Some(format!("Could not build the OpenAPI 3.1 model: {error}"))),
+            Err(error) => (
+                None,
+                Some(format!("Could not build the OpenAPI 3.1 model: {error}")),
+            ),
         },
         _ => unreachable!("version was restricted to OpenAPI 3.0 and 3.1"),
     };
-    if diagnostics.is_empty() {
-        if let Some(message) = model_error {
-            diagnostics.push(make_diagnostic(Severity::Error, message, None, &locations));
-        }
+    if diagnostics.is_empty()
+        && let Some(message) = model_error
+    {
+        diagnostics.push(make_diagnostic(Severity::Error, message, None, &locations));
     }
 
     // Run semantic lint checks (broken local $ref, duplicate operationId,
@@ -496,7 +521,10 @@ fn collect_yaml_locations(
     }
 }
 
-fn validation_diagnostic(error: &ValidationError, locations: &HashMap<String, Location>) -> Diagnostic {
+fn validation_diagnostic(
+    error: &ValidationError,
+    locations: &HashMap<String, Location>,
+) -> Diagnostic {
     let pointer = error.schema_error.as_ref().map(|details| {
         details
             .instance_path
@@ -648,11 +676,8 @@ fn lint_openapi(root: &Value, locations: &HashMap<String, Location>) -> Vec<Diag
                     continue;
                 };
                 operation_count += 1;
-                let op_pointer = json_pointer(&[
-                    section.to_string(),
-                    entry_key.clone(),
-                    method.to_string(),
-                ]);
+                let op_pointer =
+                    json_pointer(&[section.to_string(), entry_key.clone(), method.to_string()]);
 
                 if let Some(op_id) = op
                     .get("operationId")
@@ -739,7 +764,9 @@ fn lint_openapi(root: &Value, locations: &HashMap<String, Location>) -> Vec<Diag
 
     // 3. Unused component schemas (only when the spec defines operations).
     if operation_count > 0
-        && let Some(schemas) = root.pointer("/components/schemas").and_then(Value::as_object)
+        && let Some(schemas) = root
+            .pointer("/components/schemas")
+            .and_then(Value::as_object)
     {
         let mut reachable_refs: HashSet<String> = HashSet::new();
         let mut queue: Vec<String> = Vec::new();
@@ -752,7 +779,10 @@ fn lint_openapi(root: &Value, locations: &HashMap<String, Location>) -> Vec<Diag
             if !reachable_refs.insert(reference.clone()) {
                 continue;
             }
-            if let Some(target) = reference.strip_prefix('#').and_then(|ptr| root.pointer(ptr)) {
+            if let Some(target) = reference
+                .strip_prefix('#')
+                .and_then(|ptr| root.pointer(ptr))
+            {
                 collect_all_local_refs(target, &mut queue);
             }
         }
@@ -884,10 +914,7 @@ pub fn convert_swagger2_to_openapi3(value: &Value) -> Result<Value, String> {
     }
 
     // Build `servers` from `schemes`, `host`, `basePath`.
-    let base_path = root
-        .get("basePath")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let base_path = root.get("basePath").and_then(Value::as_str).unwrap_or("");
     let schemes: Vec<&str> = root
         .get("schemes")
         .and_then(Value::as_array)
@@ -964,11 +991,7 @@ pub fn convert_swagger2_to_openapi3(value: &Value) -> Result<Value, String> {
                     if let Some(op_obj) = val.as_object() {
                         new_item.insert(
                             key.clone(),
-                            convert_swagger2_operation(
-                                op_obj,
-                                &global_consumes,
-                                &global_produces,
-                            ),
+                            convert_swagger2_operation(op_obj, &global_consumes, &global_produces),
                         );
                     }
                 } else if key != "parameters" {
@@ -1007,10 +1030,7 @@ pub fn convert_swagger2_to_openapi3(value: &Value) -> Result<Value, String> {
         };
         let mut new_responses = serde_json::Map::new();
         for (name, response) in responses {
-            new_responses.insert(
-                name.clone(),
-                convert_swagger2_response(response, &produces),
-            );
+            new_responses.insert(name.clone(), convert_swagger2_response(response, &produces));
         }
         if !new_responses.is_empty() {
             components.insert("responses".to_string(), Value::Object(new_responses));
@@ -1166,8 +1186,10 @@ fn convert_swagger2_operation(
                 if let Some(responses) = value.as_object() {
                     let mut new_responses = serde_json::Map::new();
                     for (status, resp) in responses {
-                        new_responses
-                            .insert(status.clone(), convert_swagger2_response(resp, &op_produces));
+                        new_responses.insert(
+                            status.clone(),
+                            convert_swagger2_response(resp, &op_produces),
+                        );
                     }
                     out.insert("responses".to_string(), Value::Object(new_responses));
                 }
@@ -1184,9 +1206,15 @@ fn convert_swagger2_operation(
 
     if let Some(body) = body_param {
         let mut content = serde_json::Map::new();
-        let schema = body.get("schema").cloned().unwrap_or_else(|| serde_json::json!({}));
+        let schema = body
+            .get("schema")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
         for media in &op_consumes {
-            content.insert(media.clone(), serde_json::json!({ "schema": schema.clone() }));
+            content.insert(
+                media.clone(),
+                serde_json::json!({ "schema": schema.clone() }),
+            );
         }
         let mut req_body = serde_json::Map::new();
         if let Some(desc) = body.get("description") {
@@ -1504,11 +1532,7 @@ fn bundle_node(
                         .rsplit('/')
                         .next()
                         .filter(|s| !s.is_empty())
-                        .or_else(|| {
-                            Path::new(file_part)
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                        })
+                        .or_else(|| Path::new(file_part).file_stem().and_then(|s| s.to_str()))
                         .unwrap_or("ExternalComponent")
                         .replace("~1", "_")
                         .replace("~0", "_");
@@ -1529,12 +1553,26 @@ fn bundle_node(
                 }
             }
             for child in map.values_mut() {
-                bundle_node(child, base_path, imported, new_components, visited, depth + 1);
+                bundle_node(
+                    child,
+                    base_path,
+                    imported,
+                    new_components,
+                    visited,
+                    depth + 1,
+                );
             }
         }
         Value::Array(items) => {
             for item in items {
-                bundle_node(item, base_path, imported, new_components, visited, depth + 1);
+                bundle_node(
+                    item,
+                    base_path,
+                    imported,
+                    new_components,
+                    visited,
+                    depth + 1,
+                );
             }
         }
         _ => {}
@@ -1543,19 +1581,15 @@ fn bundle_node(
 
 #[cfg(test)]
 mod tests {
-    use super::{analyze, is_public_ip, public_addresses, Format, Severity, SpecDocument};
+    use super::{Format, Severity, SpecDocument, analyze, is_public_ip, public_addresses};
     use std::net::IpAddr;
     use std::path::Path;
     use url::Url;
 
-    const VALID_30_YAML: &str =
-        include_str!("../tests/fixtures/spec-core/valid-3.0.yaml");
-    const VALID_31_JSON: &str =
-        include_str!("../tests/fixtures/spec-core/valid-3.1.json");
-    const MISSING_TITLE_YAML: &str =
-        include_str!("../tests/fixtures/spec-core/missing-title.yaml");
-    const EXTERNAL_REF_YAML: &str =
-        include_str!("../tests/fixtures/spec-core/external-ref.yaml");
+    const VALID_30_YAML: &str = include_str!("../tests/fixtures/spec-core/valid-3.0.yaml");
+    const VALID_31_JSON: &str = include_str!("../tests/fixtures/spec-core/valid-3.1.json");
+    const MISSING_TITLE_YAML: &str = include_str!("../tests/fixtures/spec-core/missing-title.yaml");
+    const EXTERNAL_REF_YAML: &str = include_str!("../tests/fixtures/spec-core/external-ref.yaml");
     const UNSUPPORTED_VERSION_YAML: &str =
         include_str!("../tests/fixtures/spec-core/unsupported-version.yaml");
     const MALFORMED_JSON: &str = include_str!("../tests/fixtures/spec-core/malformed.json");
@@ -1571,10 +1605,12 @@ mod tests {
         let source = "openapi: 3.0.3\ninfo:\n  title: Demo\n  version: 1.0.0\npaths: {}\n";
         let analysis = analyze(source, Format::Yaml, None, false);
         assert!(matches!(analysis.document, Some(SpecDocument::V30 { .. })));
-        assert!(analysis
-            .document
-            .as_ref()
-            .is_some_and(SpecDocument::is_normalized));
+        assert!(
+            analysis
+                .document
+                .as_ref()
+                .is_some_and(SpecDocument::is_normalized)
+        );
         assert!(analysis.diagnostics.is_empty());
     }
 
@@ -1595,7 +1631,10 @@ mod tests {
             "fe80::1",
             "2001:db8::1",
         ] {
-            assert!(!is_public_ip(address.parse::<IpAddr>().unwrap()), "{address}");
+            assert!(
+                !is_public_ip(address.parse::<IpAddr>().unwrap()),
+                "{address}"
+            );
         }
         assert!(is_public_ip("1.1.1.1".parse().unwrap()));
         assert!(is_public_ip("2606:4700:4700::1111".parse().unwrap()));
@@ -1606,7 +1645,10 @@ mod tests {
             "http://localhost/spec.json",
             "https://user:password@example.com/spec.json",
         ] {
-            assert!(public_addresses(&Url::parse(url).unwrap()).is_err(), "{url}");
+            assert!(
+                public_addresses(&Url::parse(url).unwrap()).is_err(),
+                "{url}"
+            );
         }
     }
 
@@ -1614,7 +1656,11 @@ mod tests {
     fn validates_fixture_corpus_and_snapshots_diagnostics() {
         for (source, format) in [(VALID_30_YAML, Format::Yaml), (VALID_31_JSON, Format::Json)] {
             let analysis = analyze(source, format, None, false);
-            assert!(analysis.diagnostics.is_empty(), "{:#?}", analysis.diagnostics);
+            assert!(
+                analysis.diagnostics.is_empty(),
+                "{:#?}",
+                analysis.diagnostics
+            );
             assert!(analysis.document.is_some());
         }
 
@@ -1637,7 +1683,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             snapshot.trim(),
-            include_str!("../tests/snapshots/missing-title.json").trim()
+            include_str!("../tests/snapshots/missing-title.json")
+                .replace("\r\n", "\n")
+                .trim()
         );
     }
 
@@ -1651,7 +1699,11 @@ mod tests {
             .join("tests/fixtures/spec-core/external-ref.yaml");
         let analysis = analyze(EXTERNAL_REF_YAML, Format::Yaml, Some(&path), false);
 
-        assert!(analysis.diagnostics.is_empty(), "{:#?}", analysis.diagnostics);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:#?}",
+            analysis.diagnostics
+        );
     }
 
     #[test]
@@ -1666,7 +1718,9 @@ mod tests {
                 diagnostic.pointer.as_deref() == Some("/info")
                     || diagnostic.pointer.as_deref() == Some("/info/title")
             })
-            .unwrap_or_else(|| panic!("missing info.title diagnostic: {:#?}", analysis.diagnostics));
+            .unwrap_or_else(|| {
+                panic!("missing info.title diagnostic: {:#?}", analysis.diagnostics)
+            });
         assert_eq!(diagnostic.severity, Severity::Error);
         assert_eq!(diagnostic.range.start_line, 2);
         assert_eq!(diagnostic.range.start_column, 2);
@@ -1683,7 +1737,9 @@ mod tests {
                 diagnostic.pointer.as_deref() == Some("/info")
                     || diagnostic.pointer.as_deref() == Some("/info/title")
             })
-            .unwrap_or_else(|| panic!("missing info.title diagnostic: {:#?}", analysis.diagnostics));
+            .unwrap_or_else(|| {
+                panic!("missing info.title diagnostic: {:#?}", analysis.diagnostics)
+            });
 
         assert_eq!(diagnostic.range.start_line, 2);
         assert_eq!(diagnostic.range.start_column, 10);
@@ -1691,14 +1747,13 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_versions_and_malformed_documents() {
-        let unsupported = analyze(
-            UNSUPPORTED_VERSION_YAML,
-            Format::Yaml,
-            None,
-            false,
-        );
+        let unsupported = analyze(UNSUPPORTED_VERSION_YAML, Format::Yaml, None, false);
         assert!(unsupported.document.is_none());
-        assert!(unsupported.diagnostics[0].message.contains("Unsupported OpenAPI"));
+        assert!(
+            unsupported.diagnostics[0]
+                .message
+                .contains("Unsupported OpenAPI")
+        );
 
         let malformed = analyze(MALFORMED_JSON, Format::Json, None, false);
         assert!(malformed.document.is_none());
@@ -1735,26 +1790,35 @@ components:
       type: object
 "#;
         let analysis = analyze(source, Format::Yaml, None, false);
-        assert!(analysis
-            .diagnostics
-            .iter()
-            .any(|d| d.severity == Severity::Error && d.message.contains("Unresolved local $ref")));
-        assert!(analysis
-            .diagnostics
-            .iter()
-            .any(|d| d.severity == Severity::Warning && d.message.contains("Duplicate operationId")));
-        assert!(analysis
-            .diagnostics
-            .iter()
-            .any(|d| d.severity == Severity::Warning && d.message.contains("{petId}")));
-        assert!(analysis
-            .diagnostics
-            .iter()
-            .any(|d| d.severity == Severity::Info && d.message.contains("UnusedModel")));
-        assert!(analysis
-            .diagnostics
-            .iter()
-            .any(|d| d.severity == Severity::Info && d.message.contains("has no summary or description")));
+        assert!(
+            analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error
+                    && d.message.contains("Unresolved local $ref"))
+        );
+        assert!(analysis.diagnostics.iter().any(
+            |d| d.severity == Severity::Warning && d.message.contains("Duplicate operationId")
+        ));
+        assert!(
+            analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Warning && d.message.contains("{petId}"))
+        );
+        assert!(
+            analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Info && d.message.contains("UnusedModel"))
+        );
+        assert!(
+            analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Info
+                    && d.message.contains("has no summary or description"))
+        );
         assert!(!analysis.locations.is_empty());
     }
 
@@ -1812,7 +1876,8 @@ definitions:
             "https://api.legacy.example.com/v1"
         );
         assert_eq!(
-            converted["paths"]["/items"]["post"]["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+            converted["paths"]["/items"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+                ["$ref"],
             "#/components/schemas/Item"
         );
         assert_eq!(

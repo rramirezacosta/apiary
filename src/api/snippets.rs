@@ -3,18 +3,17 @@
 use super::request::{BuiltRequest, is_sensitive_name, redact_json_body};
 
 pub fn curl_snippet(request: &BuiltRequest) -> String {
-    let mut snippet = format!(
-        "curl -X {} '{}'",
-        request.method,
-        request.safe_url
-    );
+    let mut snippet = format!("curl -X {} '{}'", request.method, request.safe_url);
     for (name, value) in &request.headers {
         let value = if is_sensitive_name(name.as_str()) {
             "<REDACTED>".to_string()
         } else {
             value.to_str().unwrap_or("<binary>").to_string()
         };
-        snippet.push_str(&format!(" \\\n  -H '{}'", shell_quote(&format!("{name}: {value}"))));
+        snippet.push_str(&format!(
+            " \\\n  -H '{}'",
+            shell_quote(&format!("{name}: {value}"))
+        ));
     }
     if !request.multipart_fields.is_empty() {
         for (name, value, is_file) in &request.multipart_fields {
@@ -82,9 +81,24 @@ pub fn request_snippets(request: &BuiltRequest) -> Vec<(&'static str, String)> {
     if let Some(body) = safe_body.as_deref() {
         powershell.push_str(&format!(" -Body {}", powershell_quote(body)));
     }
-    let fetch = build_fetch_snippet(request.method.as_str(), &url, &headers, safe_body.as_deref());
-    let go = build_go_snippet(request.method.as_str(), &url, &headers, safe_body.as_deref());
-    let rust = build_rust_snippet(request.method.as_str(), &url, &headers, safe_body.as_deref());
+    let fetch = build_fetch_snippet(
+        request.method.as_str(),
+        &url,
+        &headers,
+        safe_body.as_deref(),
+    );
+    let go = build_go_snippet(
+        request.method.as_str(),
+        &url,
+        &headers,
+        safe_body.as_deref(),
+    );
+    let rust = build_rust_snippet(
+        request.method.as_str(),
+        &url,
+        &headers,
+        safe_body.as_deref(),
+    );
     vec![
         ("curl", curl_snippet(request)),
         ("Fetch (JS)", fetch),
@@ -190,7 +204,6 @@ fn build_rust_snippet(
     lines.join("\n")
 }
 
-
 fn shell_quote(value: &str) -> String {
     value.replace('\'', "'\\''")
 }
@@ -198,4 +211,3 @@ fn shell_quote(value: &str) -> String {
 fn powershell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
-

@@ -1,29 +1,33 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod response;
+mod api;
+mod app;
+mod design;
 mod formats;
+mod grpc;
+mod i18n;
 mod openapi_lsp;
+mod proto;
+mod proto_lsp;
+mod response;
+mod spec;
+mod theme;
 mod ui;
 mod window_controls;
-mod i18n;
-mod theme;
-mod app;
-mod api;
-mod design;
-mod spec;
 
 use std::time::Duration;
 
-use app::{
-    CliAction, Workspace, install_application_commands, load_settings, parse_startup_args,
-};
-use theme::{ThemePreset, apply_font_overrides, apply_theme_preset};
+use app::{CliAction, Workspace, install_application_commands, load_settings, parse_startup_args};
 use gpui_kit::*;
+use theme::{ThemePreset, apply_font_overrides, apply_theme_preset};
 
 fn main() {
     let startup_targets = match parse_startup_args(std::env::args().skip(1)) {
         CliAction::Help => {
-            println!("Apiary {} — Native OpenAPI editor and API explorer", env!("CARGO_PKG_VERSION"));
+            println!(
+                "Apiary {} — Native OpenAPI editor and API explorer",
+                env!("CARGO_PKG_VERSION")
+            );
             println!();
             println!("Usage: apiary [OPTIONS] [FILE | URL]...");
             println!();
@@ -54,13 +58,12 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            let preset = ThemePreset::from_id(&settings.theme_preset).unwrap_or(
-                if settings.dark_theme {
+            let preset =
+                ThemePreset::from_id(&settings.theme_preset).unwrap_or(if settings.dark_theme {
                     ThemePreset::VscodeDark
                 } else {
                     ThemePreset::VscodeLight
-                },
-            );
+                });
             apply_theme_preset(cx, preset);
             apply_font_overrides(cx, &settings.ui_font_family, &settings.editor_font_family);
             install_application_commands(cx);

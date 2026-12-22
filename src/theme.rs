@@ -1,11 +1,12 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui_kit::{
+    App,
     component::{
         highlighter::HighlightTheme,
         theme::{Theme, ThemeConfig, ThemeMode},
     },
-    px, App,
+    px,
 };
 
 pub(crate) fn vscode_dark_theme_config() -> Rc<ThemeConfig> {
@@ -437,7 +438,8 @@ impl ThemePreset {
         Some(Arc::new(highlight))
     }
 
-    pub(crate) fn is_dark(self) -> bool {        !matches!(
+    pub(crate) fn is_dark(self) -> bool {
+        !matches!(
             self,
             Self::VscodeLight
                 | Self::DraculaAlucard

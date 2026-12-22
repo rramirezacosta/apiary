@@ -17,12 +17,12 @@ pub use cookies::{CookieJar, StoredCookie};
 pub use curl::{ParsedCurl, ParsedCurlAuth, curl_to_openapi_yaml, parse_curl};
 #[allow(unused_imports)]
 pub use model::{
-    ApiInfo, OAuthFlow, Operation, Parameter, Response, SecurityScheme, ServerInfo,
+    ApiInfo, GrpcOperation, OAuthFlow, Operation, Parameter, Response, SecurityScheme, ServerInfo,
     ServerVariable, TagInfo, api_info, api_info_with_base, operations, operations_with_base,
 };
 #[allow(unused_imports)]
 pub use request::{
-    AuthInput, BuiltRequest, MultipartField, MultipartValue, build_request,
+    AuthInput, BuiltRequest, MultipartField, MultipartValue, RequestExtras, build_request,
     build_request_with_extras, encode_form_urlencoded, encode_multipart_form, guess_mime_type,
     redact_sensitive_url, safe_url_for_display, substitute_env_vars,
 };
@@ -36,15 +36,15 @@ pub use sse::{SseEvent, SseParser, is_sse_content_type};
 #[cfg(test)]
 mod tests {
     use super::{
-        api_info, build_request, build_request_with_extras, curl_snippet,
-        format_example_for_media_type, media_type_example,
-        operation_schema_references, operations, redact_sensitive_url, request_snippets,
-        schema_lines, AuthInput,
+        AuthInput, RequestExtras, api_info, build_request, build_request_with_extras, curl_snippet,
+        format_example_for_media_type, media_type_example, operation_schema_references, operations,
+        redact_sensitive_url, request_snippets, schema_lines,
     };
     use serde_json::json;
 
     #[test]
-    fn extracts_operation_metadata_and_inherits_path_parameters() {        let spec = json!({
+    fn extracts_operation_metadata_and_inherits_path_parameters() {
+        let spec = json!({
             "info": {"title": "Pet API", "version": "1.0"},
             "servers": [{"url": "https://{region}.example.test/v1", "variables": {"region": {"default": "us"}}}],
             "paths": {"/pets/{id}": {
@@ -64,7 +64,12 @@ mod tests {
         assert_eq!(operations[0].parameters[0].name, "id");
         assert_eq!(operations[0].responses[0].status, "200");
         assert_eq!(operations[0].responses[0].headers[0].0, "X-Rate-Limit");
-        assert!(operations[0].responses[0].content[0].1.get("schema").is_some());
+        assert!(
+            operations[0].responses[0].content[0]
+                .1
+                .get("schema")
+                .is_some()
+        );
     }
 
     #[test]
@@ -213,8 +218,20 @@ mod tests {
         assert_eq!(info.tags[0].name, "pet");
         assert_eq!(info.tags[0].description, "Everything about your Pets");
         let operations = operations(&spec);
-        assert!(operations.iter().find(|operation| operation.path == "/pets").unwrap().secured);
-        assert!(!operations.iter().find(|operation| operation.path == "/login").unwrap().secured);
+        assert!(
+            operations
+                .iter()
+                .find(|operation| operation.path == "/pets")
+                .unwrap()
+                .secured
+        );
+        assert!(
+            !operations
+                .iter()
+                .find(|operation| operation.path == "/login")
+                .unwrap()
+                .secured
+        );
     }
 
     #[test]
@@ -236,7 +253,10 @@ mod tests {
             AuthInput::Bearer("top-secret"),
         )
         .unwrap();
-        assert_eq!(request.url.as_str(), "https://example.test/api/pets/a%2Fb?verbose=true");
+        assert_eq!(
+            request.url.as_str(),
+            "https://example.test/api/pets/a%2Fb?verbose=true"
+        );
         assert!(request.headers.iter().any(|(name, _)| name == "x-trace"));
         assert!(!curl_snippet(&request).contains("top-secret"));
         assert!(curl_snippet(&request).contains("<REDACTED>"));
@@ -248,12 +268,30 @@ mod tests {
             {"name": "id", "in": "path", "required": true}
         ]}}}});
         let operation = operations(&spec).remove(0);
-        assert!(build_request(&operation, "https://example.test", "{}", "", "", AuthInput::None)
+        assert!(
+            build_request(
+                &operation,
+                "https://example.test",
+                "{}",
+                "",
+                "",
+                AuthInput::None
+            )
             .unwrap_err()
-            .contains("Missing required path parameter"));
-        assert!(build_request(&operation, "file:///tmp", r#"{"id":1}"#, "", "", AuthInput::None)
+            .contains("Missing required path parameter")
+        );
+        assert!(
+            build_request(
+                &operation,
+                "file:///tmp",
+                r#"{"id":1}"#,
+                "",
+                "",
+                AuthInput::None
+            )
             .unwrap_err()
-            .contains("Only HTTP and HTTPS"));
+            .contains("Only HTTP and HTTPS")
+        );
     }
 
     #[test]
@@ -263,7 +301,11 @@ mod tests {
             "properties": {"id": {"type": "integer", "format": "int64"}, "friend": {"$ref": "#/components/schemas/Pet"}}
         });
         let lines = schema_lines("Pet", &schema, &[("Pet".to_string(), schema.clone())]);
-        assert!(lines.iter().any(|line| line.contains("id *: integer (int64)")));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("id *: integer (int64)"))
+        );
         assert!(lines.iter().any(|line| line.contains("cycle omitted")));
     }
 
@@ -322,9 +364,11 @@ mod tests {
         )
         .unwrap();
         assert!(api_key.url.as_str().contains("api_key=query-secret"));
-        assert!(request_snippets(&api_key)
-            .iter()
-            .all(|(_, snippet)| !snippet.contains("query-secret")));
+        assert!(
+            request_snippets(&api_key)
+                .iter()
+                .all(|(_, snippet)| !snippet.contains("query-secret"))
+        );
 
         let basic = build_request(
             &operation,
@@ -338,9 +382,11 @@ mod tests {
         assert!(basic.headers.iter().any(|(name, value)| {
             name == "authorization" && value.to_str().unwrap().starts_with("Basic ")
         }));
-        assert!(request_snippets(&basic)
-            .iter()
-            .all(|(_, snippet)| !snippet.contains("password")));
+        assert!(
+            request_snippets(&basic)
+                .iter()
+                .all(|(_, snippet)| !snippet.contains("password"))
+        );
     }
 
     #[test]
@@ -363,9 +409,11 @@ mod tests {
         assert!(request.url.as_str().contains("super-secret"));
         assert!(!request.safe_url.contains("super-secret"));
         assert!(request.safe_url.contains("REDACTED"));
-        assert!(request_snippets(&request)
-            .iter()
-            .all(|(_, snippet)| !snippet.contains("super-secret")));
+        assert!(
+            request_snippets(&request)
+                .iter()
+                .all(|(_, snippet)| !snippet.contains("super-secret"))
+        );
     }
 
     #[test]
@@ -377,16 +425,18 @@ mod tests {
             }}}}
         });
         let operation = operations(&spec).remove(0);
-        assert!(build_request(
-            &operation,
-            "https://example.test",
-            "{}",
-            "",
-            "",
-            AuthInput::None
-        )
-        .unwrap_err()
-        .contains("requires a request body"));
+        assert!(
+            build_request(
+                &operation,
+                "https://example.test",
+                "{}",
+                "",
+                "",
+                AuthInput::None
+            )
+            .unwrap_err()
+            .contains("requires a request body")
+        );
 
         let request = build_request(
             &operation,
@@ -404,7 +454,8 @@ mod tests {
 
     #[test]
     fn adds_custom_query_and_headers_without_leaking_secrets_in_safe_url() {
-        let spec = json!({"paths": {"/items": {"get": {"responses": {"200": {"description": "OK"}}}}}});
+        let spec =
+            json!({"paths": {"/items": {"get": {"responses": {"200": {"description": "OK"}}}}}});
         let operation = operations(&spec).remove(0);
         let request = build_request_with_extras(
             &operation,
@@ -413,20 +464,25 @@ mod tests {
             "",
             "",
             AuthInput::None,
-            &[
-                ("q".to_string(), "bruno".to_string()),
-                ("api_key".to_string(), "super-secret".to_string()),
-            ],
-            &[("X-Request-Id".to_string(), "abc-123".to_string())],
+            RequestExtras {
+                query: &[
+                    ("q".to_string(), "bruno".to_string()),
+                    ("api_key".to_string(), "super-secret".to_string()),
+                ],
+                headers: &[("X-Request-Id".to_string(), "abc-123".to_string())],
+            },
         )
         .unwrap();
         assert!(request.url.as_str().contains("q=bruno"));
         assert!(request.url.as_str().contains("super-secret"));
         assert!(!request.safe_url.contains("super-secret"));
         assert!(request.safe_url.contains("REDACTED"));
-        assert!(request.headers.iter().any(|(name, value)| {
-            name.as_str() == "x-request-id" && value == "abc-123"
-        }));
+        assert!(
+            request
+                .headers
+                .iter()
+                .any(|(name, value)| { name.as_str() == "x-request-id" && value == "abc-123" })
+        );
     }
 
     #[test]
@@ -482,8 +538,8 @@ mod tests {
 
     #[test]
     fn resolves_server_variables_env_vars_and_webhooks() {
-        use std::collections::HashMap;
         use super::substitute_env_vars;
+        use std::collections::HashMap;
         let doc = json!({
             "openapi": "3.1.0",
             "info": {"title": "Hooks API", "version": "1.0.0"},
@@ -568,7 +624,10 @@ mod tests {
         });
         let info = api_info(&doc);
         let op = &operations(&doc)[0];
-        let headers = vec![("content-type".to_string(), "application/json; charset=utf-8".to_string())];
+        let headers = vec![(
+            "content-type".to_string(),
+            "application/json; charset=utf-8".to_string(),
+        )];
 
         let ok = validate_response_against_operation(
             op,
@@ -590,7 +649,8 @@ mod tests {
         assert!(bad.issues.iter().any(|i| i.path == "$.name"));
         assert!(bad.issues.iter().any(|i| i.path == "$.id"));
 
-        let wrong_status = validate_response_against_operation(op, &info.schemas, "500", &headers, "{}");
+        let wrong_status =
+            validate_response_against_operation(op, &info.schemas, "500", &headers, "{}");
         assert!(wrong_status.issues.iter().any(|i| i.path == "status"));
     }
 
@@ -640,7 +700,8 @@ mod tests {
 
     #[test]
     fn parses_curl_get_flag_basic_auth_and_json_shorthand() {
-        let get_cmd = "curl -G -u alice:wonderland https://api.example.com/search -d 'q=rust+sse&limit=10'";
+        let get_cmd =
+            "curl -G -u alice:wonderland https://api.example.com/search -d 'q=rust+sse&limit=10'";
         let parsed = super::parse_curl(get_cmd).expect("get curl should parse");
         assert_eq!(parsed.method, "GET");
         assert_eq!(
@@ -660,7 +721,12 @@ mod tests {
         let parsed = super::parse_curl(json_cmd).expect("json curl should parse");
         assert_eq!(parsed.method, "POST");
         assert_eq!(parsed.content_type.as_deref(), Some("application/json"));
-        assert!(parsed.headers.iter().any(|(k, v)| k == "Accept" && v == "application/json"));
+        assert!(
+            parsed
+                .headers
+                .iter()
+                .any(|(k, v)| k == "Accept" && v == "application/json")
+        );
 
         assert!(super::parse_curl("").is_err());
         assert!(super::parse_curl("curl -H 'X-Test: 1'").is_err());
@@ -670,7 +736,9 @@ mod tests {
     #[test]
     fn parses_incremental_sse_stream_across_chunk_boundaries() {
         assert!(super::is_sse_content_type(Some("text/event-stream")));
-        assert!(super::is_sse_content_type(Some("Text/Event-Stream; charset=utf-8")));
+        assert!(super::is_sse_content_type(Some(
+            "Text/Event-Stream; charset=utf-8"
+        )));
         assert!(!super::is_sse_content_type(Some("application/json")));
         assert!(!super::is_sse_content_type(None));
 
@@ -759,7 +827,10 @@ mod tests {
 
         assert_eq!(super::guess_mime_type("avatar.png"), "image/png");
         assert_eq!(super::guess_mime_type("report.PDF"), "application/pdf");
-        assert_eq!(super::guess_mime_type("data.bin"), "application/octet-stream");
+        assert_eq!(
+            super::guess_mime_type("data.bin"),
+            "application/octet-stream"
+        );
 
         let bytes = super::encode_multipart_form(
             &[
@@ -779,7 +850,9 @@ mod tests {
             "BOUND",
         );
         let text = String::from_utf8(bytes).unwrap();
-        assert!(text.contains("--BOUND\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello\r\n"));
+        assert!(text.contains(
+            "--BOUND\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello\r\n"
+        ));
         assert!(text.contains("Content-Disposition: form-data; name=\"file\"; filename=\"doc.txt\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nabc\r\n"));
         assert!(text.ends_with("--BOUND--\r\n"));
 

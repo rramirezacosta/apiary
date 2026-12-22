@@ -10,6 +10,7 @@ pub(crate) fn language_for_path(path: &Path, contents: &str) -> &'static str {
     {
         Some("json") => "json",
         Some("yaml" | "yml") => "yaml",
+        Some("proto") => "proto",
         _ if contents.trim_start().starts_with('{') => "json",
         _ => "yaml",
     }
@@ -23,6 +24,7 @@ pub(crate) fn language_from_string_checked(language: &str) -> Option<&'static st
     match language {
         "json" => Some("json"),
         "yaml" | "yml" => Some("yaml"),
+        "proto" => Some("proto"),
         _ => None,
     }
 }
@@ -63,9 +65,13 @@ pub(crate) fn format_document_contents_with_indent(
 
 pub(crate) fn parse_document_value(source: &str) -> Option<serde_json::Value> {
     if source.trim_start().starts_with('{') {
-        serde_json::from_str(source).ok().or_else(|| serde_yaml::from_str(source).ok())
+        serde_json::from_str(source)
+            .ok()
+            .or_else(|| serde_yaml::from_str(source).ok())
     } else {
-        serde_yaml::from_str(source).ok().or_else(|| serde_json::from_str(source).ok())
+        serde_yaml::from_str(source)
+            .ok()
+            .or_else(|| serde_json::from_str(source).ok())
     }
 }
 

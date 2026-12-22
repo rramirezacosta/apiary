@@ -45,7 +45,7 @@ impl Workspace {
         if cfg!(target_os = "windows") {
             let close_workspace = cx.entity();
             window.on_window_should_close(cx, move |window, cx| {
-                let _ = close_workspace.update(cx, |this, cx| {
+                close_workspace.update(cx, |this, cx| {
                     this.close_window(window, cx);
                 });
                 // close_window opens the confirmation dialog and calls
@@ -72,26 +72,59 @@ impl Workspace {
             .tooltip(ui_text(&ui_language, "Actions"))
             .dropdown_menu_with_anchor(menu_anchor, move |menu, _, _| {
                 menu.accessibility_label(ui_text(&menu_language, "Actions"))
-                    .menu(ui_text(&menu_language, "Quick jump"), Box::new(OpenQuickJump))
+                    .menu(
+                        ui_text(&menu_language, "Quick jump"),
+                        Box::new(OpenQuickJump),
+                    )
                     .separator()
                     .menu(ui_text(&menu_language, "New"), Box::new(NewDocument))
                     .menu(ui_text(&menu_language, "Open"), Box::new(OpenDocument))
                     .menu(ui_text(&menu_language, "Open URL…"), Box::new(OpenUrl))
-                    .menu(ui_text(&menu_language, "Import cURL…"), Box::new(ImportCurl))
-                    .menu(ui_text(&menu_language, "Load Pet Store sample"), Box::new(LoadSample))
+                    .menu(
+                        ui_text(&menu_language, "Import cURL…"),
+                        Box::new(ImportCurl),
+                    )
+                    .menu(
+                        ui_text(&menu_language, "Load Pet Store sample"),
+                        Box::new(LoadSample),
+                    )
                     .separator()
                     .menu(ui_text(&menu_language, "Save"), Box::new(SaveDocument))
-                    .menu(ui_text(&menu_language, "Save As…"), Box::new(SaveDocumentAs))
-                    .menu(ui_text(&menu_language, "Export JSON…"), Box::new(ExportJson))
-                    .menu(ui_text(&menu_language, "Export YAML…"), Box::new(ExportYaml))
+                    .menu(
+                        ui_text(&menu_language, "Save As…"),
+                        Box::new(SaveDocumentAs),
+                    )
+                    .menu(
+                        ui_text(&menu_language, "Export JSON…"),
+                        Box::new(ExportJson),
+                    )
+                    .menu(
+                        ui_text(&menu_language, "Export YAML…"),
+                        Box::new(ExportYaml),
+                    )
                     .separator()
-                    .menu(ui_text(&menu_language, "Convert Swagger 2.0 to OpenAPI 3.0"), Box::new(ConvertSwagger2))
-                    .menu(ui_text(&menu_language, "Bundle external $refs"), Box::new(BundleExternalRefs))
+                    .menu(
+                        ui_text(&menu_language, "Convert Swagger 2.0 to OpenAPI 3.0"),
+                        Box::new(ConvertSwagger2),
+                    )
+                    .menu(
+                        ui_text(&menu_language, "Bundle external $refs"),
+                        Box::new(BundleExternalRefs),
+                    )
                     .separator()
-                    .menu(ui_text(&menu_language, "Toggle Problems"), Box::new(ToggleProblems))
-                    .menu(ui_text(&menu_language, "Toggle Theme"), Box::new(ToggleTheme))
+                    .menu(
+                        ui_text(&menu_language, "Toggle Problems"),
+                        Box::new(ToggleProblems),
+                    )
+                    .menu(
+                        ui_text(&menu_language, "Toggle Theme"),
+                        Box::new(ToggleTheme),
+                    )
                     .separator()
-                    .menu(ui_text(&menu_language, "Keyboard shortcuts"), Box::new(ShowShortcuts))
+                    .menu(
+                        ui_text(&menu_language, "Keyboard shortcuts"),
+                        Box::new(ShowShortcuts),
+                    )
                     .menu(ui_text(&menu_language, "Settings"), Box::new(ShowSettings))
                     .menu(ui_text(&menu_language, "About Apiary"), Box::new(ShowAbout))
             })
@@ -103,88 +136,85 @@ impl Workspace {
             .gap_1()
             // Native Windows caption buttons sit edge to edge.
             .when(cfg!(target_os = "windows"), |this| this.gap_0())
-            .children(
-                effective_window_controls
-                    .order
-                    .iter()
-                    .map(|control| match control {
-                        WindowControl::Minimize => div()
-                            .window_control_area(WindowControlArea::Min)
-                            .child(
-                                Button::new("window-minimize")
-                                    .icon(assets::IconName::WindowMinimize)
-                                    .ghost()
-                                    .small()
-                                    .w(px(chrome::WINDOW_CONTROL_WIDTH))
-                                    .h(px(chrome::WINDOW_CONTROL_HEIGHT))
-                                    .rounded(px(crate::design::radius::WINDOW_CONTROL))
-                                    .accessibility_label(ui_text(&ui_language, "Minimize window"))
-                                    .tooltip(ui_text(&ui_language, "Minimize"))
-                                    .on_click(|_, window, _| window.minimize_window()),
-                            )
-                            .into_any_element(),
-                        WindowControl::Maximize => div()
-                            .window_control_area(WindowControlArea::Max)
-                            .child(
-                                Button::new("window-maximize")
-                                    .icon(if is_maximized {
-                                        assets::IconName::WindowRestore
-                                    } else {
-                                        assets::IconName::WindowMaximize
-                                    })
-                                    .ghost()
-                                    .small()
-                                    .w(px(chrome::WINDOW_CONTROL_WIDTH))
-                                    .h(px(chrome::WINDOW_CONTROL_HEIGHT))
-                                    .rounded(px(crate::design::radius::WINDOW_CONTROL))
-                                    .accessibility_label(if is_maximized {
-                                        ui_text(&ui_language, "Restore window")
-                                    } else {
-                                        ui_text(&ui_language, "Maximize window")
-                                    })
-                                    .tooltip(if is_maximized {
-                                        ui_text(&ui_language, "Restore")
-                                    } else {
-                                        ui_text(&ui_language, "Maximize")
-                                    })
-                                    .on_click(|_, window, _| window.zoom_window()),
-                            )
-                            .into_any_element(),
-                        WindowControl::Close => {
-                            // Every desktop turns the close control red on hover.
-                            let close_button = Button::new("window-close")
-                                .icon(assets::IconName::WindowClose)
-                                .custom(
-                                    ButtonCustomVariant::new(cx)
-                                        .foreground(cx.theme().secondary_foreground)
-                                        .hover(cx.theme().red)
-                                        .hover_foreground(cx.theme().danger_foreground)
-                                        .active(cx.theme().danger_active),
-                                )
+            .children(effective_window_controls.order.iter().map(|control| {
+                match control {
+                    WindowControl::Minimize => div()
+                        .window_control_area(WindowControlArea::Min)
+                        .child(
+                            Button::new("window-minimize")
+                                .icon(assets::IconName::WindowMinimize)
+                                .ghost()
                                 .small()
                                 .w(px(chrome::WINDOW_CONTROL_WIDTH))
                                 .h(px(chrome::WINDOW_CONTROL_HEIGHT))
                                 .rounded(px(crate::design::radius::WINDOW_CONTROL))
-                                .accessibility_label(ui_text(&ui_language, "Close window"))
-                                .tooltip(ui_text(&ui_language, "Close window"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    // On Windows the native hit-test path posts
-                                    // WM_CLOSE, handled by on_window_should_close.
-                                    if !cfg!(target_os = "windows") {
-                                        this.close_window(window, cx);
-                                    }
-                                }));
-                            if cfg!(target_os = "windows") {
-                                div()
-                                    .window_control_area(WindowControlArea::Close)
-                                    .child(close_button)
-                                    .into_any_element()
-                            } else {
-                                close_button.into_any_element()
-                            }
+                                .accessibility_label(ui_text(&ui_language, "Minimize window"))
+                                .tooltip(ui_text(&ui_language, "Minimize"))
+                                .on_click(|_, window, _| window.minimize_window()),
+                        )
+                        .into_any_element(),
+                    WindowControl::Maximize => div()
+                        .window_control_area(WindowControlArea::Max)
+                        .child(
+                            Button::new("window-maximize")
+                                .icon(if is_maximized {
+                                    assets::IconName::WindowRestore
+                                } else {
+                                    assets::IconName::WindowMaximize
+                                })
+                                .ghost()
+                                .small()
+                                .w(px(chrome::WINDOW_CONTROL_WIDTH))
+                                .h(px(chrome::WINDOW_CONTROL_HEIGHT))
+                                .rounded(px(crate::design::radius::WINDOW_CONTROL))
+                                .accessibility_label(if is_maximized {
+                                    ui_text(&ui_language, "Restore window")
+                                } else {
+                                    ui_text(&ui_language, "Maximize window")
+                                })
+                                .tooltip(if is_maximized {
+                                    ui_text(&ui_language, "Restore")
+                                } else {
+                                    ui_text(&ui_language, "Maximize")
+                                })
+                                .on_click(|_, window, _| window.zoom_window()),
+                        )
+                        .into_any_element(),
+                    WindowControl::Close => {
+                        // Every desktop turns the close control red on hover.
+                        let close_button = Button::new("window-close")
+                            .icon(assets::IconName::WindowClose)
+                            .custom(
+                                ButtonCustomVariant::new(cx)
+                                    .foreground(cx.theme().secondary_foreground)
+                                    .hover(cx.theme().red)
+                                    .hover_foreground(cx.theme().danger_foreground)
+                                    .active(cx.theme().danger_active),
+                            )
+                            .small()
+                            .w(px(chrome::WINDOW_CONTROL_WIDTH))
+                            .h(px(chrome::WINDOW_CONTROL_HEIGHT))
+                            .rounded(px(crate::design::radius::WINDOW_CONTROL))
+                            .accessibility_label(ui_text(&ui_language, "Close window"))
+                            .tooltip(ui_text(&ui_language, "Close window"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                // On Windows the native hit-test path posts
+                                // WM_CLOSE, handled by on_window_should_close.
+                                if !cfg!(target_os = "windows") {
+                                    this.close_window(window, cx);
+                                }
+                            }));
+                        if cfg!(target_os = "windows") {
+                            div()
+                                .window_control_area(WindowControlArea::Close)
+                                .child(close_button)
+                                .into_any_element()
+                        } else {
+                            close_button.into_any_element()
                         }
-                    }),
-            );
+                    }
+                }
+            }));
         let workspace_entity = cx.entity();
         let tab_close_on_left = resolve_tab_close_position(
             self.settings.tab_close_button_position,
@@ -327,7 +357,7 @@ impl Workspace {
                             menu.item(
                                 PopupMenuItem::new(ui_text(&menu_language, "Close others"))
                                     .on_click(move |_, _, app| {
-                                        let _ = close_workspace.update(app, |this, cx| {
+                                        close_workspace.update(app, |this, cx| {
                                             this.close_other_tabs(id, cx);
                                         });
                                     }),
@@ -335,7 +365,7 @@ impl Workspace {
                             .item(
                                 PopupMenuItem::new(ui_text(&menu_language, "Close to the right"))
                                     .on_click(move |_, _, app| {
-                                        let _ = close_right_workspace.update(app, |this, cx| {
+                                        close_right_workspace.update(app, |this, cx| {
                                             this.close_tabs_to_right(id, cx);
                                         });
                                     }),
@@ -348,7 +378,7 @@ impl Workspace {
                                                 path.display().to_string(),
                                             ));
                                             let copied_path = path.display().to_string();
-                                            let _ = copy_workspace.update(app, |this, cx| {
+                                            copy_workspace.update(app, |this, cx| {
                                                 this.status = ui_text_with(
                                                     &this.settings.ui_language,
                                                     "Copied {path}",
@@ -357,7 +387,7 @@ impl Workspace {
                                                 cx.notify();
                                             });
                                         } else {
-                                            let _ = copy_workspace.update(app, |this, cx| {
+                                            copy_workspace.update(app, |this, cx| {
                                                 this.status = ui_text(
                                                     &this.settings.ui_language,
                                                     "This document has no file path",
@@ -454,7 +484,7 @@ impl Workspace {
                         }),
                     )
                     .on_hover(move |hovered, _, app| {
-                        let _ = tab_workspace.update(app, |this, cx| {
+                        tab_workspace.update(app, |this, cx| {
                             this.hovered_document_tab = if *hovered {
                                 Some(id)
                             } else if this.hovered_document_tab == Some(id) {
@@ -479,8 +509,7 @@ impl Workspace {
             })
             .children(self.request_tabs.iter().map(|tab| {
                 let tab_id = tab.id;
-                let active =
-                    self.active_request_tab == Some(tab_id) && !self.settings_tab_active;
+                let active = self.active_request_tab == Some(tab_id) && !self.settings_tab_active;
                 let method = tab.method.clone();
                 let path = tab.operation_path.clone();
                 let full_label = format!("{method} {path}");
@@ -496,10 +525,8 @@ impl Workspace {
                 } else {
                     None
                 };
-                let select_accessibility_label = format!(
-                    "{} {full_label}",
-                    ui_text(&ui_language, "Request tab")
-                );
+                let select_accessibility_label =
+                    format!("{} {full_label}", ui_text(&ui_language, "Request tab"));
                 let select_button = Button::new(format!("select-request-tab-{tab_id}"))
                     .label(truncate_tab_label(&path, TAB_LABEL_MAX_WIDTH))
                     .ghost()
@@ -621,7 +648,7 @@ impl Workspace {
                             title.clone()
                         };
                         menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, app| {
-                            let _ = ws.update(app, |this, cx| {
+                            ws.update(app, |this, cx| {
                                 this.active_document = idx;
                                 this.active_request_tab = None;
                                 this.settings_tab_active = false;
@@ -637,7 +664,7 @@ impl Workspace {
                             let ws = workspace.clone();
                             menu = menu.item(PopupMenuItem::new(label.clone()).on_click(
                                 move |_, _, app| {
-                                    let _ = ws.update(app, |this, cx| {
+                                    ws.update(app, |this, cx| {
                                         this.activate_request_tab(id, cx);
                                     });
                                 },
@@ -649,7 +676,7 @@ impl Workspace {
                         menu = menu.separator().item(
                             PopupMenuItem::new(ui_text(&switcher_language, "Settings")).on_click(
                                 move |_, _, app| {
-                                    let _ = ws.update(app, |this, cx| {
+                                    ws.update(app, |this, cx| {
                                         this.settings_tab_active = true;
                                         cx.notify();
                                     });
@@ -826,12 +853,18 @@ impl Workspace {
                     window.start_window_move();
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
-                this.title_bar_drag_origin = None;
-            }))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| {
-                this.title_bar_drag_origin = None;
-            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.title_bar_drag_origin = None;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.title_bar_drag_origin = None;
+                }),
+            )
             .child(left_content)
             .child(title_bar_drag_region)
             .child(right_content);

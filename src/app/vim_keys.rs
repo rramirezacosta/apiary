@@ -4,8 +4,8 @@
 //! GPUI glue: reading the editor state, routing keystrokes, and mirroring the
 //! engine's text/cursor/selection back into the editor.
 
-use super::*;
 use super::vim_engine::{self, VimModeSummary, VimVisualKind};
+use super::*;
 use gpui_kit::base::input::InputHitArea;
 
 #[derive(Clone, Copy)]
@@ -237,12 +237,7 @@ impl Workspace {
         self.on_vim_named_action("home", false, window, cx);
     }
 
-    pub(super) fn on_vim_end(
-        &mut self,
-        _: &MoveEnd,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn on_vim_end(&mut self, _: &MoveEnd, window: &mut Window, cx: &mut Context<Self>) {
         self.on_vim_named_action("end", false, window, cx);
     }
 
@@ -335,13 +330,14 @@ impl Workspace {
         let Some((editor, text, _)) = self.vim_editor_context(cx) else {
             return;
         };
-        let Some(offset) = editor
-            .read(cx)
-            .hit_test(event.position)
-            .and_then(|hit| match hit.area {
-                InputHitArea::Text { offset, .. } => Some(offset),
-                _ => None,
-            })
+        let Some(offset) =
+            editor
+                .read(cx)
+                .hit_test(event.position)
+                .and_then(|hit| match hit.area {
+                    InputHitArea::Text { offset, .. } => Some(offset),
+                    _ => None,
+                })
         else {
             return;
         };
@@ -367,13 +363,14 @@ impl Workspace {
         let Some((editor, text, _)) = self.vim_editor_context(cx) else {
             return;
         };
-        let Some(offset) = editor
-            .read(cx)
-            .hit_test(event.position)
-            .and_then(|hit| match hit.area {
-                InputHitArea::Text { offset, .. } => Some(offset),
-                _ => None,
-            })
+        let Some(offset) =
+            editor
+                .read(cx)
+                .hit_test(event.position)
+                .and_then(|hit| match hit.area {
+                    InputHitArea::Text { offset, .. } => Some(offset),
+                    _ => None,
+                })
         else {
             return;
         };
@@ -550,17 +547,16 @@ impl Workspace {
         cx: &mut Context<Self>,
         from_key: bool,
     ) {
-        let changed = if let Some((range, replacement)) =
-            vim_engine::text_diff(input_text, &outcome.text)
-        {
-            editor.update(cx, |state, cx| {
-                state.set_selected_range(range, cx);
-                state.replace(replacement, window, cx);
-            });
-            true
-        } else {
-            false
-        };
+        let changed =
+            if let Some((range, replacement)) = vim_engine::text_diff(input_text, &outcome.text) {
+                editor.update(cx, |state, cx| {
+                    state.set_selected_range(range, cx);
+                    state.replace(replacement, window, cx);
+                });
+                true
+            } else {
+                false
+            };
         let position = vim_engine::byte_offset_to_position(&outcome.text, outcome.cursor_offset);
         let selection = editor_selection_after_vim_key(visual_was_active, &outcome);
         editor.update(cx, |state, cx| {
@@ -637,11 +633,11 @@ impl Workspace {
             // engine so its next command starts from the restored state.
             // (The native actions are deferred, so this also runs on the next
             // key through `prepare_key`.)
-            if let Some((_, text, offset)) = self.vim_editor_context(cx) {
-                if let Some(document) = self.active_mut() {
-                    document.vim_engine.sync_cursor(&text, offset);
-                    outcome.summary = document.vim_engine.summary();
-                }
+            if let Some((_, text, offset)) = self.vim_editor_context(cx)
+                && let Some(document) = self.active_mut()
+            {
+                document.vim_engine.sync_cursor(&text, offset);
+                outcome.summary = document.vim_engine.summary();
             }
         }
         Self::apply_vimcore_scroll(&editor, &outcome, fallback_line_height, cx);
@@ -650,11 +646,11 @@ impl Workspace {
         if let Some(message) = outcome.effects.status_message.take() {
             self.show_vim_message(message, cx);
         }
-        if outcome.effects.search_changed {
-            if let Some(document) = self.active_mut() {
-                document.vim_search_matches = outcome.effects.search_matches.clone();
-                document.vim_search_current = outcome.effects.current_search.clone();
-            }
+        if outcome.effects.search_changed
+            && let Some(document) = self.active_mut()
+        {
+            document.vim_search_matches = outcome.effects.search_matches.clone();
+            document.vim_search_current = outcome.effects.current_search.clone();
         }
         if outcome.effects.bell {
             self.flash_vim_bell(cx);
@@ -740,11 +736,8 @@ impl Workspace {
             });
         }
         if let Some(block) = document.vim_block_insert.as_mut() {
-            let cursor_column = vim_engine::virtual_column(
-                &outcome.text,
-                outcome.cursor_offset,
-                tab_width,
-            );
+            let cursor_column =
+                vim_engine::virtual_column(&outcome.text, outcome.cursor_offset, tab_width);
             let typed = cursor_column.saturating_sub(block.anchor_column);
             block.offsets = vim_engine::block_insert_cursor_offsets(
                 &outcome.text,
@@ -784,23 +777,15 @@ impl Workspace {
             "validateremoterefs" | "validateremote" => {
                 self.on_validate_remote_refs(&ValidateRemoteRefs, window, cx)
             }
-            "searchdocument" | "search" => {
-                self.on_search_document(&SearchDocument, window, cx)
-            }
+            "searchdocument" | "search" => self.on_search_document(&SearchDocument, window, cx),
             "togglepreview" | "preview" => self.on_toggle_preview(&TogglePreview, window, cx),
-            "toggleproblems" | "problems" => {
-                self.on_toggle_problems(&ToggleProblems, window, cx)
-            }
-            "togglelinenumbers" | "linenumbers" => {
-                self.on_toggle_line_numbers(window, cx)
-            }
+            "toggleproblems" | "problems" => self.on_toggle_problems(&ToggleProblems, window, cx),
+            "togglelinenumbers" | "linenumbers" => self.on_toggle_line_numbers(window, cx),
             "togglevimmode" | "vim" => self.on_toggle_vim_mode(window, cx),
             "showsettings" | "settings" | "opensettings" => {
                 self.on_show_settings(&ShowSettings, window, cx)
             }
-            "showshortcuts" | "shortcuts" => {
-                self.on_show_shortcuts(&ShowShortcuts, window, cx)
-            }
+            "showshortcuts" | "shortcuts" => self.on_show_shortcuts(&ShowShortcuts, window, cx),
             "showabout" | "about" => self.on_about(&ShowAbout, window, cx),
             "loadsample" | "sample" => self.on_load_sample(&LoadSample, window, cx),
             "exportjson" => self.on_export_json(&ExportJson, window, cx),
@@ -869,7 +854,9 @@ impl Workspace {
         {
             return None;
         }
-        let summary = self.active().map(|document| document.vim_engine.summary())?;
+        let summary = self
+            .active()
+            .map(|document| document.vim_engine.summary())?;
         let theme = cx.theme();
         let (text, cursor, is_prompt, is_error) = match &summary.command_line {
             Some(line) => (
@@ -915,13 +902,7 @@ impl Workspace {
                 .text_color(prompt_color)
                 .child(div().flex_none().child(before.to_string()))
                 .when(is_prompt, |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .w(px(8.))
-                            .h(px(16.))
-                            .bg(prompt_color),
-                    )
+                    this.child(div().flex_none().w(px(8.)).h(px(16.)).bg(prompt_color))
                 })
                 .child(div().flex_none().child(after.to_string()))
                 .into_any_element(),
@@ -992,10 +973,9 @@ impl Workspace {
 
     /// Text width in display columns, from the laid-out editor.
     fn vim_columns(&self, state: &EditorState) -> usize {
-        let text_width = (state.input_bounds().size.width
-            - state.line_number_width())
-        .max(px(0.))
-        .as_f32();
+        let text_width = (state.input_bounds().size.width - state.line_number_width())
+            .max(px(0.))
+            .as_f32();
         let char_width = (self.settings.editor_font_size as f32 * 0.6).max(1.0);
         ((text_width / char_width).floor() as usize).max(20)
     }
@@ -1068,8 +1048,8 @@ impl Workspace {
                 // (negative) scroll offset. This also works for rows outside
                 // the current viewport, unlike `row_bounds`.
                 let display_map = state.display_map();
-                let row_top = display_map.buffer_line_to_display_row(line) as f64 * line_height
-                    + scroll;
+                let row_top =
+                    display_map.buffer_line_to_display_row(line) as f64 * line_height + scroll;
                 let row_height = display_map
                     .visible_wrap_row_count_for_buffer_line(line)
                     .max(1) as f64
@@ -1152,9 +1132,7 @@ fn vim_editor_selection(
     if !summary.visual {
         return None;
     }
-    let Some(visual) = visual else {
-        return None;
-    };
+    let visual = visual?;
     match visual.kind {
         VimVisualKind::Block => {
             let tab_width = summary.options.tabstop;
@@ -1208,7 +1186,7 @@ fn editor_selection_after_vim_key(
         // the editor is already showing.
         return None;
     }
-    visual_was_active.then(|| VimEditorSelection::Single {
+    visual_was_active.then_some(VimEditorSelection::Single {
         range: outcome.cursor_offset..outcome.cursor_offset,
         reversed: false,
     })
@@ -1327,8 +1305,16 @@ impl VimUndoState {
     /// Cursors the next undo/redo steps will restore, newest first.
     pub(super) fn cursor_hints(&self) -> (Vec<usize>, Vec<usize>) {
         (
-            self.undo.iter().rev().map(|group| group.before_cursor).collect(),
-            self.redo.iter().rev().map(|group| group.after_cursor).collect(),
+            self.undo
+                .iter()
+                .rev()
+                .map(|group| group.before_cursor)
+                .collect(),
+            self.redo
+                .iter()
+                .rev()
+                .map(|group| group.after_cursor)
+                .collect(),
         )
     }
 
@@ -1396,9 +1382,7 @@ mod tests {
     fn collapse(selection: Option<VimEditorSelection>) -> Option<std::ops::Range<usize>> {
         match selection {
             Some(VimEditorSelection::Single { range, .. }) => Some(range),
-            Some(VimEditorSelection::Multiple { mut selections }) => {
-                Some(selections.remove(0).0)
-            }
+            Some(VimEditorSelection::Multiple { mut selections }) => Some(selections.remove(0).0),
             None => None,
         }
     }
@@ -1491,13 +1475,19 @@ mod tests {
 
     #[test]
     fn scroll_anchor_targets_stay_in_negative_offset_space() {
-        assert_eq!(scroll_target(0., 150., 20., 100., ScrollAnchor::Cursor), -70.);
+        assert_eq!(
+            scroll_target(0., 150., 20., 100., ScrollAnchor::Cursor),
+            -70.
+        );
         assert_eq!(scroll_target(0., 40., 20., 100., ScrollAnchor::Cursor), 0.);
         assert_eq!(
             scroll_target(-50., 120., 20., 100., ScrollAnchor::Center),
             -130.
         );
-        assert_eq!(scroll_target(-50., 120., 20., 100., ScrollAnchor::Top), -170.);
+        assert_eq!(
+            scroll_target(-50., 120., 20., 100., ScrollAnchor::Top),
+            -170.
+        );
         assert_eq!(
             scroll_target(-50., 120., 20., 100., ScrollAnchor::Bottom),
             -90.
@@ -1640,6 +1630,9 @@ mod tests {
     fn undo_state_tracks_ungrouped_edits() {
         let mut state = VimUndoState::default();
         state.record_edit("abc", "abcd", 4);
-        assert_eq!(state.pop_undo("abcd", true).map(|group| group.steps), Some(1));
+        assert_eq!(
+            state.pop_undo("abcd", true).map(|group| group.steps),
+            Some(1)
+        );
     }
 }

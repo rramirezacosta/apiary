@@ -59,6 +59,7 @@ pub(crate) enum WindowControl {
 }
 
 impl WindowControl {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     fn from_gnome_name(name: &str) -> Option<Self> {
         match name.trim() {
             "minimize" => Some(Self::Minimize),
@@ -75,7 +76,9 @@ pub(crate) struct WindowControlsLayout {
     pub(crate) order: Vec<WindowControl>,
 }
 
-pub(crate) fn default_window_controls_layout(position: WindowControlsPosition) -> WindowControlsLayout {
+pub(crate) fn default_window_controls_layout(
+    position: WindowControlsPosition,
+) -> WindowControlsLayout {
     let order = match position {
         WindowControlsPosition::Left => vec![
             WindowControl::Close,
@@ -91,6 +94,7 @@ pub(crate) fn default_window_controls_layout(position: WindowControlsPosition) -
     WindowControlsLayout { position, order }
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn gnome_button_layout(layout: &str) -> Option<WindowControlsLayout> {
     let layout = layout.trim().trim_matches(['\'', '"']);
     let (left, right) = layout.split_once(':')?;
@@ -120,6 +124,7 @@ pub(crate) fn gnome_button_layout(layout: &str) -> Option<WindowControlsLayout> 
     Some(WindowControlsLayout { position, order })
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn kde_button_layout(kwinrc: &str) -> Option<WindowControlsLayout> {
     let mut in_decoration_section = false;
     let mut left_raw: Option<&str> = None;

@@ -9,7 +9,7 @@ impl Workspace {
         let mono_font = cx.theme().mono_font_family.clone();
         let muted_foreground = cx.theme().muted_foreground;
         let mut preview_body = v_flex();
-            preview_body = preview_body.child(
+        preview_body = preview_body.child(
                 v_flex()
                     .w_full()
                     .gap_2()
