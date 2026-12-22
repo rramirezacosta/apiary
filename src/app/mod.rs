@@ -678,6 +678,10 @@ pub(crate) struct RequestParamRowView {
     value: String,
     name_input: Option<Entity<InputState>>,
     value_input: Entity<InputState>,
+    /// `(base, index)` when this row is an item of an expanded list argument.
+    list_item: Option<(String, usize)>,
+    /// The row itself is a list argument that has not been expanded yet.
+    is_list: bool,
 }
 
 pub struct Workspace {

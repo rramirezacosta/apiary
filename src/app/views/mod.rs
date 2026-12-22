@@ -421,6 +421,47 @@ impl Workspace {
                     })
                     .child(row.description.clone())
             })
+            .when_some(row.list_item.clone(), |this, _| {
+                let up_workspace = workspace.clone();
+                let down_workspace = workspace.clone();
+                this.child(
+                    h_flex()
+                        .flex_none()
+                        .items_center()
+                        .child(
+                            Button::new(format!("request-param-up-{tab_id}-{row_index}"))
+                                .icon(assets::IconName::ChevronUp)
+                                .ghost()
+                                .small()
+                                .accessibility_label(ui_text(
+                                    &self.settings.ui_language,
+                                    "Move item up",
+                                ))
+                                .tooltip(ui_text(&self.settings.ui_language, "Move item up"))
+                                .on_click(move |_, _, cx| {
+                                    up_workspace.update(cx, |this, cx| {
+                                        this.move_request_param_item(tab_id, row_index, -1, cx);
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new(format!("request-param-down-{tab_id}-{row_index}"))
+                                .icon(assets::IconName::ChevronDown)
+                                .ghost()
+                                .small()
+                                .accessibility_label(ui_text(
+                                    &self.settings.ui_language,
+                                    "Move item down",
+                                ))
+                                .tooltip(ui_text(&self.settings.ui_language, "Move item down"))
+                                .on_click(move |_, _, cx| {
+                                    down_workspace.update(cx, |this, cx| {
+                                        this.move_request_param_item(tab_id, row_index, 1, cx);
+                                    });
+                                }),
+                        ),
+                )
+            })
             .child(
                 div().flex_none().child(
                     Button::new(format!("request-param-remove-{tab_id}-{row_index}"))

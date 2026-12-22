@@ -764,10 +764,47 @@ impl Workspace {
         if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
             && row_index < tab.params.len()
         {
-            tab.params.remove(row_index);
+            let removed = tab.params.remove(row_index);
+            if let Some((base, _)) = removed.name.rsplit_once('.') {
+                let names = tab
+                    .params
+                    .iter()
+                    .map(|row| row.name.clone())
+                    .collect::<Vec<_>>();
+                for (row, name) in tab
+                    .params
+                    .iter_mut()
+                    .zip(reindexed_list_names(&names, base))
+                {
+                    row.name = name;
+                }
+            }
         }
         self.request_validation_message.clear();
         cx.notify();
+    }
+
+    /// Moves a list item up or down by swapping its index with its neighbor.
+    pub(super) fn move_request_param_item(
+        &mut self,
+        tab_id: u64,
+        row_index: usize,
+        delta: isize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+            let mut names = tab
+                .params
+                .iter()
+                .map(|row| row.name.clone())
+                .collect::<Vec<_>>();
+            if move_list_item(&mut names, row_index, delta) {
+                for (row, name) in tab.params.iter_mut().zip(names) {
+                    row.name = name;
+                }
+                cx.notify();
+            }
+        }
     }
 
     pub(super) fn add_request_param(
@@ -807,6 +844,14 @@ impl Workspace {
         let Some(tab_position) = self.request_tabs.iter().position(|tab| tab.id == tab_id) else {
             return;
         };
+        // Adding to a plain list row converts it into an indexed family.
+        if let Some(row) = self.request_tabs[tab_position]
+            .params
+            .iter_mut()
+            .find(|row| row.name == base)
+        {
+            row.name = format!("{base}.0");
+        }
         let next_index = next_list_index(
             &self.request_tabs[tab_position]
                 .params
@@ -3745,9 +3790,53 @@ fn next_list_index(names: &[&str], base: &str) -> usize {
         .unwrap_or(0)
 }
 
+fn reindexed_list_names(names: &[String], base: &str) -> Vec<String> {
+    let mut index = 0;
+    names
+        .iter()
+        .map(|name| {
+            if let Some((candidate, suffix)) = name.rsplit_once('.')
+                && candidate == base
+                && suffix.parse::<usize>().is_ok()
+            {
+                let renamed = format!("{base}.{index}");
+                index += 1;
+                renamed
+            } else {
+                name.clone()
+            }
+        })
+        .collect()
+}
+
+fn move_list_item(names: &mut [String], row_index: usize, delta: isize) -> bool {
+    let Some((base, index)) = names
+        .get(row_index)
+        .and_then(|name| name.rsplit_once('.'))
+        .and_then(|(base, index)| {
+            index
+                .parse::<usize>()
+                .ok()
+                .map(|index| (base.to_string(), index))
+        })
+    else {
+        return false;
+    };
+    let target = index as isize + delta;
+    if target < 0 {
+        return false;
+    }
+    let target_name = format!("{base}.{target}");
+    let Some(sibling) = names.iter().position(|name| name == &target_name) else {
+        return false;
+    };
+    names.swap(row_index, sibling);
+    true
+}
+
 #[cfg(test)]
 mod list_tests {
-    use super::next_list_index;
+    use super::{move_list_item, next_list_index, reindexed_list_names};
 
     #[test]
     fn finds_the_next_list_index() {
@@ -3756,6 +3845,32 @@ mod list_tests {
             next_list_index(&["tags.0", "tags.2", "other.1", "tags.name"], "tags"),
             3
         );
+    }
+
+    #[test]
+    fn reindexes_and_moves_list_items() {
+        let names = ["values.0", "values.2", "other.1", "values.name"].map(str::to_string);
+        assert_eq!(
+            reindexed_list_names(&names, "values"),
+            vec![
+                "values.0".to_string(),
+                "values.1".to_string(),
+                "other.1".to_string(),
+                "values.name".to_string()
+            ]
+        );
+        let mut movable = vec!["values.0".to_string(), "values.1".to_string()];
+        assert!(move_list_item(&mut movable, 0, 1));
+        assert_eq!(
+            movable,
+            vec!["values.1".to_string(), "values.0".to_string()]
+        );
+        assert!(move_list_item(&mut movable, 0, -1));
+        assert_eq!(
+            movable,
+            vec!["values.0".to_string(), "values.1".to_string()]
+        );
+        assert!(!move_list_item(&mut movable, 0, -1));
     }
 }
 

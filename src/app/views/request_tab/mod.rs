@@ -352,6 +352,21 @@ impl Workspace {
                         value: row.value_input.read(cx).value().to_string(),
                         name_input: row.name_input.clone(),
                         value_input: row.value_input.clone(),
+                        list_item: row.name.rsplit_once('.').and_then(|(base, index)| {
+                            index
+                                .parse::<usize>()
+                                .ok()
+                                .map(|index| (base.to_string(), index))
+                        }),
+                        is_list: current
+                            .map(|parameter| {
+                                parameter
+                                    .schema
+                                    .get("type")
+                                    .and_then(serde_json::Value::as_str)
+                                    == Some("array")
+                            })
+                            .unwrap_or(false),
                     }
                 })
                 .collect::<Vec<_>>();

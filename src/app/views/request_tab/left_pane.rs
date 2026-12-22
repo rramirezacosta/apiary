@@ -106,6 +106,10 @@ impl Workspace {
                                 && !bases.iter().any(|candidate| candidate == base)
                             {
                                 bases.push(base.to_string());
+                            } else if row.is_list
+                                && !bases.iter().any(|candidate| candidate == &row.name)
+                            {
+                                bases.push(row.name.clone());
                             }
                         }
                         bases

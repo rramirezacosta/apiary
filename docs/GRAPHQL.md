@@ -124,8 +124,8 @@ instead of being dropped.
 
 ## Current limitations
 
-- List arguments with a default value expand into indexed item rows (with an
-  **Add item** button); lists without a default are edited as JSON text.
-  Input objects expand into one row per leaf field.
+- List arguments expand into indexed item rows (with add, remove and reorder
+  controls); lists without a default start as a single row that becomes indexed
+  when you add an item. Input objects expand into one row per leaf field.
 - An attached schema participates in validation, preview and editor completions;
   it is written back only through the merge code action.
