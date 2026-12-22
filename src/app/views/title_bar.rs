@@ -67,6 +67,7 @@ impl Workspace {
         };
         let actions_menu = Button::new("actions-menu")
             .icon(assets::IconName::Menu)
+            .ghost()
             .tooltip(ui_text(&ui_language, "Actions"))
             .dropdown_menu_with_anchor(menu_anchor, move |menu, _, _| {
                 menu.accessibility_label(ui_text(&menu_language, "Actions"))
