@@ -410,6 +410,36 @@ pub(crate) fn merge_schema_into_source(source: &str, attached: &str) -> Option<S
     Some(format!("{}\n\n{}", source.trim_end(), sdl.trim_end()))
 }
 
+/// Fetches a GraphQL introspection result from an endpoint with the supplied
+/// extra headers (auth, cookies, …).
+pub(crate) async fn fetch_introspection(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(String, String)],
+) -> Result<String, String> {
+    let mut request = client
+        .post(url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(reqwest::header::ACCEPT, "application/json");
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    let response = request
+        .body(serde_json::json!({ "query": INTROSPECTION_QUERY }).to_string())
+        .send()
+        .await
+        .map_err(|error| error.without_url().to_string())?;
+    let status = response.status();
+    let body = response
+        .text()
+        .await
+        .map_err(|error| error.without_url().to_string())?;
+    if !status.is_success() {
+        return Err(format!("HTTP {status}: {}", body.trim()));
+    }
+    Ok(body)
+}
+
 /// Converts an introspection result (JSON or YAML) to SDL.
 pub(crate) fn introspection_to_sdl(source: &str) -> Option<String> {
     let value = crate::formats::parse_document_value(source)?;
@@ -908,6 +938,72 @@ type User {
         assert!(value["components"]["schemas"]["User"].is_object());
         // Attached-schema positions are not mapped into this document.
         assert!(!bad.locations.contains_key("/components/schemas/User"));
+    }
+
+    #[test]
+    fn fetches_introspection_end_to_end() {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            loop {
+                let read = stream.read(&mut buffer).expect("read");
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&request);
+                if let Some(header_end) = text.find("\r\n\r\n") {
+                    let content_length = text[..header_end]
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    if request.len() >= header_end + 4 + content_length {
+                        break;
+                    }
+                }
+            }
+            let text = String::from_utf8_lossy(&request);
+            assert!(text.starts_with("POST /graphql"), "{text}");
+            assert!(text.contains("IntrospectionQuery"));
+            assert!(text.to_ascii_lowercase().contains("x-api-key: secret"));
+            let body = r#"{"data":{"__schema":{"queryType":{"name":"Query"},"types":[
+              {"kind":"OBJECT","name":"Query","fields":[
+                {"name":"hello","args":[],"type":{"kind":"SCALAR","name":"String"}}
+              ]}
+            ]}}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).expect("write");
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let client = reqwest::Client::new();
+            let body = fetch_introspection(
+                &client,
+                &format!("http://{address}/graphql"),
+                &[("x-api-key".to_string(), "secret".to_string())],
+            )
+            .await
+            .expect("fetches");
+            let sdl = introspection_to_sdl(&body).expect("converts");
+            assert!(sdl.contains("type Query"));
+            assert!(sdl.contains("hello: String"));
+        });
+        server.join().expect("server");
     }
 
     #[test]

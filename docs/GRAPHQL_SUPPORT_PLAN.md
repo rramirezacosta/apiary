@@ -71,7 +71,11 @@ runs queries, mutations and subscriptions against an endpoint. See
 - Unit tests in every `src/graphql/` module cover the parser, validation,
   projection, completions/hover/definitions and the subscription protocol.
 - The WebSocket client is tested against a real TCP WebSocket server, including
-  the subprotocol handshake.
+  the subprotocol handshake, for both the modern and legacy protocols.
+- Introspection fetching runs end-to-end against a local HTTP server (headers,
+  request body, response conversion).
+- An ignored `live_websocket_endpoint` test checks a real server when
+  `APIARY_GRAPHQL_WS_URL` is set.
 - `cargo test`, `cargo clippy` and `cargo fmt` are clean.
 
 ## Remaining and open questions

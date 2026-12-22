@@ -554,6 +554,42 @@ mod tests {
         );
     }
 
+    /// Opt-in check against a real endpoint:
+    /// `APIARY_GRAPHQL_WS_URL=wss://… cargo test -- --ignored live_websocket_endpoint`
+    #[test]
+    #[ignore = "requires APIARY_GRAPHQL_WS_URL"]
+    fn live_websocket_endpoint() {
+        let Ok(url) = std::env::var("APIARY_GRAPHQL_WS_URL") else {
+            return;
+        };
+        let query = std::env::var("APIARY_GRAPHQL_WS_QUERY")
+            .unwrap_or_else(|_| "subscription { __typename }".to_string());
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async move {
+            let request = handshake_request(&url, &[]).expect("request");
+            let (mut socket, response) = tokio_tungstenite::connect_async(request)
+                .await
+                .expect("connect");
+            let protocol = protocol_from_response(&response);
+            let mut events = Vec::new();
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                run_subscription(&mut socket, json!({ "query": query }), protocol, |event| {
+                    events.push(event)
+                }),
+            )
+            .await;
+            assert!(
+                !events.is_empty(),
+                "no events received from the live endpoint"
+            );
+            assert_eq!(events[0], SubscriptionEvent::Started);
+        });
+    }
+
     #[test]
     fn reports_connection_errors() {
         let runtime = tokio::runtime::Builder::new_current_thread()

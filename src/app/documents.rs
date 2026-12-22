@@ -1825,35 +1825,9 @@ impl Workspace {
         let server_for_request = server.clone();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move {
-            let result = async {
-                let mut request = client
-                    .post(&server_for_request)
-                    .header(reqwest::header::CONTENT_TYPE, "application/json")
-                    .header(reqwest::header::ACCEPT, "application/json");
-                for (name, value) in request_headers {
-                    request = request.header(name, value);
-                }
-                let response = request
-                    .body(
-                        serde_json::json!({ "query": crate::graphql::INTROSPECTION_QUERY })
-                            .to_string(),
-                    )
-                    .send()
-                    .await
-                    .map_err(format_reqwest_error)?;
-                let status = response.status();
-                let (body, truncated) =
-                    read_bounded_response(response, URL_IMPORT_RESPONSE_LIMIT).await?;
-                if truncated {
-                    return Err("Introspection response exceeds the 5 MiB import limit".to_string());
-                }
-                let body = String::from_utf8_lossy(&body).into_owned();
-                if !status.is_success() {
-                    return Err(format!("HTTP {status}: {}", body.trim()));
-                }
-                Ok::<_, String>(body)
-            }
-            .await;
+            let result =
+                crate::graphql::fetch_introspection(&client, &server_for_request, &request_headers)
+                    .await;
             let _ = sender.send(result);
         });
 
