@@ -597,7 +597,11 @@ mod tests {
         runtime.block_on(async move {
             let request = handshake_request(&url, &[]).expect("request");
             let (mut socket, response) = connect(request).await.expect("connect");
-            let protocol = protocol_from_response(&response);
+            let protocol = match std::env::var("APIARY_GRAPHQL_WS_PROTOCOL").as_deref() {
+                Ok("legacy") => SubscriptionProtocol::LegacyWs,
+                Ok("modern") => SubscriptionProtocol::TransportWs,
+                _ => protocol_from_response(&response),
+            };
             let mut events = Vec::new();
             let _ = tokio::time::timeout(
                 std::time::Duration::from_secs(15),

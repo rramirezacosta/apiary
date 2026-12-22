@@ -75,7 +75,10 @@ runs queries, mutations and subscriptions against an endpoint. See
 - Introspection fetching runs end-to-end against a local HTTP server (headers,
   request body, response conversion).
 - An ignored `live_websocket_endpoint` test checks a real server when
-  `APIARY_GRAPHQL_WS_URL` is set.
+  `APIARY_GRAPHQL_WS_URL` is set (`APIARY_GRAPHQL_WS_PROTOCOL=legacy|modern`
+  overrides the subprotocol). TLS and the wss handshake have been verified
+  against public hosts; a public GraphQL-over-WebSocket endpoint was not
+  reachable when last checked, so a full live subscription remains opt-in.
 - `cargo test`, `cargo clippy` and `cargo fmt` are clean.
 
 ## Remaining and open questions
