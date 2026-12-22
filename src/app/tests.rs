@@ -300,6 +300,23 @@ fn split_request_result_separates_summary_headers_and_body() {
     assert!(summary.is_none());
     assert!(headers.is_empty());
     assert_eq!(body, "Request failed: boom");
+    let (summary, headers, body) = split_request_result(
+        "GRPC 0 OK · 405 ms\ncontent-type: application/grpc\n\n{\"v\":\"6\"}",
+    );
+    assert_eq!(summary.as_deref(), Some("GRPC 0 OK · 405 ms"));
+    assert_eq!(headers, "content-type: application/grpc");
+    assert_eq!(body, "{\"v\":\"6\"}");
+    let (summary, headers, body) =
+        split_request_result("GRPC stream · 2 message(s) received\n\n{\"v\":\"6\"}");
+    assert_eq!(
+        summary.as_deref(),
+        Some("GRPC stream · 2 message(s) received")
+    );
+    assert!(headers.is_empty());
+    assert_eq!(body, "{\"v\":\"6\"}");
+    let (summary, _, body) = split_request_result("GRPC 0 OK · 5 ms");
+    assert_eq!(summary.as_deref(), Some("GRPC 0 OK · 5 ms"));
+    assert!(body.is_empty());
 }
 
 #[test]
@@ -322,6 +339,15 @@ fn parse_response_extracts_status_metrics_headers_and_body() {
     assert_eq!(failed.status_code(), None);
     assert!(failed.metrics.is_empty());
     assert_eq!(failed.body, "Request failed: boom");
+
+    let grpc_ok = parse_response(
+        "GRPC 0 OK · 405 ms\ncontent-type: application/grpc\n\n{\"v\":\"6\"}",
+    );
+    assert_eq!(grpc_ok.status, "GRPC 0 OK");
+    assert_eq!(grpc_ok.status_code(), Some("0"));
+    assert_eq!(grpc_ok.metrics, ["405 ms"]);
+    assert_eq!(grpc_ok.headers, "content-type: application/grpc");
+    assert_eq!(grpc_ok.body, "{\"v\":\"6\"}");
 
     let empty = parse_response("");
     assert!(empty.summary.is_none());

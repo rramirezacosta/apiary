@@ -15,10 +15,19 @@ pub(crate) struct ParsedResponse {
 
 impl ParsedResponse {
     pub(crate) fn status_code(&self) -> Option<&str> {
-        self.status
-            .strip_prefix("HTTP ")
+        summary_prefix(&self.status)
+            .and_then(|prefix| self.status.strip_prefix(prefix))
             .and_then(|rest| rest.split_whitespace().next())
     }
+}
+
+/// Recognizes the first token of a result summary: HTTP responses and gRPC
+/// transcripts (see `format_grpc_outcome` in the request tab) both start with
+/// an uppercase protocol name followed by the status.
+fn summary_prefix(result: &str) -> Option<&'static str> {
+    ["HTTP ", "GRPC "]
+        .into_iter()
+        .find(|prefix| result.starts_with(prefix))
 }
 
 pub(crate) fn parse_response(result: &str) -> ParsedResponse {
@@ -43,23 +52,27 @@ pub(crate) fn parse_response(result: &str) -> ParsedResponse {
 }
 // ---- next extracted chunk ----
 pub(crate) fn split_request_result(result: &str) -> (Option<String>, String, String) {
-    if let Some((summary, payload)) = result
-        .strip_prefix("HTTP ")
-        .and_then(|response| response.split_once('\n'))
-    {
-        let (headers, body) = if let Some(body) = payload.strip_prefix("\n\n") {
-            ("", body)
-        } else {
-            payload.split_once("\n\n").unwrap_or(("", payload))
-        };
-        (
-            Some(format!("HTTP {summary}")),
-            headers.to_string(),
-            body.to_string(),
-        )
-    } else {
-        (None, String::new(), result.to_string())
-    }
+    let Some(prefix) = summary_prefix(result) else {
+        return (None, String::new(), result.to_string());
+    };
+    let rest = &result[prefix.len()..];
+    let (summary, payload) = match rest.split_once('\n') {
+        Some((summary, payload)) => (summary, Some(payload)),
+        None => (rest, None),
+    };
+    let (headers, body) = match payload {
+        None => ("", ""),
+        // A blank line right after the summary means there are no headers.
+        Some(payload) => match payload.strip_prefix('\n') {
+            Some(body) => ("", body),
+            None => payload.split_once("\n\n").unwrap_or(("", payload)),
+        },
+    };
+    (
+        Some(format!("{prefix}{summary}")),
+        headers.to_string(),
+        body.to_string(),
+    )
 }
 
 /// Format a raw response metric string (e.g. `"48845 bytes"`, `"1736 ms"`)

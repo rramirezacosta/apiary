@@ -279,6 +279,21 @@ pub(crate) fn method_color(method: &str, theme: &Theme) -> Hsla {
 }
 
 pub(crate) fn status_color(status: &str, theme: &Theme) -> Hsla {
+    // gRPC status codes are not HTTP codes: 0 is OK, and the remaining codes
+    // don't share HTTP's first-digit meaning.
+    if let Some(code) = status.strip_prefix("GRPC ") {
+        return match code
+            .split_whitespace()
+            .next()
+            .and_then(|code| code.parse::<i32>().ok())
+        {
+            Some(0) => theme.green,
+            // Canceled, DeadlineExceeded.
+            Some(1 | 4) => theme.yellow,
+            Some(_) => theme.red,
+            None => theme.muted_foreground,
+        };
+    }
     match status.chars().next() {
         Some('1') => theme.muted_foreground,
         Some('2') => theme.green,

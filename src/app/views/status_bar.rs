@@ -220,7 +220,12 @@ impl Workspace {
                                 })
                                 .when_some(status_code, |this, code| {
                                     let color = status_color(&code, cx.theme());
-                                    this.child(status_chip(format!("HTTP {code}"), color))
+                                    let protocol = if method.eq_ignore_ascii_case("grpc") {
+                                        "GRPC"
+                                    } else {
+                                        "HTTP"
+                                    };
+                                    this.child(status_chip(format!("{protocol} {code}"), color))
                                 })
                                 .when_some(elapsed, |this, ms| {
                                     let (formatted, _) =
