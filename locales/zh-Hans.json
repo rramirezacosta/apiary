@@ -675,5 +675,7 @@
   "Vim replace mode, activate to open Vim settings": "Vim 替换模式，启用可打开 Vim 设置",
   "Vim visual mode, activate to open Vim settings": "Vim 可视模式，启用可打开 Vim 设置",
   "Tree": "树形",
-  "Tree view truncated at {count} rows.": "树形视图已截断至 {count} 行。"
+  "Tree view truncated at {count} rows.": "树形视图已截断至 {count} 行。",
+  "GraphQL document is valid": "GraphQL 文档有效",
+  "GraphQL validation found {count} problem(s)": "GraphQL 验证发现 {count} 个问题"
 }

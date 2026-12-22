@@ -125,14 +125,25 @@ fn analyze_introspection(value: &Value) -> Analysis {
 }
 
 /// Pretty-prints GraphQL SDL. Returns `None` when the source cannot be parsed
-/// or contains no type system definitions.
+/// or contains no type system definitions. Comments are collected at the top
+/// of the output so endpoint annotations survive formatting.
 pub(crate) fn format_source(source: &str) -> Option<String> {
     let document = parser::parse_sdl(source).ok()?;
     if document.types.is_empty() {
         return None;
     }
+    let comments = document
+        .comments
+        .iter()
+        .map(|comment| comment.text.trim_end().to_string())
+        .collect::<Vec<_>>();
     let (schema, _) = schema::Schema::from_doc(document);
-    Some(schema.to_sdl())
+    let formatted = schema.to_sdl();
+    if comments.is_empty() {
+        Some(formatted)
+    } else {
+        Some(format!("{}\n\n{formatted}", comments.join("\n")))
+    }
 }
 
 /// Converts an introspection result (JSON or YAML) to SDL.
@@ -326,6 +337,16 @@ type User {
     }
 
     #[test]
+    fn analyzes_introspection_yaml() {
+        let source = "data:\n  __schema:\n    queryType:\n      name: Query\n    types:\n      - kind: OBJECT\n        name: Query\n        fields:\n          - name: hello\n            args: []\n            type:\n              kind: SCALAR\n              name: String\n";
+        assert!(looks_like_introspection(source, Format::Yaml));
+        let analysis = analyze(source, Format::Yaml);
+        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        let value = analysis.value.expect("value");
+        assert!(value["paths"]["/query/hello"]["post"].is_object());
+    }
+
+    #[test]
     fn reports_syntax_errors() {
         let analysis = analyze("type Query { broken: }", Format::Yaml);
         assert!(analysis.value.is_none());
@@ -340,6 +361,9 @@ type User {
         assert!(formatted.contains("type Query {"));
         assert!(formatted.contains("hello: String"));
         assert!(format_source("query { hello }").is_none());
+        let annotated = format_source("# @server https://api.test/graphql\ntype Query{hello:String}")
+            .expect("formats");
+        assert!(annotated.starts_with("# @server https://api.test/graphql"));
     }
 
     #[test]

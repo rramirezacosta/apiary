@@ -675,5 +675,7 @@
   "Vim replace mode, activate to open Vim settings": "Vim 置換モード。有効にすると Vim 設定を開きます",
   "Vim visual mode, activate to open Vim settings": "Vim ビジュアルモード。有効にすると Vim 設定を開きます",
   "Tree": "ツリー",
-  "Tree view truncated at {count} rows.": "ツリー表示は {count} 行で切り詰められました。"
+  "Tree view truncated at {count} rows.": "ツリー表示は {count} 行で切り詰められました。",
+  "GraphQL document is valid": "GraphQL ドキュメントは有効です",
+  "GraphQL validation found {count} problem(s)": "GraphQL の検証で {count} 件の問題が見つかりました"
 }

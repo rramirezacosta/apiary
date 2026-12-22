@@ -675,5 +675,7 @@
   "Vim replace mode, activate to open Vim settings": "Modo de substituição do Vim; ative para abrir as configurações do Vim",
   "Vim visual mode, activate to open Vim settings": "Modo visual do Vim; ative para abrir as configurações do Vim",
   "Tree": "Árvore",
-  "Tree view truncated at {count} rows.": "Visualização em árvore truncada em {count} linhas."
+  "Tree view truncated at {count} rows.": "Visualização em árvore truncada em {count} linhas.",
+  "GraphQL document is valid": "O documento GraphQL é válido",
+  "GraphQL validation found {count} problem(s)": "A validação de GraphQL encontrou {count} problema(s)"
 }

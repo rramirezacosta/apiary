@@ -14,7 +14,7 @@ Apiary turns an OpenAPI document into something you can actually work with: edit
 
 ### Edit with confidence
 
-OpenAPI 3.0 and 3.1 in YAML or JSON, with syntax highlighting, formatting, completions, and live validation. Problems land in a single panel, so one broken reference doesn't stop you from reading the rest of the document.
+OpenAPI 3.0 and 3.1 in YAML or JSON, or GraphQL SDL and introspection results, with syntax highlighting, formatting, completions, and live validation. Problems land in a single panel, so one broken reference doesn't stop you from reading the rest of the document.
 
 ### Explore your API at a glance
 
@@ -25,6 +25,10 @@ The API preview builds a browsable reference straight from the document: endpoin
 Try any operation from the preview or open a request tab: query and path parameters, bodies, headers, auth, and reusable variables. Responses come back with headers, timing, pretty and raw views, and a contract check that compares the response against your schema and flags mismatches. Copy the request as cURL, or save the response for later.
 
 ![Apiary request tab with parameters on the left and a JSON response on the right](docs/screenshots/request.png)
+
+### GraphQL, too
+
+Open a `.graphql`/`.gql` schema or an introspection result (JSON or YAML) and get the same treatment: validation with source positions, root fields browsable as Query/Mutation/Subscription operations, every type in the schema browser, and Try it out posting `{ query, variables }` to your endpoint. See [docs/GRAPHQL.md](docs/GRAPHQL.md) for details.
 
 ### Make it yours
 
@@ -42,7 +46,7 @@ Download a build for your platform from [Releases](https://github.com/rramirezac
 
 ## Quick start
 
-1. Open a document: drop in a YAML or JSON file, open a URL, or start from a blank API.
+1. Open a document: drop in a YAML, JSON, or GraphQL file, open a URL, or start from a blank API.
 2. Browse the endpoints in the API preview and pick an operation.
 3. Hit **Try it out**, fill in the parameters, and send the request.
 

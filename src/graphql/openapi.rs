@@ -615,6 +615,21 @@ mod tests {
     }
 
     #[test]
+    fn expands_union_selections_with_inline_fragments() {
+        let schema = schema(
+            "type Query { search: Search } union Search = User | Post type User { id: ID! name: String } type Post { id: ID! title: String }",
+        );
+        let openapi = schema.to_openapi();
+        let query = openapi["paths"]["/query/search"]["post"]["requestBody"]["content"]
+            ["application/json"]["example"]["query"]
+            .as_str()
+            .unwrap();
+        assert!(query.contains("__typename"));
+        assert!(query.contains("... on User"));
+        assert!(query.contains("... on Post"));
+    }
+
+    #[test]
     fn detects_generated_operations() {
         let schema = schema("type Query { user: User } type User { id: ID! }");
         let operations = crate::api::operations(&schema.to_openapi());

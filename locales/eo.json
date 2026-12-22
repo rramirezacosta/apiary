@@ -549,5 +549,7 @@
   "{servers} servers · {schemes} schemes": "{servers} serviloj · {schemes} skemoj",
   "{shown} of {total} endpoints match": "{shown} el {total} finpunktoj kongruas",
   "{title} changed on disk; choose whether to reload": "{title} ŝanĝiĝis surdiske; elektu ĉu reŝargi",
-  "↑↓ Navigate · Enter Open · Esc Close": "↑↓ Navigi · Enigu Malfermi · Esc Fermi"
+  "↑↓ Navigate · Enter Open · Esc Close": "↑↓ Navigi · Enigu Malfermi · Esc Fermi",
+  "GraphQL document is valid": "La GraphQL-dokumento estas valida",
+  "GraphQL validation found {count} problem(s)": "GraphQL-validado trovis {count} problemon(j)"
 }

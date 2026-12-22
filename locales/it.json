@@ -549,5 +549,7 @@
   "{servers} servers · {schemes} schemes": "{servers} server · {schemes} schemi",
   "{shown} of {total} endpoints match": "{shown} di {total} endpoint corrispondono",
   "{title} changed on disk; choose whether to reload": "{title} è cambiato su disco; scegli se ricaricare",
-  "↑↓ Navigate · Enter Open · Esc Close": "↑↓ Naviga · Invio Apri · Esc Chiudi"
+  "↑↓ Navigate · Enter Open · Esc Close": "↑↓ Naviga · Invio Apri · Esc Chiudi",
+  "GraphQL document is valid": "Il documento GraphQL è valido",
+  "GraphQL validation found {count} problem(s)": "La validazione GraphQL ha trovato {count} problema/i"
 }

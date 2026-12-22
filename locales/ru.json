@@ -549,5 +549,7 @@
   "{servers} servers · {schemes} schemes": "Серверов: {servers} · схем безопасности: {schemes}",
   "{shown} of {total} endpoints match": "Совпадает операций: {shown} из {total}",
   "{title} changed on disk; choose whether to reload": "{title} изменён на диске; выберите, перезагрузить ли",
-  "↑↓ Navigate · Enter Open · Esc Close": "↑↓ Навигация · Enter Открыть · Esc Закрыть"
+  "↑↓ Navigate · Enter Open · Esc Close": "↑↓ Навигация · Enter Открыть · Esc Закрыть",
+  "GraphQL document is valid": "Документ GraphQL корректен",
+  "GraphQL validation found {count} problem(s)": "Проверка GraphQL обнаружила проблем: {count}"
 }
