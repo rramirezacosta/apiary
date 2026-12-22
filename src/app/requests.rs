@@ -1306,7 +1306,6 @@ impl Workspace {
         if is_graphql_subscription && (server.starts_with("ws://") || server.starts_with("wss://"))
         {
             use base64::Engine as _;
-            use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 
             let payload = match serde_json::from_str::<serde_json::Value>(&raw_body_text) {
                 Ok(value) if value.get("query").is_some() => value,
@@ -1378,28 +1377,16 @@ impl Workspace {
             let server_for_task = server.clone();
             let request_task = self.runtime.spawn(async move {
                 let started = Instant::now();
-                let mut request = match server_for_task.clone().into_client_request() {
+                let request = match crate::graphql::subscription::handshake_request(
+                    &server_for_task,
+                    &handshake_headers,
+                ) {
                     Ok(request) => request,
                     Err(error) => {
-                        let _ = tx.send(SubscriptionUpdate::Failed(format!(
-                            "Invalid WebSocket URL: {error}"
-                        )));
+                        let _ = tx.send(SubscriptionUpdate::Failed(error));
                         return;
                     }
                 };
-                for (name, value) in handshake_headers {
-                    let (Ok(name), Ok(value)) = (
-                        name.parse::<reqwest::header::HeaderName>(),
-                        reqwest::header::HeaderValue::from_str(&value),
-                    ) else {
-                        continue;
-                    };
-                    request.headers_mut().insert(name, value);
-                }
-                request.headers_mut().insert(
-                    reqwest::header::SEC_WEBSOCKET_PROTOCOL,
-                    reqwest::header::HeaderValue::from_static("graphql-transport-ws"),
-                );
                 let (mut socket, _) = match tokio_tungstenite::connect_async(request).await {
                     Ok(pair) => pair,
                     Err(error) => {
@@ -1409,9 +1396,6 @@ impl Workspace {
                         return;
                     }
                 };
-                let _ = tx.send(SubscriptionUpdate::Started(format!(
-                    "Connected to {server_for_task}"
-                )));
                 let mut count = 0usize;
                 crate::graphql::subscription::run_subscription(&mut socket, payload, |event| {
                     match event {
