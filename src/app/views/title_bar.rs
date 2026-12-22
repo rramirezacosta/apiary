@@ -38,6 +38,7 @@ impl Workspace {
     ) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
         let menu_language = ui_language.clone();
+        let compact_title_bar = window.bounds().size.width.as_f32() < breakpoint::NARROW;
         // On Windows the window buttons are native hit-test areas, so the OS
         // posts WM_CLOSE for the close button, Alt+F4 and the taskbar button.
         // Run the same unsaved-changes flow before letting the window go.
@@ -254,6 +255,7 @@ impl Workspace {
             .w_auto()
             .items_center()
             .gap_1()
+            .when(compact_title_bar, |this| this.gap_0p5())
             .overflow_x_scrollbar()
             .children(self.documents.iter().enumerate().map(|(index, document)| {
                 let id = document.id;
@@ -493,7 +495,16 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_request_tab(tab_id, cx);
                     }));
-                let badge = method_badge(&method, cx.theme());
+                let badge = if compact_title_bar {
+                    div()
+                        .flex_none()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(method_color(&method, cx.theme()))
+                        .into_any_element()
+                } else {
+                    method_badge(&method, cx.theme()).into_any_element()
+                };
                 let activity_indicator = if in_flight {
                     Some(
                         Spinner::new()
@@ -619,6 +630,7 @@ impl Workspace {
             .h_full()
             .items_center()
             .gap_1()
+            .when(compact_title_bar, |this| this.gap_0p5())
             .child(tabs)
             .child(
                 Button::new("new-document-tab")
@@ -639,7 +651,6 @@ impl Workspace {
                     .h_full()
                     .flex_1(),
             );
-        let compact_title_bar = window.bounds().size.width.as_f32() < breakpoint::NARROW;
         let quick_jump_shortcut = if cfg!(target_os = "macos") {
             "⌘K"
         } else {
@@ -699,12 +710,16 @@ impl Workspace {
         };
         // The actions cluster keeps its size; the tabs give up width first.
         let right_content = right_content.flex_none();
+        // Dedicated drag space between the tab strip and the actions cluster:
+        // it takes up to `DRAG_REGION` when there is room and collapses before
+        // the tabs do on narrow windows.
         let title_bar_drag_region = div()
             .id("window-titlebar-drag-region")
             .window_control_area(WindowControlArea::Drag)
             .h_full()
-            .flex_none()
-            .w(px(chrome::DRAG_REGION));
+            .flex_1()
+            .min_w_0()
+            .max_w(px(chrome::DRAG_REGION));
         let tab_bar = h_flex()
             .id("window-title-bar")
             .w_full()

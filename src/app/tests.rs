@@ -1920,6 +1920,47 @@ fn renders_workspace_snapshots_inner() {
         &client,
         load_sample,
     );
+
+    // Compact title bar with many tabs: pills tighten and the strip
+    // overflows horizontally instead of squeezing the actions cluster.
+    capture(
+        &mut cx,
+        "many-tabs-compact-vscode-dark",
+        (900., 700.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            for index in 0..8 {
+                workspace.add_document(
+                    format!("Document {index}"),
+                    None,
+                    SAMPLE_DOCUMENT.to_string(),
+                    "yaml",
+                    window,
+                    cx,
+                );
+            }
+            let document_id = workspace.documents[workspace.active_document].id;
+            workspace.open_request_tab(document_id, 0, window, cx);
+        },
+    );
+
+    // Compact request tab: the method badge collapses to a colored dot.
+    capture(
+        &mut cx,
+        "request-tab-narrow-vscode-dark",
+        (900., 700.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            let document_id = workspace.documents[workspace.active_document].id;
+            workspace.open_request_tab(document_id, 0, window, cx);
+        },
+    );
 }
 
 #[test]
