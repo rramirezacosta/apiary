@@ -98,6 +98,20 @@ impl Workspace {
                         continue;
                     }
                     any_rows = true;
+                    let list_bases = if group == "argument" {
+                        let mut bases: Vec<String> = Vec::new();
+                        for row in &rows {
+                            if let Some((base, index)) = row.name.rsplit_once('.')
+                                && index.parse::<usize>().is_ok()
+                                && !bases.iter().any(|candidate| candidate == base)
+                            {
+                                bases.push(base.to_string());
+                            }
+                        }
+                        bases
+                    } else {
+                        Vec::new()
+                    };
                     content = content.child(
                         v_flex()
                             .w_full()
@@ -116,6 +130,24 @@ impl Workspace {
                                     row,
                                     workspace.clone(),
                                     cx.theme(),
+                                )
+                            }))
+                            .children(list_bases.into_iter().map(|base| {
+                                let add_workspace = workspace.clone();
+                                let label = format!("{} {base}", ui_text(&ui_language, "Add item"));
+                                h_flex().w_full().px_2().pt_1().child(
+                                    Button::new(format!("request-param-add-item-{tab_id}-{base}"))
+                                        .icon(assets::IconName::Plus)
+                                        .label(label)
+                                        .outline()
+                                        .small()
+                                        .on_click(move |_, window, cx| {
+                                            add_workspace.update(cx, |this, cx| {
+                                                this.add_request_param_item(
+                                                    tab_id, &base, window, cx,
+                                                )
+                                            });
+                                        }),
                                 )
                             })),
                     );

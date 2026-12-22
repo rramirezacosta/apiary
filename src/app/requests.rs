@@ -796,6 +796,43 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Appends the next indexed row for a list argument (`base.0`, `base.1`, …).
+    pub(super) fn add_request_param_item(
+        &mut self,
+        tab_id: u64,
+        base: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_position) = self.request_tabs.iter().position(|tab| tab.id == tab_id) else {
+            return;
+        };
+        let next_index = next_list_index(
+            &self.request_tabs[tab_position]
+                .params
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            base,
+        );
+        let placeholder = ui_text(&self.settings.ui_language, "Value");
+        let value_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let mut subscriptions = Vec::new();
+        observe_request_input(&value_input, cx, &mut subscriptions);
+        let tab = &mut self.request_tabs[tab_position];
+        tab.params.push(RequestParamRow {
+            location: "argument".to_string(),
+            name: format!("{base}.{next_index}"),
+            name_input: None,
+            value_input,
+            enabled: true,
+            custom: false,
+        });
+        tab._subscriptions.extend(subscriptions);
+        self.request_validation_message.clear();
+        cx.notify();
+    }
+
     pub(super) fn add_request_header(
         &mut self,
         tab_id: u64,
@@ -3693,6 +3730,32 @@ fn build_initial_form_rows(
     }
 
     rows
+}
+
+/// Next free index for a list-argument row family (`base.0`, `base.1`, …).
+fn next_list_index(names: &[&str], base: &str) -> usize {
+    names
+        .iter()
+        .filter_map(|name| name.rsplit_once('.'))
+        .filter(|(candidate, index)| *candidate == base && index.parse::<usize>().is_ok())
+        .filter_map(|(_, index)| index.parse::<usize>().ok())
+        .max()
+        .map(|max| max + 1)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::next_list_index;
+
+    #[test]
+    fn finds_the_next_list_index() {
+        assert_eq!(next_list_index(&[], "tags"), 0);
+        assert_eq!(
+            next_list_index(&["tags.0", "tags.2", "other.1", "tags.name"], "tags"),
+            3
+        );
+    }
 }
 
 #[cfg(test)]

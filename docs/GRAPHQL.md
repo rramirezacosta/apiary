@@ -124,7 +124,8 @@ instead of being dropped.
 
 ## Current limitations
 
-- List arguments are edited as JSON text in the argument rows; input objects
-  expand into one row per leaf field.
+- List arguments with a default value expand into indexed item rows (with an
+  **Add item** button); lists without a default are edited as JSON text.
+  Input objects expand into one row per leaf field.
 - An attached schema participates in validation, preview and editor completions;
   it is written back only through the merge code action.

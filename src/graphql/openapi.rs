@@ -149,6 +149,29 @@ impl Schema {
             }
             return;
         }
+        // Lists with a default value expand into indexed item rows.
+        if depth < 3
+            && let Some(item_type) = list_item_type(&argument.ty)
+            && let Some(values) = argument
+                .default
+                .as_deref()
+                .map(literal_to_json)
+                .and_then(|value| value.as_array().cloned())
+            && !values.is_empty()
+        {
+            for (index, value) in values.iter().enumerate() {
+                let item = InputValueDef {
+                    name: format!("{path}.{index}"),
+                    description: argument.description.clone(),
+                    ty: item_type.clone(),
+                    default: Some(serde_json::to_string(value).unwrap_or_default()),
+                    directives: Vec::new(),
+                    pos: argument.pos,
+                };
+                self.collect_argument_parameters(&item, &item.name, parameters, depth + 1);
+            }
+            return;
+        }
         let mut required = false;
         let schema = self.argument_parameter_schema(&argument.ty, &mut required);
         let mut parameter = json!({
@@ -613,6 +636,14 @@ fn field_description(field: &FieldDef) -> Option<String> {
     }
 }
 
+fn list_item_type(ty: &TypeRef) -> Option<&TypeRef> {
+    match ty {
+        TypeRef::NonNull(inner) => list_item_type(inner),
+        TypeRef::List(inner) => Some(inner),
+        _ => None,
+    }
+}
+
 fn literal_to_json(literal: &str) -> Value {
     let trimmed = literal.trim();
     if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
@@ -756,6 +787,22 @@ mod tests {
         assert!(query.contains("child {"));
         // Cycle stops after the nested level instead of recursing forever.
         assert!(!query.contains("child { child"));
+    }
+
+    #[test]
+    fn expands_list_arguments_with_defaults() {
+        let schema = schema("type Query { tags(values: [Int!] = [1, 2]): [String] }");
+        let openapi = schema.to_openapi();
+        let parameters = openapi["paths"]["/query/tags"]["post"]["parameters"]
+            .as_array()
+            .unwrap();
+        let names = parameters
+            .iter()
+            .map(|parameter| parameter["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["values.0", "values.1"]);
+        assert_eq!(parameters[0]["schema"]["type"], "integer");
+        assert_eq!(parameters[1]["example"], 2);
     }
 
     #[test]

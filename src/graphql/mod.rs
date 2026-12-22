@@ -225,7 +225,8 @@ pub(crate) fn merge_argument_values(body: &str, parameter_values: &str) -> Strin
     }
 }
 
-/// Inserts `value` at a dotted path, creating intermediate objects.
+/// Inserts `value` at a dotted path, creating intermediate objects and arrays
+/// (a numeric segment addresses a list index).
 fn insert_variable_path(
     object: &mut serde_json::Map<String, Value>,
     segments: &[&str],
@@ -238,14 +239,57 @@ fn insert_variable_path(
         object.insert(first.to_string(), value);
         return;
     }
-    let entry = object
-        .entry(first.to_string())
-        .or_insert_with(|| Value::Object(serde_json::Map::new()));
-    if !entry.is_object() {
-        *entry = Value::Object(serde_json::Map::new());
+    if rest[0].parse::<usize>().is_ok() {
+        let entry = object
+            .entry(first.to_string())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if !entry.is_array() {
+            *entry = Value::Array(Vec::new());
+        }
+        if let Some(array) = entry.as_array_mut() {
+            insert_array_path(array, rest, value);
+        }
+    } else {
+        let entry = object
+            .entry(first.to_string())
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if !entry.is_object() {
+            *entry = Value::Object(serde_json::Map::new());
+        }
+        if let Some(child) = entry.as_object_mut() {
+            insert_variable_path(child, rest, value);
+        }
     }
-    if let Some(child) = entry.as_object_mut() {
-        insert_variable_path(child, rest, value);
+}
+
+fn insert_array_path(array: &mut Vec<Value>, segments: &[&str], value: Value) {
+    let Some((first, rest)) = segments.split_first() else {
+        return;
+    };
+    let Ok(index) = first.parse::<usize>() else {
+        return;
+    };
+    while array.len() <= index {
+        array.push(Value::Null);
+    }
+    if rest.is_empty() {
+        array[index] = value;
+        return;
+    }
+    if rest[0].parse::<usize>().is_ok() {
+        if !array[index].is_array() {
+            array[index] = Value::Array(Vec::new());
+        }
+        if let Some(child) = array[index].as_array_mut() {
+            insert_array_path(child, rest, value);
+        }
+    } else {
+        if !array[index].is_object() {
+            array[index] = Value::Object(serde_json::Map::new());
+        }
+        if let Some(child) = array[index].as_object_mut() {
+            insert_variable_path(child, rest, value);
+        }
     }
 }
 
@@ -777,6 +821,18 @@ type User {
         assert_eq!(merge_variables(body, "  ").unwrap(), body);
         assert!(merge_variables(body, "{not json").is_err());
         assert_eq!(merge_variables("not json", "{}").unwrap(), "not json");
+    }
+
+    #[test]
+    fn merges_indexed_argument_rows_into_lists() {
+        let body = r#"{"query":"q","variables":{}}"#;
+        let merged =
+            merge_argument_values(body, r#"{"argument.tags.0":"a","argument.tags.2":"c"}"#);
+        let value: Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(
+            value["variables"]["tags"],
+            serde_json::json!(["a", null, "c"])
+        );
     }
 
     #[test]
