@@ -40,8 +40,10 @@ pub(crate) fn app_logo_image() -> Arc<Image> {
     Arc::clone(&LOGO)
 }
 /// Pill-shaped tab used by the document strip. The active tab lifts onto the
-/// editor surface with a hairline border; inactive tabs stay quiet until
-/// hovered, so the strip reads as one row instead of a patchwork of borders.
+/// editor surface with an accent-tinted hairline border; inactive tabs stay
+/// quiet until hovered, so the strip reads as one row instead of a patchwork
+/// of borders. Colors come from the theme's tab tokens so presets style the
+/// strip instead of only its background.
 pub(crate) fn tab_shell(active: bool, theme: &Theme) -> Div {
     h_flex()
         .h(px(chrome::TAB))
@@ -51,15 +53,31 @@ pub(crate) fn tab_shell(active: bool, theme: &Theme) -> Div {
         .rounded(theme.radius)
         .border_1()
         .when(active, |this| {
-            this.border_color(theme.border)
-                .bg(theme.background)
+            this.border_color(theme.blue.opacity(opacity::ACCENT_BORDER))
+                .bg(theme.tab_active)
+                .text_color(theme.tab_active_foreground)
                 .shadow_2xs()
         })
         .when(!active, |this| {
             this.border_color(transparent_black())
                 .bg(transparent_black())
-                .hover(|this| this.bg(theme.list_hover))
+                .text_color(theme.tab_foreground)
+                .hover(|this| {
+                    this.bg(theme.list_hover)
+                        .border_color(theme.border.opacity(opacity::BORDER_SUBTLE))
+                })
         })
+}
+
+/// Label color for a tab, matching the theme tokens used by [`tab_shell`].
+/// Buttons set their own text color, so tab buttons apply this explicitly
+/// instead of inheriting it from the shell.
+pub(crate) fn tab_label_color(active: bool, theme: &Theme) -> Hsla {
+    if active {
+        theme.tab_active_foreground
+    } else {
+        theme.tab_foreground
+    }
 }
 
 pub(crate) fn panel_card(theme: &Theme) -> Div {

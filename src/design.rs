@@ -95,6 +95,8 @@ pub(crate) mod opacity {
     pub const BORDER_SUBTLE: f32 = 0.6;
     pub const BORDER: f32 = 0.8;
     pub const BADGE_FILL: f32 = 0.15;
+    /// Accent tint marking the active tab's hairline border.
+    pub const ACCENT_BORDER: f32 = 0.35;
 }
 
 /// Layout breakpoints, in logical pixels.

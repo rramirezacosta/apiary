@@ -1,6 +1,34 @@
 //! Application title bar: tabs, menus and window controls.
 
+use gpui_kit::component::spinner::Spinner;
+use unicode_width::UnicodeWidthChar as _;
+
 use super::*;
+
+/// Widest tab label, in display columns, before it is truncated.
+const TAB_LABEL_MAX_WIDTH: usize = 28;
+
+/// Truncates `label` to `max_width` display columns, appending an ellipsis.
+/// Measures display width instead of character count so CJK titles truncate
+/// at the same visual width as Latin ones.
+fn truncate_tab_label(label: &str, max_width: usize) -> String {
+    let width: usize = label.chars().map(|ch| ch.width().unwrap_or(0)).sum();
+    if width <= max_width {
+        return label.to_string();
+    }
+    let mut truncated = String::new();
+    let mut used = 0;
+    for ch in label.chars() {
+        let ch_width = ch.width().unwrap_or(0);
+        if used + ch_width > max_width.saturating_sub(1) {
+            break;
+        }
+        used += ch_width;
+        truncated.push(ch);
+    }
+    truncated.push('…');
+    truncated
+}
 
 impl Workspace {
     pub(crate) fn render_title_bar(
@@ -156,6 +184,7 @@ impl Workspace {
             let select_button = Button::new("select-settings-tab")
                 .label(ui_text(&ui_language, "Settings"))
                 .ghost()
+                .text_color(tab_label_color(active, cx.theme()))
                 // Selection is painted by the tab shell so the pill spans the whole tab.
                 .aria_selected(active)
                 .accessibility_label(ui_text(&ui_language, "Settings tab"))
@@ -218,11 +247,7 @@ impl Workspace {
                     && self.active_request_tab.is_none()
                     && !self.settings_tab_active;
                 let title = document.title.clone();
-                let label = if title.chars().count() > 28 {
-                    format!("{}…", title.chars().take(27).collect::<String>())
-                } else {
-                    title.clone()
-                };
+                let label = truncate_tab_label(&title, TAB_LABEL_MAX_WIDTH);
                 let document_path = document.path.clone();
                 let dirty_color = cx.theme().yellow;
                 let tab_icon = if document.language == "json" {
@@ -250,6 +275,7 @@ impl Workspace {
                 let select_button = Button::new(format!("select-document-{id}"))
                     .label(label)
                     .ghost()
+                    .text_color(tab_label_color(active, cx.theme()))
                     // Selection is painted by the tab shell so the pill spans the whole tab.
                     .aria_selected(active)
                     .tooltip(tab_tooltip)
@@ -341,13 +367,22 @@ impl Workspace {
                     .justify_center()
                     .when(show_close, |this| this.child(close_button))
                     .when(show_dirty_dot, |this| {
+                        let language = ui_language.clone();
+                        let dirty_tooltip = ui_text(&language, "Unsaved Changes");
                         this.child(
                             div()
+                                .id(format!("document-dirty-{id}"))
                                 .flex_none()
-                                .w(px(8.))
-                                .h(px(8.))
+                                .w(px(6.))
+                                .h(px(6.))
                                 .rounded_full()
-                                .bg(dirty_color),
+                                .bg(dirty_color)
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        dirty_tooltip.clone(),
+                                    )
+                                    .build(window, cx)
+                                }),
                         )
                     });
                 let doc_icon = Icon::new(tab_icon)
@@ -397,9 +432,9 @@ impl Workspace {
                     div()
                         .flex_none()
                         .w(px(1.))
-                        .h(px(16.))
+                        .h(px(chrome::TAB - space::SM))
                         .mx_0p5()
-                        .bg(tab_border),
+                        .bg(tab_border.opacity(opacity::BORDER_SUBTLE)),
                 )
             })
             .children(self.request_tabs.iter().map(|tab| {
@@ -422,12 +457,9 @@ impl Workspace {
                     None
                 };
                 let select_button = Button::new(format!("select-request-tab-{tab_id}"))
-                    .label(if path.chars().count() > 28 {
-                        format!("{}…", path.chars().take(27).collect::<String>())
-                    } else {
-                        path.clone()
-                    })
+                    .label(truncate_tab_label(&path, TAB_LABEL_MAX_WIDTH))
                     .ghost()
+                    .text_color(tab_label_color(active, cx.theme()))
                     // Selection is painted by the tab shell so the pill spans the whole tab.
                     .aria_selected(active)
                     .tooltip(full_label.clone())
@@ -450,10 +482,9 @@ impl Workspace {
                 let badge = method_badge(&method, cx.theme());
                 let activity_indicator = if in_flight {
                     Some(
-                        Icon::new(assets::IconName::LoaderCircle)
-                            .flex_none()
+                        Spinner::new()
                             .xsmall()
-                            .text_color(cx.theme().blue)
+                            .color(cx.theme().blue)
                             .into_any_element(),
                     )
                 } else if !active {
@@ -565,6 +596,8 @@ impl Workspace {
                     menu
                 })
         });
+        // Secondary title-bar actions stay ghost so the tab pills and window
+        // controls are the only surfaces in the strip.
         let tabs = h_flex()
             .flex_1()
             .flex_shrink(1.)
@@ -576,7 +609,7 @@ impl Workspace {
             .child(
                 Button::new("new-document-tab")
                     .icon(assets::IconName::Plus)
-                    .outline()
+                    .ghost()
                     .small()
                     .accessibility_label(ui_text(&ui_language, "New document"))
                     .tooltip(ui_text(&ui_language, "New document"))
@@ -611,7 +644,7 @@ impl Workspace {
                     this.on_open_quick_jump(&OpenQuickJump, window, cx);
                 }));
             if !compact_title_bar {
-                btn = btn.label(quick_jump_shortcut);
+                btn = btn.child(Kbd::label(quick_jump_shortcut));
             }
             btn.into_any_element()
         };
@@ -718,5 +751,18 @@ impl Workspace {
             .child(title_bar_drag_region)
             .child(right_content);
         tab_bar.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate_tab_label;
+
+    #[test]
+    fn truncates_tab_labels_by_display_width() {
+        assert_eq!(truncate_tab_label("Pet Store", 28), "Pet Store");
+        assert_eq!(truncate_tab_label("abcdefghijkl", 5), "abcd…");
+        // Wide characters take two columns, so fewer of them fit.
+        assert_eq!(truncate_tab_label("日本語のタイトル", 8), "日本語…");
     }
 }

@@ -74,7 +74,8 @@ use crate::{
         required_badge, response_body_preview, response_code_block, response_copy_buttons,
         response_status_chips, schema_node_has_children, section_label_owned,
         selected_request_content_type, settings_row, settings_section_header, status_chip,
-        status_color, tab_shell, tabular_numbers, visible_schema_tree_lines, RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
+        status_color, tab_label_color, tab_shell, tabular_numbers, visible_schema_tree_lines,
+        RESPONSE_BODY_PREVIEW_CHAR_LIMIT,
     },
     window_controls::{
         TabCloseButtonPosition, WindowControl, WindowControlsLayout, WindowControlsPosition,
