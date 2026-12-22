@@ -108,25 +108,60 @@ impl Schema {
             "parameters": field
                 .args
                 .iter()
-                .map(|argument| {
-                    let mut required = false;
-                    let schema = self.argument_parameter_schema(&argument.ty, &mut required);
-                    let mut parameter = json!({
-                        "name": argument.name,
-                        "in": "argument",
-                        "required": argument.ty.is_non_null(),
-                        "description": argument.description.clone().unwrap_or_default(),
-                        "schema": schema,
-                    });
-                    if let Some(default) = &argument.default {
-                        parameter["example"] = literal_to_json(default);
-                    }
-                    parameter
-                })
+                .flat_map(|argument| self.argument_parameters(argument))
                 .collect::<Vec<_>>(),
             "requestBody": graphql_request_body(query, Some(operation_name), variables),
             "responses": graphql_responses(),
         })
+    }
+
+    /// Expands an argument into one row per leaf. Input objects become
+    /// `argument.field.subfield` rows so they can be edited structurally.
+    fn argument_parameters(&self, argument: &InputValueDef) -> Vec<Value> {
+        let mut parameters = Vec::new();
+        self.collect_argument_parameters(argument, &argument.name, &mut parameters, 0);
+        parameters
+    }
+
+    fn collect_argument_parameters(
+        &self,
+        argument: &InputValueDef,
+        path: &str,
+        parameters: &mut Vec<Value>,
+        depth: usize,
+    ) {
+        let named = argument.ty.named_type();
+        if depth < 3
+            && let Some(input) = self.types.get(named)
+            && let NamedKind::InputObject { fields } = &input.kind
+            && !fields.is_empty()
+        {
+            for field in fields {
+                let expanded = InputValueDef {
+                    name: format!("{path}.{}", field.name),
+                    description: field.description.clone(),
+                    ty: field.ty.clone(),
+                    default: field.default.clone(),
+                    directives: Vec::new(),
+                    pos: field.pos,
+                };
+                self.collect_argument_parameters(&expanded, &expanded.name, parameters, depth + 1);
+            }
+            return;
+        }
+        let mut required = false;
+        let schema = self.argument_parameter_schema(&argument.ty, &mut required);
+        let mut parameter = json!({
+            "name": path,
+            "in": "argument",
+            "required": argument.ty.is_non_null() && argument.default.is_none(),
+            "description": argument.description.clone().unwrap_or_default(),
+            "schema": schema,
+        });
+        if let Some(default) = &argument.default {
+            parameter["example"] = literal_to_json(default);
+        }
+        parameters.push(parameter);
     }
 
     /// Simple JSON schema for a GraphQL argument, inlined so the parameter
@@ -721,6 +756,26 @@ mod tests {
         assert!(query.contains("child {"));
         // Cycle stops after the nested level instead of recursing forever.
         assert!(!query.contains("child { child"));
+    }
+
+    #[test]
+    fn expands_input_object_arguments_into_rows() {
+        let schema = schema(
+            "type Query { search(filter: Filter!): [String] } input Filter { name: String active: Boolean nested: Nested } input Nested { level: Int }",
+        );
+        let openapi = schema.to_openapi();
+        let parameters = openapi["paths"]["/query/search"]["post"]["parameters"]
+            .as_array()
+            .unwrap();
+        let names = parameters
+            .iter()
+            .map(|parameter| parameter["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            vec!["filter.name", "filter.active", "filter.nested.level"]
+        );
+        assert_eq!(parameters[2]["schema"]["type"], "integer");
     }
 
     #[test]

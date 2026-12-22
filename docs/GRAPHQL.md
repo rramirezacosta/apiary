@@ -123,6 +123,7 @@ instead of being dropped.
 
 ## Current limitations
 
-- Input objects and list arguments are edited as JSON text in the argument rows.
+- List arguments are edited as JSON text in the argument rows; input objects
+  expand into one row per leaf field.
 - An attached schema participates in validation, preview and editor completions;
   it is written back only through the merge code action.

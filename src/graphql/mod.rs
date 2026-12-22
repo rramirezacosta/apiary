@@ -221,8 +221,9 @@ pub(crate) fn merge_argument_values(body: &str, parameter_values: &str) -> Strin
         .unwrap_or_default();
     let mut changed = false;
     for (key, value) in parameters {
-        if let Some(name) = key.strip_prefix("argument.") {
-            variables.insert(name.to_string(), value.clone());
+        if let Some(path) = key.strip_prefix("argument.") {
+            let segments = path.split('.').collect::<Vec<_>>();
+            insert_variable_path(&mut variables, &segments, value.clone());
             changed = true;
         }
     }
@@ -231,6 +232,30 @@ pub(crate) fn merge_argument_values(body: &str, parameter_values: &str) -> Strin
         envelope.to_string()
     } else {
         body.to_string()
+    }
+}
+
+/// Inserts `value` at a dotted path, creating intermediate objects.
+fn insert_variable_path(
+    object: &mut serde_json::Map<String, Value>,
+    segments: &[&str],
+    value: Value,
+) {
+    let Some((first, rest)) = segments.split_first() else {
+        return;
+    };
+    if rest.is_empty() {
+        object.insert(first.to_string(), value);
+        return;
+    }
+    let entry = object
+        .entry(first.to_string())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if !entry.is_object() {
+        *entry = Value::Object(serde_json::Map::new());
+    }
+    if let Some(child) = entry.as_object_mut() {
+        insert_variable_path(child, rest, value);
     }
 }
 
@@ -762,6 +787,13 @@ type User {
         assert_eq!(value["variables"]["id"], "42");
         assert!(value["variables"].get("other").is_none());
         assert_eq!(merge_argument_values(body, "{}"), body);
+        let nested = merge_argument_values(
+            body,
+            r#"{"argument.filter.name":"x","argument.filter.nested.level":3}"#,
+        );
+        let nested: Value = serde_json::from_str(&nested).unwrap();
+        assert_eq!(nested["variables"]["filter"]["name"], "x");
+        assert_eq!(nested["variables"]["filter"]["nested"]["level"], 3);
         assert_eq!(
             merge_argument_values("not json", r#"{"argument.id":1}"#),
             "not json"
