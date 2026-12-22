@@ -993,6 +993,46 @@ fn validate_operations(schema: &Schema, diagnostics: &mut Vec<Diagnostic>) {
         .iter()
         .map(|fragment| (fragment.name.clone(), fragment))
         .collect::<BTreeMap<_, _>>();
+
+    // Fragments are checked on their own as well; variable usage is validated
+    // at spread sites, where the operation's variables are known.
+    for fragment in &schema.fragments {
+        if !schema.types.contains_key(&fragment.type_condition) {
+            diagnostics.push(diagnostic(
+                Severity::Error,
+                format!(
+                    "Fragment `{}` has unknown type condition `{}`",
+                    fragment.name, fragment.type_condition
+                ),
+                fragment.pos,
+                fragment.end,
+            ));
+            continue;
+        }
+        if !is_composite_type(schema, &fragment.type_condition) {
+            diagnostics.push(diagnostic(
+                Severity::Error,
+                format!(
+                    "Fragment `{}` type condition `{}` must be an object, interface or union type",
+                    fragment.name, fragment.type_condition
+                ),
+                fragment.pos,
+                fragment.end,
+            ));
+            continue;
+        }
+        walk_selections(
+            schema,
+            &fragment.selections,
+            Some(&fragment.type_condition),
+            &fragments,
+            &BTreeMap::new(),
+            false,
+            &mut HashSet::new(),
+            diagnostics,
+        );
+    }
+
     let mut operation_names = BTreeSet::new();
     for operation in &schema.operations {
         let label = operation
@@ -1009,9 +1049,12 @@ fn validate_operations(schema: &Schema, diagnostics: &mut Vec<Diagnostic>) {
                 operation.end,
             ));
         }
-        let mut variable_names = BTreeSet::new();
+        let mut variable_types = BTreeMap::new();
         for variable in &operation.variables {
-            if !variable_names.insert(variable.name.clone()) {
+            if variable_types
+                .insert(variable.name.clone(), variable.ty.clone())
+                .is_some()
+            {
                 diagnostics.push(diagnostic(
                     Severity::Error,
                     format!("Duplicate variable `${}`", variable.name),
@@ -1073,19 +1116,195 @@ fn validate_operations(schema: &Schema, diagnostics: &mut Vec<Diagnostic>) {
             &operation.selections,
             Some(root),
             &fragments,
-            &variable_names,
+            &variable_types,
+            true,
             &mut HashSet::new(),
             diagnostics,
         );
     }
 }
 
+/// Object types a selection on `name` can produce: itself for objects, members
+/// for unions, implementors for interfaces.
+fn possible_object_types(schema: &Schema, name: &str) -> BTreeSet<String> {
+    match schema.types.get(name).map(|ty| &ty.kind) {
+        Some(NamedKind::Object { .. }) => BTreeSet::from([name.to_string()]),
+        Some(NamedKind::Union { members }) => members.iter().cloned().collect(),
+        Some(NamedKind::Interface { .. }) => schema
+            .types
+            .values()
+            .filter(|ty| match &ty.kind {
+                NamedKind::Object { interfaces, .. } => {
+                    interfaces.iter().any(|interface| interface == name)
+                }
+                _ => false,
+            })
+            .map(|ty| ty.name.clone())
+            .collect(),
+        _ => BTreeSet::new(),
+    }
+}
+
+fn is_composite_type(schema: &Schema, name: &str) -> bool {
+    matches!(
+        schema.types.get(name).map(|ty| &ty.kind),
+        Some(NamedKind::Object { .. } | NamedKind::Interface { .. } | NamedKind::Union { .. })
+    )
+}
+
+/// GraphQL variable-to-argument compatibility: the variable type must be at
+/// least as strict as the argument type (non-null and list shapes included).
+fn variable_type_compatible(variable: &TypeRef, argument: &TypeRef) -> bool {
+    match (variable, argument) {
+        (_, TypeRef::NonNull(argument_inner)) => match variable {
+            TypeRef::NonNull(variable_inner) => {
+                variable_type_compatible(variable_inner, argument_inner)
+            }
+            _ => false,
+        },
+        (TypeRef::NonNull(variable_inner), _) => variable_type_compatible(variable_inner, argument),
+        (TypeRef::List(variable_inner), TypeRef::List(argument_inner)) => {
+            variable_type_compatible(variable_inner, argument_inner)
+        }
+        (TypeRef::Named(variable_name), TypeRef::Named(argument_name)) => {
+            variable_name == argument_name
+        }
+        _ => false,
+    }
+}
+
+/// Splits a GraphQL literal list/object body on top-level commas.
+fn split_top_level(value: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut start = 0usize;
+    for (index, ch) in value.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '[' | '{' | '(' => depth += 1,
+            ']' | '}' | ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(value[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = value[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+/// Best-effort literal type check against a GraphQL input type.
+fn check_literal(schema: &Schema, ty: &TypeRef, raw: &str) -> Result<(), String> {
+    let raw = raw.trim();
+    if raw == "null" {
+        return if ty.is_non_null() {
+            Err("`null` is not allowed for a non-null type".to_string())
+        } else {
+            Ok(())
+        };
+    }
+    match ty {
+        TypeRef::NonNull(inner) => check_literal(schema, inner, raw),
+        TypeRef::List(inner) => {
+            if raw.starts_with('[') && raw.ends_with(']') {
+                for item in split_top_level(&raw[1..raw.len() - 1]) {
+                    check_literal(schema, inner, item)?;
+                }
+                Ok(())
+            } else {
+                check_literal(schema, inner, raw)
+            }
+        }
+        TypeRef::Named(name) => match name.as_str() {
+            "Int" => raw
+                .parse::<i64>()
+                .map(|_| ())
+                .map_err(|_| format!("`{raw}` is not an Int")),
+            "Float" => raw
+                .parse::<f64>()
+                .map(|_| ())
+                .map_err(|_| format!("`{raw}` is not a Float")),
+            "String" => {
+                if raw.starts_with('"') {
+                    Ok(())
+                } else {
+                    Err(format!("`{raw}` is not a String"))
+                }
+            }
+            "Boolean" => {
+                if raw == "true" || raw == "false" {
+                    Ok(())
+                } else {
+                    Err(format!("`{raw}` is not a Boolean"))
+                }
+            }
+            "ID" => {
+                if raw.starts_with('"') || raw.parse::<i64>().is_ok() {
+                    Ok(())
+                } else {
+                    Err(format!("`{raw}` is not an ID"))
+                }
+            }
+            _ => match schema.types.get(name).map(|named| &named.kind) {
+                Some(NamedKind::Enum { values }) => {
+                    if values.iter().any(|value| value.name == raw) {
+                        Ok(())
+                    } else {
+                        Err(format!("`{raw}` is not a value of enum `{name}`"))
+                    }
+                }
+                Some(NamedKind::InputObject { fields }) => {
+                    if raw.starts_with('{') && raw.ends_with('}') {
+                        for entry in split_top_level(&raw[1..raw.len() - 1]) {
+                            let Some((field_name, field_value)) = entry.split_once(':') else {
+                                return Err(format!("`{entry}` is not a valid input field"));
+                            };
+                            let field_name = field_name.trim();
+                            if let Some(field) =
+                                fields.iter().find(|field| field.name == field_name)
+                            {
+                                check_literal(schema, &field.ty, field_value)?;
+                            } else {
+                                return Err(format!(
+                                    "Unknown input field `{field_name}` on `{name}`"
+                                ));
+                            }
+                        }
+                        Ok(())
+                    } else {
+                        Err(format!("Expected an object for input type `{name}`"))
+                    }
+                }
+                _ => Ok(()),
+            },
+        },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn walk_selections(
     schema: &Schema,
     selections: &[Selection],
     parent: Option<&str>,
     fragments: &BTreeMap<String, &FragmentDef>,
-    variable_names: &BTreeSet<String>,
+    variable_types: &BTreeMap<String, TypeRef>,
+    check_variables: bool,
     visited_fragments: &mut HashSet<String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -1116,31 +1335,53 @@ fn walk_selections(
                     continue;
                 };
                 for (argument_name, value) in &field.args {
-                    if let Some(argument) = definition
+                    let Some(argument) = definition
                         .args
                         .iter()
                         .find(|argument| &argument.name == argument_name)
-                    {
-                        if let Some(variable) = value.strip_prefix('$')
-                            && !variable_names.contains(variable)
-                        {
-                            diagnostics.push(diagnostic(
-                                Severity::Error,
-                                format!(
-                                    "Unknown variable `${variable}` used by argument `{argument_name}`"
-                                ),
-                                field.pos,
-                                field.end,
-                            ));
-                        }
-                        let _ = argument;
-                    } else {
+                    else {
                         diagnostics.push(diagnostic(
                             Severity::Warning,
                             format!(
                                 "Unknown argument `{argument_name}` on field `{parent_name}.{}`",
                                 field.name
                             ),
+                            field.pos,
+                            field.end,
+                        ));
+                        continue;
+                    };
+                    if let Some(variable) = value.strip_prefix('$') {
+                        if !check_variables {
+                            continue;
+                        }
+                        match variable_types.get(variable) {
+                            Some(variable_type) => {
+                                if !variable_type_compatible(variable_type, &argument.ty) {
+                                    diagnostics.push(diagnostic(
+                                        Severity::Error,
+                                        format!(
+                                            "Variable `${variable}` of type `{variable_type}` cannot be used for argument `{argument_name}` of type `{}`",
+                                            argument.ty
+                                        ),
+                                        field.pos,
+                                        field.end,
+                                    ));
+                                }
+                            }
+                            None => diagnostics.push(diagnostic(
+                                Severity::Error,
+                                format!(
+                                    "Unknown variable `${variable}` used by argument `{argument_name}`"
+                                ),
+                                field.pos,
+                                field.end,
+                            )),
+                        }
+                    } else if let Err(error) = check_literal(schema, &argument.ty, value) {
+                        diagnostics.push(diagnostic(
+                            Severity::Error,
+                            format!("Invalid value for argument `{argument_name}`: {error}"),
                             field.pos,
                             field.end,
                         ));
@@ -1167,7 +1408,8 @@ fn walk_selections(
                     &field.selections,
                     Some(definition.ty.named_type()),
                     fragments,
-                    variable_names,
+                    variable_types,
+                    check_variables,
                     visited_fragments,
                     diagnostics,
                 );
@@ -1177,36 +1419,59 @@ fn walk_selections(
                 selections,
                 pos,
             } => {
-                if let Some(condition) = type_condition {
-                    if !schema.types.contains_key(condition) {
-                        diagnostics.push(diagnostic(
-                            Severity::Error,
-                            format!("Unknown type condition `{condition}`"),
-                            *pos,
-                            *pos,
-                        ));
-                        continue;
+                let target = match type_condition {
+                    Some(condition) => {
+                        if !schema.types.contains_key(condition) {
+                            diagnostics.push(diagnostic(
+                                Severity::Error,
+                                format!("Unknown type condition `{condition}`"),
+                                *pos,
+                                *pos,
+                            ));
+                            continue;
+                        }
+                        if !is_composite_type(schema, condition) {
+                            diagnostics.push(diagnostic(
+                                Severity::Error,
+                                format!(
+                                    "Type condition `{condition}` must be an object, interface or union type"
+                                ),
+                                *pos,
+                                *pos,
+                            ));
+                            continue;
+                        }
+                        if let Some(parent_name) = parent {
+                            let parent_types = possible_object_types(schema, parent_name);
+                            let condition_types = possible_object_types(schema, condition);
+                            if !parent_types.is_empty()
+                                && !condition_types.is_empty()
+                                && parent_types.is_disjoint(&condition_types)
+                            {
+                                diagnostics.push(diagnostic(
+                                    Severity::Warning,
+                                    format!(
+                                        "Fragment on `{condition}` can never match type `{parent_name}`"
+                                    ),
+                                    *pos,
+                                    *pos,
+                                ));
+                            }
+                        }
+                        Some(condition.as_str())
                     }
-                    walk_selections(
-                        schema,
-                        selections,
-                        Some(condition),
-                        fragments,
-                        variable_names,
-                        visited_fragments,
-                        diagnostics,
-                    );
-                } else {
-                    walk_selections(
-                        schema,
-                        selections,
-                        parent,
-                        fragments,
-                        variable_names,
-                        visited_fragments,
-                        diagnostics,
-                    );
-                }
+                    None => parent,
+                };
+                walk_selections(
+                    schema,
+                    selections,
+                    target,
+                    fragments,
+                    variable_types,
+                    check_variables,
+                    visited_fragments,
+                    diagnostics,
+                );
             }
             Selection::FragmentSpread { name, pos } => {
                 let Some(fragment) = fragments.get(name) else {
@@ -1227,7 +1492,8 @@ fn walk_selections(
                         &fragment.selections,
                         Some(&fragment.type_condition),
                         fragments,
-                        variable_names,
+                        variable_types,
+                        check_variables,
                         visited_fragments,
                         diagnostics,
                     );
@@ -1334,6 +1600,49 @@ mod tests {
         let explicit = schema("schema { query: Root } type Root { hello: String }");
         assert_eq!(explicit.query.as_deref(), Some("Root"));
         assert_eq!(explicit.root_types().len(), 1);
+    }
+
+    #[test]
+    fn validates_argument_values_variables_and_type_conditions() {
+        let document = parse_sdl(
+            "type Query { user(id: ID!, limit: Int, role: Role): User }\ntype User { id: ID! }\nenum Role { ADMIN USER }\nquery Bad { user(id: 1, limit: \"x\", role: NOPE) { id } }\nquery WrongVar($id: String) { user(id: $id) { id } }\nfragment G on Nope { id }\nfragment H on User { id }\nquery UsesH { user(id: 1) { ...H ... on Role { id } } }",
+        )
+        .expect("parses");
+        let (schema, _) = Schema::from_doc(document);
+        let messages = validate(&schema)
+            .iter()
+            .map(|diagnostic| diagnostic.message.clone())
+            .collect::<Vec<_>>();
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("`\"x\"` is not an Int")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("`NOPE` is not a value of enum `Role`")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("cannot be used for argument `id`")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("unknown type condition `Nope`")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("Type condition `Role` must be")),
+            "{messages:?}"
+        );
     }
 
     #[test]
