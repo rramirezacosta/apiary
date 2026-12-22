@@ -72,6 +72,7 @@ gpui-kit = {
         "assets",
         "web-threads",
         "tree-sitter",
+        "tree-sitter-proto",
         "tree-sitter-yaml",
     ],
 }
@@ -109,6 +110,14 @@ base64 = "0.22"
 lsp-types = "0.97"
 unicode-width = "0.2"
 vimcore = "=0.6.0"
+protox = "0.10.0"
+prost = "0.14.6"
+prost-types = "0.14.6"
+prost-reflect = { version = "0.16.5", features = ["serde"] }
+tonic = { version = "0.14.11", features = ["transport", "tls-ring", "tls-native-roots"] }
+tonic-reflection = "0.14.11"
+bytes = "1.12.2"
+miette = { version = "7.6.0", default-features = false }
 
 [build-dependencies]
 # Embeds the application icon into the Windows executable.
