@@ -86,9 +86,6 @@ instead of being dropped.
 
 ## Current limitations
 
-- GraphQL SDL uses the editor's plain-text mode: no tree-sitter highlighting is
-  available for it yet. Completions for keywords, type names, and directives do
-  work.
 - Subscriptions are executed over plain HTTP POST; there is no WebSocket
   transport.
 - Arguments are edited through the generated query and `variables` JSON rather

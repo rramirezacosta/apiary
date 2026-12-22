@@ -74,6 +74,7 @@ gpui-kit = {
         "tree-sitter",
         "tree-sitter-proto",
         "tree-sitter-yaml",
+        "tree-sitter-graphql",
     ],
 }
 gpui_platform = {

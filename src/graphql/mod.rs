@@ -24,7 +24,7 @@ pub(crate) use parser::Pos;
 pub(crate) const LANGUAGE: &str = "graphql";
 
 /// File extensions recognized as GraphQL documents.
-pub(crate) const EXTENSIONS: &[&str] = &["graphql", "gql"];
+pub(crate) const EXTENSIONS: &[&str] = &["graphql", "gql", "graphqls"];
 
 /// Returns true when `source` should be analyzed as GraphQL rather than
 /// OpenAPI: either the editor already knows it is SDL, or the document is an
