@@ -2,6 +2,7 @@
 
 mod response;
 mod formats;
+mod grpc;
 mod openapi_lsp;
 mod proto;
 mod proto_lsp;

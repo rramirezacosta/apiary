@@ -311,6 +311,7 @@ dependencies = [
  "serde_yaml",
  "spanned_json_parser",
  "tokio",
+ "tokio-stream",
  "tonic",
  "tonic-reflection",
  "unicode-width 0.2.3",
