@@ -1821,6 +1821,51 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Records a completed gRPC call in the request history.
+    fn record_grpc_history(
+        &mut self,
+        method_path: &str,
+        target: &str,
+        status: &str,
+        metadata: &[(String, String)],
+        body: &str,
+    ) {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let safe_headers = metadata
+            .iter()
+            .filter(|(name, _)| {
+                let lower = name.to_ascii_lowercase();
+                !lower.contains("auth")
+                    && !lower.contains("token")
+                    && !lower.contains("key")
+                    && !lower.contains("secret")
+                    && !lower.contains("cookie")
+            })
+            .cloned()
+            .collect();
+        let body_preview = body.trim().chars().take(2048).collect::<String>();
+        self.request_history.insert(
+            0,
+            RequestHistoryEntry {
+                method: "GRPC".to_string(),
+                url: format!("{target}/{}", method_path.trim_start_matches('/')),
+                status: status.to_string(),
+                timestamp,
+                operation_path: method_path.to_string(),
+                server_url: target.to_string(),
+                content_type: "application/grpc".to_string(),
+                query_params: Vec::new(),
+                headers: safe_headers,
+                body_preview,
+            },
+        );
+        self.request_history.truncate(100);
+        save_request_history(&self.request_history);
+    }
+
     /// Sends a unary gRPC request for a tab whose operation came from a `.proto` document.
     pub(super) fn send_grpc_request_tab(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         let Some(tab_position) = self.request_tabs.iter().position(|tab| tab.id == tab_id) else {
@@ -2022,6 +2067,10 @@ impl Workspace {
             return;
         }
         let deadline = Duration::from_secs(self.settings.request_timeout_seconds);
+        let history_method_path = grpc_meta.method_path.clone();
+        let history_target = authority.clone();
+        let history_metadata = metadata.clone();
+        let history_body = body_text.clone();
         let (tx, mut rx) =
             tokio::sync::mpsc::unbounded_channel::<Result<grpc::GrpcOutcome, String>>();
         let request_task = self.runtime.spawn(async move {
@@ -2045,54 +2094,63 @@ impl Workspace {
         cx.spawn(async move |_, cx| {
             if let Some(result) = rx.recv().await {
                 let _ = workspace.update(cx, |workspace, cx| {
-                    let Some(tab) = workspace.request_tabs.iter_mut().find(|tab| {
+                    let Some(tab_position) = workspace.request_tabs.iter().position(|tab| {
                         tab.id == tab_id && tab.request_generation == generation
                     }) else {
                         return;
                     };
-                    tab.active_request = None;
-                    match result {
-                        Ok(outcome) => {
-                            tab.request_result = format_grpc_outcome(&outcome);
-                            tab.raw_response_body = outcome
-                                .messages
-                                .iter()
-                                .filter_map(|message| proto::message_to_json(message).ok())
-                                .collect::<Vec<_>>()
-                                .join("\n\n");
-                            let status_name = outcome.status_name.clone();
-                            if let Some(grpc) = tab.grpc.as_mut() {
-                                grpc.outcome = Some(outcome);
+                    let (status_line, is_ok) = match &result {
+                        Ok(outcome) => (
+                            format!("{} {}", outcome.status_code, outcome.status_name),
+                            outcome.is_ok(),
+                        ),
+                        Err(_) => ("error".to_string(), false),
+                    };
+                    {
+                        let tab = &mut workspace.request_tabs[tab_position];
+                        tab.active_request = None;
+                        match result {
+                            Ok(outcome) => {
+                                tab.request_result = format_grpc_outcome(&outcome);
+                                tab.raw_response_body = outcome
+                                    .messages
+                                    .iter()
+                                    .filter_map(|message| proto::message_to_json(message).ok())
+                                    .collect::<Vec<_>>()
+                                    .join("\n\n");
+                                if let Some(grpc) = tab.grpc.as_mut() {
+                                    grpc.outcome = Some(outcome);
+                                }
                             }
-                            workspace.status = if tab
-                                .grpc
-                                .as_ref()
-                                .and_then(|grpc| grpc.outcome.as_ref())
-                                .is_some_and(grpc::GrpcOutcome::is_ok)
-                            {
-                                ui_text_with(
+                            Err(error) => {
+                                tab.request_result = ui_text_with(
                                     &workspace.settings.ui_language,
-                                    "gRPC request completed with status {status}",
-                                    &[("{status}", &status_name)],
-                                )
-                            } else {
-                                ui_text_with(
-                                    &workspace.settings.ui_language,
-                                    "gRPC request failed with status {status}",
-                                    &[("{status}", &status_name)],
-                                )
-                            };
-                        }
-                        Err(error) => {
-                            tab.request_result = ui_text_with(
-                                &workspace.settings.ui_language,
-                                "Request failed: {error}",
-                                &[("{error}", &error)],
-                            );
-                            workspace.status =
-                                ui_text(&workspace.settings.ui_language, "Request failed");
+                                    "Request failed: {error}",
+                                    &[("{error}", &error)],
+                                );
+                            }
                         }
                     }
+                    workspace.record_grpc_history(
+                        &history_method_path,
+                        &history_target,
+                        &status_line,
+                        &history_metadata,
+                        &history_body,
+                    );
+                    workspace.status = if is_ok {
+                        ui_text_with(
+                            &workspace.settings.ui_language,
+                            "gRPC request completed with status {status}",
+                            &[("{status}", &status_line)],
+                        )
+                    } else {
+                        ui_text_with(
+                            &workspace.settings.ui_language,
+                            "gRPC request failed with status {status}",
+                            &[("{status}", &status_line)],
+                        )
+                    };
                     cx.notify();
                 });
             }
@@ -2116,6 +2174,14 @@ impl Workspace {
         server_streaming: bool,
         cx: &mut Context<Self>,
     ) {
+        let history_method_path = format!(
+            "{}/{}",
+            method.parent_service().full_name(),
+            method.name()
+        );
+        let history_target = target.authority.clone();
+        let history_metadata = metadata.clone();
+        let history_body = proto::message_to_json(&message).unwrap_or_default();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<GrpcStreamUpdate>();
         let (out_tx, out_rx) =
             tokio::sync::mpsc::unbounded_channel::<prost_reflect::DynamicMessage>();
@@ -2209,6 +2275,7 @@ impl Workspace {
         let workspace = cx.entity();
         cx.spawn(async move |_, cx| {
             while let Some(update) = rx.recv().await {
+                let mut finished_status: Option<String> = None;
                 let updated = workspace.update(cx, |workspace, cx| {
                     let Some(tab) = workspace.request_tabs.iter_mut().find(|tab| {
                         tab.id == tab_id && tab.request_generation == generation
@@ -2243,6 +2310,10 @@ impl Workspace {
                             if let Some(grpc) = tab.grpc.as_mut() {
                                 grpc.outgoing = None;
                             }
+                            finished_status = Some(match &error {
+                                Some(error) => format!("stream error: {error}"),
+                                None => "0 OK".to_string(),
+                            });
                             match error {
                                 Some(error) => {
                                     tab.request_result.push_str("\n\n");
@@ -2278,6 +2349,17 @@ impl Workspace {
                     cx.notify();
                     true
                 });
+                if let Some(status) = finished_status {
+                    let _ = workspace.update(cx, |workspace, _| {
+                        workspace.record_grpc_history(
+                            &history_method_path,
+                            &history_target,
+                            &status,
+                            &history_metadata,
+                            &history_body,
+                        );
+                    });
+                }
                 if !updated {
                     break;
                 }
