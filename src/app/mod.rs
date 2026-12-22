@@ -2191,8 +2191,8 @@ impl Render for Workspace {
                 if let Some(origin) = this.title_bar_drag_origin {
                     if event.pressed_button != Some(MouseButton::Left) {
                         this.title_bar_drag_origin = None;
-                    } else if (event.position.x - origin.x).abs() > px(4.)
-                        || (event.position.y - origin.y).abs() > px(4.)
+                    } else if (event.position.x - origin.x).abs() > px(chrome::DRAG_THRESHOLD)
+                        || (event.position.y - origin.y).abs() > px(chrome::DRAG_THRESHOLD)
                     {
                         this.title_bar_drag_origin = None;
                         window.start_window_move();

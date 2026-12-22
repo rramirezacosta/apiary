@@ -50,6 +50,10 @@ pub(crate) mod chrome {
     /// Height of an individual tab pill inside the tab strip.
     #[cfg(not(target_os = "windows"))]
     pub const TAB: f32 = 28.;
+    /// Square slot at the end of a tab holding its close button or dirty dot.
+    pub const TAB_TRAILING: f32 = 22.;
+    /// Diameter of the status dots inside tabs (dirty, outcome, method).
+    pub const TAB_DOT: f32 = 6.;
     /// Status bar at the bottom of the window.
     pub const STATUS_BAR: f32 = 26.;
     /// Width of a window control button (minimize / maximize / close).
@@ -71,6 +75,8 @@ pub(crate) mod chrome {
     pub const CONTROL: f32 = 26.;
     /// Width of the drag region between tabs and window controls.
     pub const DRAG_REGION: f32 = 140.;
+    /// Pointer travel, in logical pixels, before a press becomes a window drag.
+    pub const DRAG_THRESHOLD: f32 = 4.;
 }
 
 /// Radii not supplied by the active theme.

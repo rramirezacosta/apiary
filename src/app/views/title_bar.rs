@@ -199,6 +199,7 @@ impl Workspace {
             let select_button = Button::new("select-settings-tab")
                 .label(ui_text(&ui_language, "Settings"))
                 .ghost()
+                .h_full()
                 .text_color(tab_label_color(active, cx.theme()))
                 // Selection is painted by the tab shell so the pill spans the whole tab.
                 .aria_selected(active)
@@ -291,6 +292,7 @@ impl Workspace {
                 let select_button = Button::new(format!("select-document-{id}"))
                     .label(label)
                     .ghost()
+                    .h_full()
                     .text_color(tab_label_color(active, cx.theme()))
                     // Selection is painted by the tab shell so the pill spans the whole tab.
                     .aria_selected(active)
@@ -377,8 +379,8 @@ impl Workspace {
                     }));
                 let trailing_slot = h_flex()
                     .flex_none()
-                    .w(px(22.))
-                    .h(px(22.))
+                    .w(px(chrome::TAB_TRAILING))
+                    .h(px(chrome::TAB_TRAILING))
                     .items_center()
                     .justify_center()
                     .when(show_close, |this| this.child(close_button))
@@ -389,8 +391,8 @@ impl Workspace {
                             div()
                                 .id(format!("document-dirty-{id}"))
                                 .flex_none()
-                                .w(px(6.))
-                                .h(px(6.))
+                                .w(px(chrome::TAB_DOT))
+                                .h(px(chrome::TAB_DOT))
                                 .rounded_full()
                                 .bg(dirty_color)
                                 .tooltip(move |window, cx| {
@@ -475,6 +477,7 @@ impl Workspace {
                 let select_button = Button::new(format!("select-request-tab-{tab_id}"))
                     .label(truncate_tab_label(&path, TAB_LABEL_MAX_WIDTH))
                     .ghost()
+                    .h_full()
                     .text_color(tab_label_color(active, cx.theme()))
                     // Selection is painted by the tab shell so the pill spans the whole tab.
                     .aria_selected(active)
@@ -498,7 +501,7 @@ impl Workspace {
                 let badge = if compact_title_bar {
                     div()
                         .flex_none()
-                        .size(px(6.))
+                        .size(px(chrome::TAB_DOT))
                         .rounded_full()
                         .bg(method_color(&method, cx.theme()))
                         .into_any_element()
@@ -516,7 +519,7 @@ impl Workspace {
                     outcome_color.map(|color| {
                         div()
                             .flex_none()
-                            .size(px(6.))
+                            .size(px(chrome::TAB_DOT))
                             .rounded_full()
                             .bg(color)
                             .into_any_element()
@@ -765,8 +768,8 @@ impl Workspace {
                     return;
                 }
                 if let Some(origin) = this.title_bar_drag_origin
-                    && ((event.position.x - origin.x).abs() > px(4.)
-                        || (event.position.y - origin.y).abs() > px(4.))
+                    && ((event.position.x - origin.x).abs() > px(chrome::DRAG_THRESHOLD)
+                        || (event.position.y - origin.y).abs() > px(chrome::DRAG_THRESHOLD))
                 {
                     this.title_bar_drag_origin = None;
                     window.start_window_move();

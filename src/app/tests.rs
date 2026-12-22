@@ -1961,6 +1961,57 @@ fn renders_workspace_snapshots_inner() {
             workspace.open_request_tab(document_id, 0, window, cx);
         },
     );
+
+    // Window controls forced to the right: the actions cluster swaps sides.
+    capture(
+        &mut cx,
+        "window-controls-right-vscode-light",
+        (1440., 900.),
+        ThemePreset::VscodeLight,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            workspace.settings.window_controls_position = TabCloseButtonPosition::Right;
+            load_sample(workspace, window, cx);
+        },
+    );
+
+    // Dirty document tab next to the open settings tab.
+    capture(
+        &mut cx,
+        "title-bar-dirty-settings-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            if let Some(document) = workspace.documents.first_mut() {
+                document.dirty = true;
+            }
+            workspace.settings_tab_open = true;
+            workspace.settings_tab_active = true;
+            workspace.settings_section = SettingsSection::Appearance;
+        },
+    );
+
+    // In-flight request tab: the spinner replaces the static activity icon.
+    capture(
+        &mut cx,
+        "request-tab-in-flight-tokyo-night",
+        (1440., 900.),
+        ThemePreset::TokyoNight,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_sample(workspace, window, cx);
+            let document_id = workspace.documents[workspace.active_document].id;
+            workspace.open_request_tab(document_id, 0, window, cx);
+            if let Some(tab) = workspace.request_tabs.first_mut() {
+                tab.sse_streaming = true;
+            }
+        },
+    );
 }
 
 #[test]
