@@ -95,7 +95,9 @@ reqwest = {
         "blocking",
     ],
 }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "io-util"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+futures-util = "0.3"
 directories = "6"
 notify = "9"
 rfd = "0.15"

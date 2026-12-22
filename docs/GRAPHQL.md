@@ -74,7 +74,10 @@ views, and can be copied as cURL or saved to history.
 
 Subscription operations additionally send `Accept: text/event-stream`. When the
 endpoint answers with Server-Sent Events, the response streams into the event
-log and can be canceled like any other SSE request.
+log and can be canceled like any other SSE request. With a `ws://` or `wss://`
+endpoint, the subscription runs over WebSocket using the
+`graphql-transport-ws` protocol instead, and the message stream is shown in the
+same event log.
 
 When a GraphQL document declares an endpoint, the preview header shows
 **Fetch schema**: it runs the standard introspection query against that endpoint
@@ -94,7 +97,5 @@ instead of being dropped.
 
 ## Current limitations
 
-- Subscriptions stream over Server-Sent Events when the endpoint supports it;
-  there is no WebSocket (`graphql-transport-ws`) transport.
 - Arguments and variables are edited through the generated query and
   `variables` JSON rather than dedicated form fields.

@@ -1263,6 +1263,200 @@ impl Workspace {
             extra_headers.push(("Accept".to_string(), "text/event-stream".to_string()));
         }
 
+        // WebSocket subscriptions (`graphql-transport-ws`) bypass the HTTP
+        // request builder, which only accepts http(s) endpoints.
+        if is_graphql_subscription && (server.starts_with("ws://") || server.starts_with("wss://"))
+        {
+            use base64::Engine as _;
+            use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+            let payload = match serde_json::from_str::<serde_json::Value>(&raw_body_text) {
+                Ok(value) if value.get("query").is_some() => value,
+                _ => {
+                    let message = ui_text(
+                        &self.settings.ui_language,
+                        "The request body must be a JSON object with a `query` field",
+                    );
+                    self.request_tabs[tab_position].request_validation_message = message.clone();
+                    self.status = message;
+                    cx.notify();
+                    return;
+                }
+            };
+            let mut handshake_headers = extra_headers.clone();
+            match auth_mode.as_str() {
+                "bearer" if !bearer_value.trim().is_empty() => handshake_headers.push((
+                    "Authorization".to_string(),
+                    format!("Bearer {}", bearer_value.trim()),
+                )),
+                "basic" if !bearer_value.is_empty() => handshake_headers.push((
+                    "Authorization".to_string(),
+                    format!(
+                        "Basic {}",
+                        base64::engine::general_purpose::STANDARD.encode(&bearer_value)
+                    ),
+                )),
+                "header" if !auth_name.is_empty() => {
+                    handshake_headers.push((auth_name.clone(), bearer_value.clone()));
+                }
+                _ => {}
+            }
+            let generation = {
+                let tab = &mut self.request_tabs[tab_position];
+                tab.request_result = ui_text(
+                    &self.settings.ui_language,
+                    "Connecting to the GraphQL subscription…",
+                );
+                tab.raw_response_body.clear();
+                tab.json_tree_state.clear();
+                tab.contract_report = None;
+                tab.is_sse = true;
+                tab.sse_streaming = true;
+                tab.sse_events.clear();
+                tab.sse_bytes = 0;
+                tab.sse_truncated = false;
+                tab.response_section = RequestResponseSection::Response;
+                tab.request_generation += 1;
+                if let Some(old_task) = tab.active_request.take() {
+                    old_task.abort();
+                }
+                tab.request_generation
+            };
+            let safe_url = api::safe_url_for_display(&server);
+            self.status = ui_text_with(
+                &self.settings.ui_language,
+                "Subscribing over {url}…",
+                &[("{url}", &safe_url)],
+            );
+
+            enum SubscriptionUpdate {
+                Started(String),
+                Event(api::SseEvent),
+                Completed,
+                Failed(String),
+            }
+
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SubscriptionUpdate>();
+            let server_for_task = server.clone();
+            let request_task = self.runtime.spawn(async move {
+                let started = Instant::now();
+                let mut request = match server_for_task.clone().into_client_request() {
+                    Ok(request) => request,
+                    Err(error) => {
+                        let _ = tx.send(SubscriptionUpdate::Failed(format!(
+                            "Invalid WebSocket URL: {error}"
+                        )));
+                        return;
+                    }
+                };
+                for (name, value) in handshake_headers {
+                    let (Ok(name), Ok(value)) = (
+                        name.parse::<reqwest::header::HeaderName>(),
+                        reqwest::header::HeaderValue::from_str(&value),
+                    ) else {
+                        continue;
+                    };
+                    request.headers_mut().insert(name, value);
+                }
+                request.headers_mut().insert(
+                    reqwest::header::SEC_WEBSOCKET_PROTOCOL,
+                    reqwest::header::HeaderValue::from_static("graphql-transport-ws"),
+                );
+                let (mut socket, _) = match tokio_tungstenite::connect_async(request).await {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        let _ = tx.send(SubscriptionUpdate::Failed(format!(
+                            "WebSocket connection failed: {error}"
+                        )));
+                        return;
+                    }
+                };
+                let _ = tx.send(SubscriptionUpdate::Started(format!(
+                    "Connected to {server_for_task}"
+                )));
+                let mut count = 0usize;
+                crate::graphql::subscription::run_subscription(&mut socket, payload, |event| {
+                    match event {
+                        crate::graphql::subscription::SubscriptionEvent::Started => {
+                            let _ = tx.send(SubscriptionUpdate::Started(format!(
+                                "Connected to {server_for_task}"
+                            )));
+                        }
+                        crate::graphql::subscription::SubscriptionEvent::Next { id, data } => {
+                            let data = serde_json::to_string_pretty(&data)
+                                .unwrap_or_else(|_| data.to_string());
+                            let _ = tx.send(SubscriptionUpdate::Event(api::SseEvent {
+                                index: count,
+                                elapsed_ms: started.elapsed().as_millis(),
+                                event_type: "next".to_string(),
+                                id,
+                                data,
+                                retry: None,
+                            }));
+                            count += 1;
+                        }
+                        crate::graphql::subscription::SubscriptionEvent::Completed => {
+                            let _ = tx.send(SubscriptionUpdate::Completed);
+                        }
+                        crate::graphql::subscription::SubscriptionEvent::Failed(error) => {
+                            let _ = tx.send(SubscriptionUpdate::Failed(error));
+                        }
+                    }
+                })
+                .await;
+            });
+            self.request_tabs[tab_position].active_request = Some(request_task);
+
+            let workspace = cx.entity();
+            cx.spawn(async move |_, cx| {
+                while let Some(update) = rx.recv().await {
+                    let _ =
+                        workspace.update(cx, |workspace, cx| {
+                            let Some(tab) = workspace.request_tabs.iter_mut().find(|tab| {
+                                tab.id == tab_id && tab.request_generation == generation
+                            }) else {
+                                return;
+                            };
+                            match update {
+                                SubscriptionUpdate::Started(message) => {
+                                    tab.request_result = message;
+                                }
+                                SubscriptionUpdate::Event(event) => {
+                                    tab.raw_response_body.push_str(&event.data);
+                                    tab.raw_response_body.push('\n');
+                                    tab.sse_bytes = tab.raw_response_body.len();
+                                    tab.sse_events.push(event);
+                                    let count = tab.sse_events.len();
+                                    tab.request_result = format!(
+                                        "WebSocket subscription · {count} event(s)\n\n{}",
+                                        tab.raw_response_body
+                                    );
+                                }
+                                SubscriptionUpdate::Completed => {
+                                    tab.sse_streaming = false;
+                                    workspace.status = ui_text(
+                                        &workspace.settings.ui_language,
+                                        "GraphQL subscription completed",
+                                    );
+                                }
+                                SubscriptionUpdate::Failed(error) => {
+                                    tab.sse_streaming = false;
+                                    tab.request_result = error.clone();
+                                    workspace.status = ui_text_with(
+                                        &workspace.settings.ui_language,
+                                        "GraphQL subscription failed: {error}",
+                                        &[("{error}", &error)],
+                                    );
+                                }
+                            }
+                            cx.notify();
+                        });
+                }
+            })
+            .detach();
+            return;
+        }
+
         let is_multipart = content_type.eq_ignore_ascii_case("multipart/form-data");
         let is_urlencoded = content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded");
 

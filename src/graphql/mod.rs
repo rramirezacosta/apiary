@@ -11,6 +11,7 @@ pub(crate) mod lsp;
 mod openapi;
 mod parser;
 mod schema;
+pub(crate) mod subscription;
 
 use std::collections::HashMap;
 
