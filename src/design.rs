@@ -75,6 +75,8 @@ pub(crate) mod chrome {
     pub const CONTROL: f32 = 26.;
     /// Width of the drag region between tabs and window controls.
     pub const DRAG_REGION: f32 = 140.;
+    /// Width of the fade that softens a clipped tab at the strip's right edge.
+    pub const TAB_FADE: f32 = 24.;
     /// Pointer travel, in logical pixels, before a press becomes a window drag.
     pub const DRAG_THRESHOLD: f32 = 4.;
 }

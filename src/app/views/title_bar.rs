@@ -55,6 +55,7 @@ impl Workspace {
         }
         let window_corners = window_corner_radii(window, cx);
         let tab_border = cx.theme().border;
+        let tab_bar_color = cx.theme().tab_bar;
         let effective_window_controls = resolve_window_controls_layout(
             self.settings.window_controls_position,
             &self.window_controls_layout,
@@ -269,6 +270,7 @@ impl Workspace {
             .gap_1()
             .when(compact_title_bar, |this| this.gap_0p5())
             .role(Role::TabList)
+            .pr(px(chrome::TAB_FADE))
             .overflow_x_scrollbar()
             .children(self.documents.iter().enumerate().map(|(index, document)| {
                 let id = document.id;
@@ -669,6 +671,21 @@ impl Workspace {
             .gap_1()
             .when(compact_title_bar, |this| this.gap_0p5())
             .child(tabs)
+            // Fades tabs clipped by horizontal scrolling. The strip reserves
+            // the same width as trailing padding, so it stays invisible when
+            // everything fits or the list is scrolled to the end.
+            .child(
+                div()
+                    .flex_none()
+                    .h_full()
+                    .w(px(chrome::TAB_FADE))
+                    .ml(px(-chrome::TAB_FADE))
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(tab_bar_color.opacity(0.), 0.),
+                        linear_color_stop(tab_bar_color, 1.),
+                    )),
+            )
             .child(
                 Button::new("new-document-tab")
                     .icon(assets::IconName::Plus)
