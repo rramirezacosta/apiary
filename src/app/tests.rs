@@ -1571,6 +1571,29 @@ fn title_bar_drag_covers_entire_empty_bar() {
     mouse_up(&mut cx, 1418., 19.);
 }
 
+/// Returns whether a headless GPU adapter is available for pixel tests.
+///
+/// Machines without Vulkan/GL support (for example containers with no GPU and
+/// no software rasterizer such as Mesa's lavapipe) cannot render pixels, so
+/// pixel-based tests skip with a warning instead of failing for an
+/// environmental reason. Any other renderer error still fails the test.
+fn headless_gpu_available(test_name: &str) -> bool {
+    match gpui_platform::current_headless_renderer() {
+        Ok(_) => true,
+        Err(error) => {
+            let message = format!("{error:#}");
+            if message.contains("No usable headless GPU adapter found")
+                || message.contains("No GPU adapters found")
+            {
+                eprintln!("skipping {test_name}: {message}");
+                false
+            } else {
+                panic!("headless renderer: {message}");
+            }
+        }
+    }
+}
+
 /// Renders a matrix of workspace states to `target/ui-snapshots` through
 /// GPUI's headless wgpu renderer. Set `APIARY_UI_SNAPSHOTS=1` to run; the
 /// images are then inspected manually or diffed between runs.
@@ -1581,6 +1604,9 @@ fn renders_workspace_snapshots_inner() {
     use std::sync::Arc;
 
     if std::env::var("APIARY_UI_SNAPSHOTS").is_err() {
+        return;
+    }
+    if !headless_gpu_available("renders_workspace_snapshots") {
         return;
     }
 
@@ -2588,6 +2614,9 @@ fn separate_editor_theme_paints_distinct_editor_background() {
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
+            if !headless_gpu_available("separate_editor_theme_paints_distinct_editor_background") {
+                return;
+            }
             let text_system = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
             let mut cx = HeadlessAppContext::with_platform(
                 text_system,
