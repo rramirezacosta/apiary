@@ -1663,13 +1663,14 @@ impl Workspace {
                         .map(|path| (name.clone(), path.display().to_string()))
                 })
                 .collect::<Vec<_>>();
-            if !file_rows.is_empty() && envelope.get("variables").is_none() {
-                if let Some(object) = envelope.as_object_mut() {
-                    object.insert(
-                        "variables".to_string(),
-                        serde_json::Value::Object(serde_json::Map::new()),
-                    );
-                }
+            if !file_rows.is_empty()
+                && envelope.get("variables").is_none()
+                && let Some(object) = envelope.as_object_mut()
+            {
+                object.insert(
+                    "variables".to_string(),
+                    serde_json::Value::Object(serde_json::Map::new()),
+                );
             }
             let uploads = envelope
                 .get_mut("variables")
