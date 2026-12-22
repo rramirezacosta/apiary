@@ -336,11 +336,11 @@ pub(crate) struct GraphqlUpload {
 /// returns the uploads to send with a GraphQL multipart request.
 pub(crate) fn extract_uploads(variables: &mut Value) -> Vec<GraphqlUpload> {
     let mut uploads = Vec::new();
-    collect_uploads(variables, "variables", &mut uploads);
+    collect_upload_markers(variables, "variables", &mut uploads);
     uploads
 }
 
-fn collect_uploads(value: &mut Value, path: &str, uploads: &mut Vec<GraphqlUpload>) {
+fn collect_upload_markers(value: &mut Value, path: &str, uploads: &mut Vec<GraphqlUpload>) {
     let file_marker = value
         .get("__file")
         .and_then(Value::as_str)
@@ -357,12 +357,12 @@ fn collect_uploads(value: &mut Value, path: &str, uploads: &mut Vec<GraphqlUploa
     match value {
         Value::Object(object) => {
             for (key, child) in object.iter_mut() {
-                collect_uploads(child, &format!("{path}.{key}"), uploads);
+                collect_upload_markers(child, &format!("{path}.{key}"), uploads);
             }
         }
         Value::Array(items) => {
             for (index, child) in items.iter_mut().enumerate() {
-                collect_uploads(child, &format!("{path}.{index}"), uploads);
+                collect_upload_markers(child, &format!("{path}.{index}"), uploads);
             }
         }
         _ => {}
@@ -506,6 +506,35 @@ pub(crate) async fn fetch_introspection(
         return Err(format!("HTTP {status}: {}", body.trim()));
     }
     Ok(body)
+}
+
+/// Adds an upload marker at a dotted variables path (`avatar` or
+/// `variables.filter.avatar`).
+pub(crate) fn add_upload_marker(variables: &mut Value, path: &str, file: &str) {
+    let path = path.trim();
+    let path = path.strip_prefix("variables.").unwrap_or(path);
+    let segments = path
+        .split('.')
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>();
+    if segments.is_empty() {
+        return;
+    }
+    if let Some(object) = variables.as_object_mut() {
+        insert_variable_path(object, &segments, serde_json::json!({ "__file": file }));
+    }
+}
+
+/// Collects uploads from `{ "__file": … }` markers plus explicit
+/// `(variables path, file path)` rows from the request tab.
+pub(crate) fn collect_uploads(
+    variables: &mut Value,
+    rows: &[(String, String)],
+) -> Vec<GraphqlUpload> {
+    for (path, file) in rows {
+        add_upload_marker(variables, path, file);
+    }
+    extract_uploads(variables)
 }
 
 /// Converts an introspection result (JSON or YAML) to SDL.
@@ -870,6 +899,24 @@ type User {
             r#"{"errors":[{"message":"PersistedQueryNotFound"}]}"#
         ));
         assert!(!persisted_query_not_found(r#"{"data":{}}"#));
+    }
+
+    #[test]
+    fn collects_uploads_from_markers_and_rows() {
+        let mut variables = serde_json::json!({
+            "avatar": { "__file": "/tmp/a.png" },
+            "name": "x"
+        });
+        let uploads = collect_uploads(
+            &mut variables,
+            &[("filter.attachment".to_string(), "/tmp/b.pdf".to_string())],
+        );
+        assert_eq!(uploads.len(), 2);
+        assert_eq!(uploads[0].variable_path, "variables.avatar");
+        assert_eq!(uploads[1].variable_path, "variables.filter.attachment");
+        assert_eq!(uploads[1].file, "/tmp/b.pdf");
+        assert_eq!(variables["filter"]["attachment"], Value::Null);
+        assert_eq!(variables["name"], "x");
     }
 
     #[test]

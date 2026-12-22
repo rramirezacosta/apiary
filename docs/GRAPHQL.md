@@ -97,9 +97,10 @@ with the operation text included, and the hash is kept for later sends.
 
 File uploads use the GraphQL multipart request convention: write
 `{ "__file": "/path/to/file" }` anywhere in the variables editor (including
-nested input objects and lists). Apiary then sends `operations`, `map`, and one
-file part per upload as `multipart/form-data`. Uploads always use POST, even
-when GET is selected.
+nested input objects and lists), or add a **File uploads** row in the body pane
+with a variable path and a file picker. Apiary then sends `operations`, `map`,
+and one file part per upload as `multipart/form-data`. Uploads always use POST,
+even when GET is selected.
 
 When a GraphQL document declares an endpoint, the preview header shows
 **Fetch schema**: it runs the standard introspection query against that

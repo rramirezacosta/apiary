@@ -878,6 +878,31 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Adds a file-upload row for GraphQL multipart requests.
+    pub(super) fn add_request_upload_row(
+        &mut self,
+        tab_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name_placeholder = ui_text(&self.settings.ui_language, "Variable path (e.g. avatar)");
+        let value_placeholder = ui_text(&self.settings.ui_language, "File path");
+        let name_input = cx.new(|cx| InputState::new(window, cx).placeholder(name_placeholder));
+        let value_input = cx.new(|cx| InputState::new(window, cx).placeholder(value_placeholder));
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+            observe_request_input(&name_input, cx, &mut tab._subscriptions);
+            observe_request_input(&value_input, cx, &mut tab._subscriptions);
+            tab.form_rows.push(RequestFormRow {
+                name_input,
+                value_input,
+                kind: FormFieldKind::File,
+                file_path: None,
+                enabled: true,
+            });
+        }
+        cx.notify();
+    }
+
     pub(super) fn add_request_header(
         &mut self,
         tab_id: u64,
@@ -1624,15 +1649,31 @@ impl Workspace {
             return;
         }
 
-        // `{ "__file": "path" }` markers in the variables become a GraphQL
+        // `{ "__file": "path" }` markers and file-upload rows become a GraphQL
         // multipart request (`operations` + `map` + one part per file).
         let mut has_uploads = false;
         if crate::graphql::is_graphql_operation(&operation)
             && let Ok(mut envelope) = serde_json::from_str::<serde_json::Value>(&raw_body_text)
         {
+            let file_rows = form_fields
+                .iter()
+                .filter(|(_, _, kind, _)| matches!(kind, FormFieldKind::File))
+                .filter_map(|(name, _, _, path)| {
+                    path.as_ref()
+                        .map(|path| (name.clone(), path.display().to_string()))
+                })
+                .collect::<Vec<_>>();
+            if !file_rows.is_empty() && envelope.get("variables").is_none() {
+                if let Some(object) = envelope.as_object_mut() {
+                    object.insert(
+                        "variables".to_string(),
+                        serde_json::Value::Object(serde_json::Map::new()),
+                    );
+                }
+            }
             let uploads = envelope
                 .get_mut("variables")
-                .map(crate::graphql::extract_uploads)
+                .map(|variables| crate::graphql::collect_uploads(variables, &file_rows))
                 .unwrap_or_default();
             if !uploads.is_empty() {
                 has_uploads = true;

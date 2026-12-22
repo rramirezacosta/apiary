@@ -583,6 +583,66 @@ impl Workspace {
                                 ),
                         );
                     }
+                    if variables_input.is_some() {
+                        let mut uploads = v_flex().w_full().gap_1().px_3().pb_2().child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(muted_foreground)
+                                .child(ui_text(&ui_language, "File uploads")),
+                        );
+                        for (row_index, _enabled, name_input, _value_input, kind, file_path) in
+                            &form_rows
+                        {
+                            if !matches!(kind, FormFieldKind::File) {
+                                continue;
+                            }
+                            let row_index = *row_index;
+                            let file_label = file_path
+                                .as_ref()
+                                .and_then(|path| path.file_name())
+                                .and_then(|name| name.to_str())
+                                .map(str::to_string)
+                                .unwrap_or_else(|| ui_text(&ui_language, "Choose file…"));
+                            uploads = uploads.child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(Input::new(name_input).flex_1().min_w(px(120.)))
+                                    .child(
+                                        Button::new(format!("upload-file-{tab_id}-{row_index}"))
+                                            .icon(assets::IconName::FolderOpen)
+                                            .label(file_label)
+                                            .outline()
+                                            .small()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.pick_request_form_file(tab_id, row_index, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(format!("upload-remove-{tab_id}-{row_index}"))
+                                            .icon(assets::IconName::X)
+                                            .ghost()
+                                            .small()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.remove_request_form_row(tab_id, row_index, cx);
+                                            })),
+                                    ),
+                            );
+                        }
+                        uploads = uploads.child(
+                            Button::new(format!("upload-add-{tab_id}"))
+                                .icon(assets::IconName::Plus)
+                                .label(ui_text(&ui_language, "Add file upload"))
+                                .outline()
+                                .small()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.add_request_upload_row(tab_id, window, cx);
+                                })),
+                        );
+                        content = content.child(uploads);
+                    }
                     if let Some(deadline_input) = &grpc_deadline_input {
                         content = content.child(
                             h_flex()
