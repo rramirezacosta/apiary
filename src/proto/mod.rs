@@ -7,6 +7,7 @@
 mod json;
 mod model;
 mod parse;
+mod preview;
 
 #[allow(unused_imports)]
 pub use json::{example_json, message_from_json, message_to_json};
@@ -16,3 +17,5 @@ pub use model::{
 };
 #[allow(unused_imports)]
 pub use parse::{Analysis, Diagnostic, Severity, SourceRange, analyze};
+#[allow(unused_imports)]
+pub use preview::{preview_api_info, preview_operations};

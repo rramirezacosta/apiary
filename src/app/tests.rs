@@ -852,6 +852,7 @@ fn request_content_type_defaults_to_json_and_accepts_declared_types() {
         })),
         responses: Vec::new(),
         external_docs: None,
+        grpc: None,
     };
 
     let media_types = request_body_media_types(&operation);

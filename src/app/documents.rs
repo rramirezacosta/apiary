@@ -580,8 +580,18 @@ impl Workspace {
                 ValidationState::Problems
             };
             document.proto_model = analysis.model;
-            document.api_info = None;
-            document.operations.clear();
+            document.api_info = document.proto_model.as_ref().map(proto::preview_api_info);
+            document.operations = document
+                .proto_model
+                .as_ref()
+                .map(proto::preview_operations)
+                .unwrap_or_default();
+            document.selected_operation = document
+                .selected_operation
+                .min(document.operations.len().saturating_sub(1));
+            document
+                .expanded_operations
+                .retain(|index| *index < document.operations.len());
             document.spec_document = None;
             document.spec_diagnostics.clear();
             document.spec_locations.clear();

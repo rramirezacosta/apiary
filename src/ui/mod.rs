@@ -273,6 +273,7 @@ pub(crate) fn method_color(method: &str, theme: &Theme) -> Hsla {
         "PATCH" => theme.cyan,
         "DELETE" => theme.red,
         "HEAD" => theme.magenta,
+        "GRPC" => theme.magenta,
         _ => theme.muted_foreground,
     }
 }

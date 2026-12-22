@@ -119,6 +119,20 @@ pub struct Operation {
     pub responses: Vec<Response>,
     /// `operation.externalDocs.url`
     pub external_docs: Option<String>,
+    /// Set when the operation was synthesized from a gRPC method in a `.proto` document.
+    pub grpc: Option<GrpcOperation>,
+}
+
+/// gRPC-specific metadata attached to preview operations from `.proto` documents.
+#[derive(Clone, Debug)]
+pub struct GrpcOperation {
+    /// Canonical gRPC method path, `package.Service/Method`.
+    pub method_path: String,
+    pub input_type: String,
+    pub output_type: String,
+    pub client_streaming: bool,
+    pub server_streaming: bool,
+    pub streaming_label: String,
 }
 
 
@@ -476,6 +490,7 @@ pub fn operations_with_base(document: &Value, base_path: Option<&Path>) -> Vec<O
                     }),
                     responses,
                     external_docs: external_docs_url(details),
+                    grpc: None,
                 });
             }
         }

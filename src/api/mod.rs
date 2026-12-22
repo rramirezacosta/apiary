@@ -17,7 +17,7 @@ pub use cookies::{CookieJar, StoredCookie};
 pub use curl::{ParsedCurl, ParsedCurlAuth, curl_to_openapi_yaml, parse_curl};
 #[allow(unused_imports)]
 pub use model::{
-    ApiInfo, OAuthFlow, Operation, Parameter, Response, SecurityScheme, ServerInfo,
+    ApiInfo, GrpcOperation, OAuthFlow, Operation, Parameter, Response, SecurityScheme, ServerInfo,
     ServerVariable, TagInfo, api_info, api_info_with_base, operations, operations_with_base,
 };
 #[allow(unused_imports)]

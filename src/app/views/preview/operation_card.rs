@@ -148,6 +148,19 @@ impl Workspace {
                             )),
                     )
                 })
+                .when_some(operation.grpc.as_ref(), |this, grpc| {
+                    this.child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(cx.theme().magenta.opacity(opacity::BADGE_FILL))
+                            .text_color(cx.theme().magenta)
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .child(grpc.streaming_label.to_ascii_uppercase()),
+                    )
+                })
                 .when(operation.deprecated, |this| {
                     this.child(
                         div()
@@ -265,6 +278,18 @@ impl Workspace {
                         .text_sm()
                         .text_color(muted_foreground)
                         .child(format!("{} · {}", ui_text(&self.settings.ui_language, "Operation ID"), operation.operation_id)),
+                );
+            }
+            if let Some(grpc) = operation.grpc.as_ref() {
+                details = details.child(
+                    div()
+                        .font_family(mono_font.clone())
+                        .text_sm()
+                        .text_color(muted_foreground)
+                        .child(format!(
+                            "{} → {} · {}",
+                            grpc.input_type, grpc.output_type, grpc.streaming_label
+                        )),
                 );
             }
             if let Some(external_docs) = operation.external_docs.clone() {
