@@ -969,6 +969,15 @@ impl Workspace {
             return;
         };
         let document_id = self.request_tabs[tab_position].document_id;
+        // GraphQL endpoints are reached at the server URL itself: the synthetic
+        // operation path only identifies the root field inside the preview.
+        let request_operation = if crate::graphql::is_graphql_operation(&operation) {
+            let mut normalized = operation.clone();
+            normalized.path.clear();
+            normalized
+        } else {
+            operation.clone()
+        };
         let env_vars = self.active_env_variables();
         let schemas = api_info
             .as_ref()
@@ -1206,7 +1215,7 @@ impl Workspace {
         };
 
         let mut request = match api::build_request_with_extras(
-            &operation,
+            &request_operation,
             &server,
             &parameter_values,
             body_for_builder,
@@ -1552,13 +1561,19 @@ impl Workspace {
             let contract = if truncated {
                 None
             } else {
-                Some(api::validate_response_against_operation(
+                let mut report = api::validate_response_against_operation(
                     &op_for_contract,
                     &schemas_for_contract,
                     &status_code,
                     &header_pairs,
                     &raw_body,
-                ))
+                );
+                crate::graphql::annotate_response_contract(
+                    &mut report,
+                    &op_for_contract,
+                    &raw_body,
+                );
+                Some(report)
             };
             let mut raw_preserved = raw_body;
             if truncated {
@@ -1905,8 +1920,12 @@ impl Workspace {
             _ => AuthInput::None,
         };
         let content_type = selected_request_content_type(operation, &tab.content_type);
+        let mut request_operation = operation.clone();
+        if crate::graphql::is_graphql_operation(&request_operation) {
+            request_operation.path.clear();
+        }
         match api::build_request_with_extras(
-            operation,
+            &request_operation,
             &base_server,
             &parameter_values,
             &body,

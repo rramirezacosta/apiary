@@ -214,10 +214,12 @@ pub fn build_request_with_extras(
     if !matches!(base.scheme(), "http" | "https") {
         return Err("Only HTTP and HTTPS server URLs are supported".to_string());
     }
-    if !path.starts_with('/') {
-        path.insert(0, '/');
+    if !path.is_empty() {
+        if !path.starts_with('/') {
+            path.insert(0, '/');
+        }
+        url = format!("{}{}", url.trim_end_matches('/'), path);
     }
-    url = format!("{}{}", url.trim_end_matches('/'), path);
     let mut url = Url::parse(&url).map_err(|error| format!("Invalid request URL: {error}"))?;
     let mut request_headers = Vec::new();
     for (name, value) in headers {

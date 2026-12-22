@@ -17,7 +17,6 @@ use serde_json::Value;
 
 use crate::spec::{Analysis, Format, Severity};
 
-#[cfg(test)]
 pub(crate) use openapi::is_graphql_operation;
 pub(crate) use parser::Pos;
 
@@ -144,6 +143,51 @@ pub(crate) fn introspection_to_sdl(source: &str) -> Option<String> {
     }
     let (schema, _) = schema::Schema::from_introspection(&value).ok()?;
     Some(schema.to_sdl())
+}
+
+/// Adds GraphQL-specific findings to the HTTP contract report of a GraphQL
+/// operation: spec `errors`, missing `data`/`errors`, and non-JSON bodies.
+pub(crate) fn annotate_response_contract(
+    report: &mut crate::api::ResponseContractReport,
+    operation: &crate::api::Operation,
+    body: &str,
+) {
+    if !is_graphql_operation(operation) {
+        return;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        report.issues.push(crate::api::ContractIssue {
+            path: "body".to_string(),
+            message: "GraphQL responses must be JSON.".to_string(),
+        });
+        return;
+    };
+    if let Some(errors) = value.get("errors").and_then(Value::as_array) {
+        for (index, error) in errors.iter().enumerate() {
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("Unknown GraphQL error");
+            let path = error
+                .get("path")
+                .map(|path| serde_json::to_string(path).unwrap_or_default())
+                .unwrap_or_default();
+            report.issues.push(crate::api::ContractIssue {
+                path: if path.is_empty() {
+                    format!("errors[{index}]")
+                } else {
+                    format!("errors[{index}] {path}")
+                },
+                message: format!("GraphQL error: {message}"),
+            });
+        }
+    }
+    if value.get("data").is_none() && value.get("errors").is_none() {
+        report.issues.push(crate::api::ContractIssue {
+            path: "body".to_string(),
+            message: "GraphQL responses must contain a `data` or `errors` field.".to_string(),
+        });
+    }
 }
 
 /// Type names declared in a (possibly incomplete) GraphQL document. Used for
@@ -306,6 +350,30 @@ type User {
         let sdl = introspection_to_sdl(source).expect("converts");
         assert!(sdl.contains("type Query"));
         assert!(sdl.contains("hello: String"));
+    }
+
+    #[test]
+    fn flags_graphql_errors_in_contract_reports() {
+        let analysis = analyze(SDL, Format::Yaml);
+        let operations = crate::api::operations(&analysis.value.expect("value"));
+        let operation = &operations[0];
+        let mut report = crate::api::ResponseContractReport::default();
+        annotate_response_contract(
+            &mut report,
+            operation,
+            r#"{"data":null,"errors":[{"message":"Not authorized","path":["user"]}]}"#,
+        );
+        assert_eq!(report.issues.len(), 1);
+        assert!(report.issues[0].message.contains("Not authorized"));
+        assert!(report.issues[0].path.contains("user"));
+
+        let mut missing = crate::api::ResponseContractReport::default();
+        annotate_response_contract(&mut missing, operation, r#"{"unexpected":true}"#);
+        assert_eq!(missing.issues.len(), 1);
+
+        let mut non_json = crate::api::ResponseContractReport::default();
+        annotate_response_contract(&mut non_json, operation, "not json");
+        assert_eq!(non_json.issues.len(), 1);
     }
 
     #[test]

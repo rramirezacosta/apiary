@@ -198,6 +198,25 @@ mod tests {
     }
 
     #[test]
+    fn empty_operation_path_keeps_the_server_url_exact() {
+        let spec = json!({
+            "paths": {"/graphql": {"post": {}}}
+        });
+        let mut operation = operations(&spec).remove(0);
+        operation.path.clear();
+        let request = build_request(
+            &operation,
+            "https://example.test/graphql",
+            "",
+            r#"{"query":"{ hello }"}"#,
+            "application/json",
+            AuthInput::None,
+        )
+        .unwrap();
+        assert_eq!(request.url.as_str(), "https://example.test/graphql");
+    }
+
+    #[test]
     fn extracts_tag_descriptions_and_operation_security() {
         let spec = json!({
             "info": {"title": "Pet API", "version": "1.0"},

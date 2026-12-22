@@ -945,6 +945,8 @@ fn request_url_preview(
     let base = server.trim().trim_end_matches('/');
     let mut url = if base.is_empty() {
         resolved_path.clone()
+    } else if resolved_path.is_empty() {
+        base.to_string()
     } else if resolved_path.starts_with('/') {
         format!("{base}{resolved_path}")
     } else {

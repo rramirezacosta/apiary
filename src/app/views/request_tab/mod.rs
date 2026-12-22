@@ -524,7 +524,15 @@ impl Workspace {
                     (row.location.clone(), name, resolved_value, enabled)
                 })
                 .collect::<Vec<_>>();
-            let url_preview = request_url_preview(&effective_server, &operation.path, &url_entries);
+            let url_preview = request_url_preview(
+                &effective_server,
+                if crate::graphql::is_graphql_operation(&operation) {
+                    ""
+                } else {
+                    &operation.path
+                },
+                &url_entries,
+            );
             let missing_params = operation
                 .parameters
                 .iter()

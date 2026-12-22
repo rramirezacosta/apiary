@@ -260,6 +260,8 @@ fn request_url_preview_substitutes_path_and_enabled_query_params() {
         ],
     );
     assert_eq!(url, "https://example.test/v1/pets/a%2Fb?q=bruno+api");
+    let graphql = request_url_preview("https://example.test/graphql/", "", &[]);
+    assert_eq!(graphql, "https://example.test/graphql");
 }
 
 #[test]

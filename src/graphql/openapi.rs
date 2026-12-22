@@ -551,7 +551,6 @@ fn capitalize(word: &str) -> String {
 }
 
 /// True for operations generated from a GraphQL root field.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn is_graphql_operation(operation: &crate::api::Operation) -> bool {
     operation.method.eq_ignore_ascii_case("post")
         && (operation.path.starts_with("/query/")
