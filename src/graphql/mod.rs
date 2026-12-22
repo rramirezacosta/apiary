@@ -263,6 +263,53 @@ pub(crate) fn get_request_url(server: &str, body: &str) -> Result<String, String
     Ok(format!("{base}{separator}{query}"))
 }
 
+/// A file referenced from the variables editor with `{ "__file": "path" }`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GraphqlUpload {
+    /// Multipart part name (`"0"`, `"1"`, …).
+    pub part: String,
+    /// JSON path of the variable, e.g. `variables.avatar`.
+    pub variable_path: String,
+    pub file: String,
+}
+
+/// Replaces every `{ "__file": "path" }` marker in `variables` with `null` and
+/// returns the uploads to send with a GraphQL multipart request.
+pub(crate) fn extract_uploads(variables: &mut Value) -> Vec<GraphqlUpload> {
+    let mut uploads = Vec::new();
+    collect_uploads(variables, "variables", &mut uploads);
+    uploads
+}
+
+fn collect_uploads(value: &mut Value, path: &str, uploads: &mut Vec<GraphqlUpload>) {
+    let file_marker = value
+        .get("__file")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(file) = file_marker {
+        uploads.push(GraphqlUpload {
+            part: uploads.len().to_string(),
+            variable_path: path.to_string(),
+            file,
+        });
+        *value = Value::Null;
+        return;
+    }
+    match value {
+        Value::Object(object) => {
+            for (key, child) in object.iter_mut() {
+                collect_uploads(child, &format!("{path}.{key}"), uploads);
+            }
+        }
+        Value::Array(items) => {
+            for (index, child) in items.iter_mut().enumerate() {
+                collect_uploads(child, &format!("{path}.{index}"), uploads);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Converts an introspection result (JSON or YAML) to SDL.
 pub(crate) fn introspection_to_sdl(source: &str) -> Option<String> {
     let value = crate::formats::parse_document_value(source)?;
@@ -576,6 +623,23 @@ type User {
         assert_eq!(merge_variables(body, "  ").unwrap(), body);
         assert!(merge_variables(body, "{not json").is_err());
         assert_eq!(merge_variables("not json", "{}").unwrap(), "not json");
+    }
+
+    #[test]
+    fn extracts_file_uploads_from_variables() {
+        let mut variables = serde_json::json!({
+            "avatar": { "__file": "/tmp/avatar.png" },
+            "filter": { "attachments": [{ "__file": "/tmp/a.pdf" }, "keep"] },
+            "name": "x"
+        });
+        let uploads = extract_uploads(&mut variables);
+        assert_eq!(uploads.len(), 2);
+        assert_eq!(uploads[0].part, "0");
+        assert_eq!(uploads[0].variable_path, "variables.avatar");
+        assert_eq!(uploads[0].file, "/tmp/avatar.png");
+        assert_eq!(uploads[1].variable_path, "variables.filter.attachments.0");
+        assert_eq!(variables["avatar"], Value::Null);
+        assert_eq!(variables["filter"]["attachments"][1], "keep");
     }
 
     #[test]

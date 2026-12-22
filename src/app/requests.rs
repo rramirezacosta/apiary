@@ -1151,8 +1151,8 @@ impl Workspace {
             parameter_values,
             extra_query,
             mut raw_body_text,
-            form_fields,
-            content_type,
+            mut form_fields,
+            mut content_type,
             auth_mode,
             auth_name,
             bearer_value,
@@ -1497,8 +1497,58 @@ impl Workspace {
             return;
         }
 
+        // `{ "__file": "path" }` markers in the variables become a GraphQL
+        // multipart request (`operations` + `map` + one part per file).
+        let mut has_uploads = false;
+        if crate::graphql::is_graphql_operation(&operation)
+            && let Ok(mut envelope) = serde_json::from_str::<serde_json::Value>(&raw_body_text)
+        {
+            let uploads = envelope
+                .get_mut("variables")
+                .map(crate::graphql::extract_uploads)
+                .unwrap_or_default();
+            if !uploads.is_empty() {
+                has_uploads = true;
+                let operations = envelope.to_string();
+                let map = serde_json::Value::Object(
+                    uploads
+                        .iter()
+                        .map(|upload| {
+                            (
+                                upload.part.clone(),
+                                serde_json::json!([upload.variable_path]),
+                            )
+                        })
+                        .collect(),
+                );
+                form_fields.clear();
+                form_fields.push((
+                    "operations".to_string(),
+                    operations,
+                    FormFieldKind::Text,
+                    None,
+                ));
+                form_fields.push((
+                    "map".to_string(),
+                    map.to_string(),
+                    FormFieldKind::Text,
+                    None,
+                ));
+                for upload in uploads {
+                    form_fields.push((
+                        upload.part,
+                        upload.file.clone(),
+                        FormFieldKind::File,
+                        Some(PathBuf::from(upload.file)),
+                    ));
+                }
+                content_type = "multipart/form-data".to_string();
+            }
+        }
+
         // GraphQL over GET moves the envelope into the URL query string.
-        let graphql_get = crate::graphql::is_graphql_operation(&operation)
+        let graphql_get = !has_uploads
+            && crate::graphql::is_graphql_operation(&operation)
             && self.request_tabs[tab_position]
                 .graphql_method
                 .eq_ignore_ascii_case("get");

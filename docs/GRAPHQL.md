@@ -90,6 +90,12 @@ string, which also covers persisted-query extensions. Generated envelopes
 include `operationName` whenever the operation is named, keeping
 multi-operation documents unambiguous.
 
+File uploads use the GraphQL multipart request convention: write
+`{ "__file": "/path/to/file" }` anywhere in the variables editor (including
+nested input objects and lists). Apiary then sends `operations`, `map`, and one
+file part per upload as `multipart/form-data`. Uploads always use POST, even
+when GET is selected.
+
 When a GraphQL document declares an endpoint, the preview header shows
 **Fetch schema**: it runs the standard introspection query against that
 endpoint. If the document contains executable operations, the fetched schema is
@@ -114,4 +120,3 @@ instead of being dropped.
 - Input objects and list arguments are edited as JSON text in the argument rows.
 - An attached schema participates in validation, preview and editor completions,
   but it is not written back to the document.
-- Multipart file uploads (the GraphQL multipart request spec) are not supported.
