@@ -22,9 +22,9 @@ pub use model::{
 };
 #[allow(unused_imports)]
 pub use request::{
-    AuthInput, BuiltRequest, MultipartField, MultipartValue, RequestExtras, build_request,
-    build_request_with_extras, encode_form_urlencoded, encode_multipart_form, guess_mime_type,
-    redact_sensitive_url, safe_url_for_display, substitute_env_vars,
+    AuthInput, BuiltRequest, MultipartField, MultipartValue, RequestExtras, apply_auth,
+    build_request, build_request_with_extras, encode_form_urlencoded, encode_multipart_form,
+    guess_mime_type, redact_sensitive_url, safe_url_for_display, substitute_env_vars,
 };
 pub use schema::{
     format_example_for_media_type, media_type_example, operation_schema_references, schema_lines,
@@ -200,6 +200,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(request.url.path(), "/items/red,blue/a%2Cb");
+    }
+
+    #[test]
+    fn applies_auth_to_introspection_endpoints() {
+        let mut url = "https://api.test/graphql".to_string();
+        let mut headers = Vec::new();
+        super::apply_auth("bearer", "", " token ", &mut url, &mut headers);
+        assert_eq!(
+            headers,
+            vec![("Authorization".to_string(), "Bearer token".to_string())]
+        );
+        assert_eq!(url, "https://api.test/graphql");
+
+        let mut query_url = "https://api.test/graphql?x=1".to_string();
+        let mut query_headers = Vec::new();
+        super::apply_auth("query", "key", "a b", &mut query_url, &mut query_headers);
+        assert!(query_url.ends_with("&key=a+b"));
+        assert!(query_headers.is_empty());
+
+        let mut cookie_headers = Vec::new();
+        super::apply_auth("cookie", "session", "abc", &mut url, &mut cookie_headers);
+        assert_eq!(cookie_headers[0].1, "session=abc");
     }
 
     #[test]

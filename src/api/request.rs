@@ -355,6 +355,44 @@ pub fn build_request_with_extras(
     })
 }
 
+/// Applies auth settings to an endpoint URL and header list, mirroring the
+/// request-tab auth modes. API keys in `query` or `cookie` location mutate the
+/// URL or headers respectively.
+pub fn apply_auth(
+    auth_mode: &str,
+    name: &str,
+    secret: &str,
+    url: &mut String,
+    headers: &mut Vec<(String, String)>,
+) {
+    match auth_mode {
+        "bearer" if !secret.trim().is_empty() => headers.push((
+            "Authorization".to_string(),
+            format!("Bearer {}", secret.trim()),
+        )),
+        "basic" if !secret.is_empty() => headers.push((
+            "Authorization".to_string(),
+            format!("Basic {}", STANDARD.encode(secret)),
+        )),
+        "header" if !name.trim().is_empty() && !secret.is_empty() => {
+            headers.push((name.trim().to_string(), secret.to_string()));
+        }
+        "query" if !name.trim().is_empty() && !secret.is_empty() => {
+            let separator = if url.contains('?') { '&' } else { '?' };
+            let encoded_name =
+                url::form_urlencoded::byte_serialize(name.trim().as_bytes()).collect::<String>();
+            let encoded_value =
+                url::form_urlencoded::byte_serialize(secret.as_bytes()).collect::<String>();
+            url.push(separator);
+            url.push_str(&format!("{encoded_name}={encoded_value}"));
+        }
+        "cookie" if !name.trim().is_empty() && !secret.is_empty() => {
+            headers.push(("Cookie".to_string(), format!("{}={}", name.trim(), secret)))
+        }
+        _ => {}
+    }
+}
+
 /// Replace `{{var}}` placeholders using the supplied environment variables.
 pub fn substitute_env_vars(input: &str, variables: &[(String, String)]) -> String {
     if variables.is_empty() || !input.contains("{{") {

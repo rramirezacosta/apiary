@@ -1790,15 +1790,45 @@ impl Workspace {
         );
         cx.notify();
 
+        // Introspection uses the workspace auth settings and session cookies,
+        // the same inputs a new request tab starts from.
+        let env_vars = self.active_env_variables();
+        let mut server = api::substitute_env_vars(&server, &env_vars);
+        let auth_mode = self.auth_mode.clone();
+        let auth_name = api::substitute_env_vars(&self.auth_name_input.read(cx).value(), &env_vars);
+        let auth_secret = api::substitute_env_vars(&self.bearer_input.read(cx).value(), &env_vars);
+        let mut request_headers = Vec::new();
+        api::apply_auth(
+            &auth_mode,
+            &auth_name,
+            &auth_secret,
+            &mut server,
+            &mut request_headers,
+        );
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if let Ok(parsed) = url::Url::parse(&server)
+            && let Some(cookie) = self.cookie_jar.cookie_header_for_url(&parsed, now_secs)
+        {
+            request_headers.push(("Cookie".to_string(), cookie));
+        }
+        let safe_url = api::safe_url_for_display(&server);
+
         let client = self.http_client.clone();
         let server_for_request = server.clone();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move {
             let result = async {
-                let response = client
+                let mut request = client
                     .post(&server_for_request)
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
-                    .header(reqwest::header::ACCEPT, "application/json")
+                    .header(reqwest::header::ACCEPT, "application/json");
+                for (name, value) in request_headers {
+                    request = request.header(name, value);
+                }
+                let response = request
                     .body(
                         serde_json::json!({ "query": crate::graphql::INTROSPECTION_QUERY })
                             .to_string(),
