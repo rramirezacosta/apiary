@@ -76,7 +76,10 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, String> {
                 Some((f, v)) => (f, Some(v.to_string())),
                 None => (rest, None),
             };
-            let take_val = |inline: Option<String>, tokens: &[String], idx: &mut usize| -> Result<String, String> {
+            let take_val = |inline: Option<String>,
+                            tokens: &[String],
+                            idx: &mut usize|
+             -> Result<String, String> {
                 if let Some(v) = inline {
                     Ok(v)
                 } else if *idx < tokens.len() {
@@ -128,13 +131,13 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, String> {
                 "get" => force_get = true,
                 "head" => explicit_method = Some("HEAD".to_string()),
                 // Known value-taking flags we safely ignore so their arg isn't treated as a URL.
-                "output" | "max-time" | "connect-timeout" | "proxy" | "proxy-user"
-                | "resolve" | "cacert" | "cert" | "key" | "cookie-jar" | "dump-header"
-                | "write-out" | "retry" | "retry-delay" | "interface" | "unix-socket"
-                | "form" | "form-string" | "upload-file" | "range" | "max-redirs" => {
-                    if inline_val.is_none() && idx < tokens.len() {
-                        idx += 1;
-                    }
+                "output" | "max-time" | "connect-timeout" | "proxy" | "proxy-user" | "resolve"
+                | "cacert" | "cert" | "key" | "cookie-jar" | "dump-header" | "write-out"
+                | "retry" | "retry-delay" | "interface" | "unix-socket" | "form"
+                | "form-string" | "upload-file" | "range" | "max-redirs"
+                    if inline_val.is_none() && idx < tokens.len() =>
+                {
+                    idx += 1;
                 }
                 // Boolean flags we safely ignore.
                 _ => {}
@@ -174,31 +177,73 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, String> {
 
                 match ch {
                     'X' => {
-                        let m = take_short_val(rest_attached, &tokens, &mut idx, &mut c_idx, chars.len())?;
+                        let m = take_short_val(
+                            rest_attached,
+                            &tokens,
+                            &mut idx,
+                            &mut c_idx,
+                            chars.len(),
+                        )?;
                         explicit_method = Some(m.trim().to_ascii_uppercase());
                     }
                     'H' => {
-                        let h = take_short_val(rest_attached, &tokens, &mut idx, &mut c_idx, chars.len())?;
+                        let h = take_short_val(
+                            rest_attached,
+                            &tokens,
+                            &mut idx,
+                            &mut c_idx,
+                            chars.len(),
+                        )?;
                         push_header(&h, &mut headers, &mut content_type, &mut auth);
                     }
                     'd' => {
-                        let d = take_short_val(rest_attached, &tokens, &mut idx, &mut c_idx, chars.len())?;
+                        let d = take_short_val(
+                            rest_attached,
+                            &tokens,
+                            &mut idx,
+                            &mut c_idx,
+                            chars.len(),
+                        )?;
                         data_parts.push(d);
                     }
                     'u' => {
-                        let u = take_short_val(rest_attached, &tokens, &mut idx, &mut c_idx, chars.len())?;
+                        let u = take_short_val(
+                            rest_attached,
+                            &tokens,
+                            &mut idx,
+                            &mut c_idx,
+                            chars.len(),
+                        )?;
                         auth = ParsedCurlAuth::Basic(u);
                     }
                     'A' => {
-                        let ua = take_short_val(rest_attached, &tokens, &mut idx, &mut c_idx, chars.len())?;
+                        let ua = take_short_val(
+                            rest_attached,
+                            &tokens,
+                            &mut idx,
+                            &mut c_idx,
+                            chars.len(),
+                        )?;
                         headers.push(("User-Agent".to_string(), ua));
                     }
                     'e' => {
-                        let r = take_short_val(rest_attached, &tokens, &mut idx, &mut c_idx, chars.len())?;
+                        let r = take_short_val(
+                            rest_attached,
+                            &tokens,
+                            &mut idx,
+                            &mut c_idx,
+                            chars.len(),
+                        )?;
                         headers.push(("Referer".to_string(), r));
                     }
                     'b' => {
-                        let c = take_short_val(rest_attached, &tokens, &mut idx, &mut c_idx, chars.len())?;
+                        let c = take_short_val(
+                            rest_attached,
+                            &tokens,
+                            &mut idx,
+                            &mut c_idx,
+                            chars.len(),
+                        )?;
                         headers.push(("Cookie".to_string(), c));
                     }
                     'G' => force_get = true,
@@ -237,8 +282,8 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, String> {
         format!("https://{raw_url}")
     };
 
-    let parsed_url = Url::parse(&normalized_url)
-        .map_err(|err| format!("Invalid URL in cURL command: {err}"))?;
+    let parsed_url =
+        Url::parse(&normalized_url).map_err(|err| format!("Invalid URL in cURL command: {err}"))?;
 
     if !matches!(parsed_url.scheme(), "http" | "https") {
         return Err("Only http:// and https:// URLs are supported".to_string());
@@ -301,12 +346,11 @@ pub fn parse_curl(input: &str) -> Result<ParsedCurl, String> {
     if body.is_some() && content_type.is_none() {
         if let Some(ref b) = body {
             let trimmed_b = b.trim();
-            if (trimmed_b.starts_with('{') && trimmed_b.ends_with('}'))
-                || (trimmed_b.starts_with('[') && trimmed_b.ends_with(']'))
+            if ((trimmed_b.starts_with('{') && trimmed_b.ends_with('}'))
+                || (trimmed_b.starts_with('[') && trimmed_b.ends_with(']')))
+                && serde_json::from_str::<Value>(trimmed_b).is_ok()
             {
-                if serde_json::from_str::<Value>(trimmed_b).is_ok() {
-                    content_type = Some("application/json".to_string());
-                }
+                content_type = Some("application/json".to_string());
             }
         }
         if content_type.is_none() {
@@ -356,15 +400,13 @@ fn push_header(
                 *auth = ParsedCurlAuth::Bearer(token.to_string());
                 return;
             }
-        } else if let Some(encoded) = strip_prefix_ignore_ascii_case(value, "basic ") {
-            if let Ok(decoded_bytes) = STANDARD.decode(encoded.trim()) {
-                if let Ok(decoded) = String::from_utf8(decoded_bytes) {
-                    if decoded.contains(':') {
-                        *auth = ParsedCurlAuth::Basic(decoded);
-                        return;
-                    }
-                }
-            }
+        } else if let Some(encoded) = strip_prefix_ignore_ascii_case(value, "basic ")
+            && let Ok(decoded_bytes) = STANDARD.decode(encoded.trim())
+            && let Ok(decoded) = String::from_utf8(decoded_bytes)
+            && decoded.contains(':')
+        {
+            *auth = ParsedCurlAuth::Basic(decoded);
+            return;
         }
     }
 
@@ -536,10 +578,7 @@ pub fn curl_to_openapi_yaml(parsed: &ParsedCurl) -> String {
     }
 
     if let Some(body) = &parsed.body {
-        let ct = parsed
-            .content_type
-            .as_deref()
-            .unwrap_or("application/json");
+        let ct = parsed.content_type.as_deref().unwrap_or("application/json");
         let media = if ct.contains("json") {
             if let Ok(json_val) = serde_json::from_str::<Value>(body) {
                 json!({
@@ -569,10 +608,9 @@ pub fn curl_to_openapi_yaml(parsed: &ParsedCurl) -> String {
         );
     }
 
-    let expects_sse = parsed
-        .headers
-        .iter()
-        .any(|(k, v)| k.eq_ignore_ascii_case("accept") && v.to_ascii_lowercase().contains("text/event-stream"));
+    let expects_sse = parsed.headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("accept") && v.to_ascii_lowercase().contains("text/event-stream")
+    });
 
     let response_media = if expects_sse {
         "text/event-stream"
@@ -609,10 +647,7 @@ pub fn curl_to_openapi_yaml(parsed: &ParsedCurl) -> String {
             "version": "1.0.0",
         }),
     );
-    doc.insert(
-        "servers".to_string(),
-        json!([{ "url": parsed.server_url }]),
-    );
+    doc.insert("servers".to_string(), json!([{ "url": parsed.server_url }]));
     doc.insert("paths".to_string(), Value::Object(paths));
 
     serde_yaml::to_string(&Value::Object(doc)).unwrap_or_else(|_| {

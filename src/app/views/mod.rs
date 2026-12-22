@@ -30,11 +30,8 @@ pub(crate) fn theme_preview_card(
 ) -> AnyElement {
     let config = preset.config();
     let colors = &config.colors;
-    let pick = |hex: &Option<SharedString>, fb: Hsla| {
-        hex.as_deref()
-            .and_then(hex_color)
-            .unwrap_or(fb)
-    };
+    let pick =
+        |hex: &Option<SharedString>, fb: Hsla| hex.as_deref().and_then(hex_color).unwrap_or(fb);
     let background = pick(&colors.background, fallback.background);
     let tab_bar = pick(&colors.tab_bar, fallback.tab_bar);
     let sidebar = pick(&colors.sidebar, fallback.muted);
@@ -47,32 +44,31 @@ pub(crate) fn theme_preview_card(
         .and_then(|hl| hl.editor_background)
         .unwrap_or(background);
     let syntax_color = |color: Option<Hsla>| color.unwrap_or(fallback.muted_foreground);
-    let (keyword, string, number, function, ty, property, comment) =
-        match highlight {
-            Some(hl) => {
-                let pick_syntax = |style: Option<gpui_kit::component::highlighter::ThemeStyle>| {
-                    style.map(HighlightStyle::from).and_then(|s| s.color)
-                };
-                (
-                    syntax_color(pick_syntax(hl.syntax.keyword)),
-                    syntax_color(pick_syntax(hl.syntax.string)),
-                    syntax_color(pick_syntax(hl.syntax.number)),
-                    syntax_color(pick_syntax(hl.syntax.function)),
-                    syntax_color(pick_syntax(hl.syntax.type_)),
-                    syntax_color(pick_syntax(hl.syntax.property)),
-                    syntax_color(pick_syntax(hl.syntax.comment)),
-                )
-            }
-            None => (
-                fallback.muted_foreground,
-                fallback.muted_foreground,
-                fallback.muted_foreground,
-                fallback.muted_foreground,
-                fallback.muted_foreground,
-                fallback.muted_foreground,
-                fallback.muted_foreground,
-            ),
-        };
+    let (keyword, string, number, function, ty, property, comment) = match highlight {
+        Some(hl) => {
+            let pick_syntax = |style: Option<gpui_kit::component::highlighter::ThemeStyle>| {
+                style.map(HighlightStyle::from).and_then(|s| s.color)
+            };
+            (
+                syntax_color(pick_syntax(hl.syntax.keyword)),
+                syntax_color(pick_syntax(hl.syntax.string)),
+                syntax_color(pick_syntax(hl.syntax.number)),
+                syntax_color(pick_syntax(hl.syntax.function)),
+                syntax_color(pick_syntax(hl.syntax.type_)),
+                syntax_color(pick_syntax(hl.syntax.property)),
+                syntax_color(pick_syntax(hl.syntax.comment)),
+            )
+        }
+        None => (
+            fallback.muted_foreground,
+            fallback.muted_foreground,
+            fallback.muted_foreground,
+            fallback.muted_foreground,
+            fallback.muted_foreground,
+            fallback.muted_foreground,
+            fallback.muted_foreground,
+        ),
+    };
     let selected_border = fallback.blue;
     let key_workspace = workspace.clone();
     let segment = |width: f32, color: Hsla| {
@@ -114,10 +110,7 @@ pub(crate) fn theme_preview_card(
                 })
                 .overflow_hidden()
                 .cursor_pointer()
-                .aria_label(
-                    ui_text(ui_language, "Theme: {name}")
-                        .replace("{name}", preset.label()),
-                )
+                .aria_label(ui_text(ui_language, "Theme: {name}").replace("{name}", preset.label()))
                 .hover(|this| this.border_color(selected_border).shadow_sm())
                 .focusable()
                 .tab_stop(true)
@@ -129,14 +122,14 @@ pub(crate) fn theme_preview_card(
                 })
                 .on_key_down(move |event: &KeyDownEvent, _, app| {
                     if is_activation_key(event) {
-                        let _ = key_workspace.update(app, |this, cx| {
+                        key_workspace.update(app, |this, cx| {
                             this.set_theme_preset(preset, cx);
                             cx.notify();
                         });
                     }
                 })
                 .on_click(move |_, _, app| {
-                    let _ = workspace.update(app, |this, cx| {
+                    workspace.update(app, |this, cx| {
                         this.set_theme_preset(preset, cx);
                         cx.notify();
                     });
@@ -217,9 +210,10 @@ pub(crate) fn theme_preview_card(
                                                     segment(20., property),
                                                     segment(12., keyword),
                                                 ]))
-                                                .child(code_line(vec![
-                                                    segment(28., comment.opacity(0.55)),
-                                                ]))
+                                                .child(code_line(vec![segment(
+                                                    28.,
+                                                    comment.opacity(0.55),
+                                                )]))
                                                 .child(code_line(vec![
                                                     segment(10., ty),
                                                     segment(22., string),
@@ -281,113 +275,104 @@ pub(crate) fn theme_preview_card(
 }
 
 impl Workspace {
-        pub(crate) fn request_param_row_element(
-            &self,
-            tab_id: u64,
-            row: &RequestParamRowView,
-            workspace: Entity<Workspace>,
-            theme: &Theme,
-        ) -> AnyElement {
-            let row_index = row.index;
-            let checkbox_workspace = workspace.clone();
-            let name_cell: AnyElement = if row.custom {
-                match &row.name_input {
-                    Some(input) => Input::new(input)
-                        .disabled(!row.enabled)
-                        .aria_label(ui_text(&self.settings.ui_language, "Parameter name"))
-                        .w_full()
-                        .into_any_element(),
-                    None => div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(ui_text(&self.settings.ui_language, "Name"))
-                        .into_any_element(),
-                }
-            } else {
-                h_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_sm()
-                            .truncate()
-                            .text_color(if row.enabled {
-                                theme.foreground
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .child(row.name.clone()),
-                    )
-                    .when(row.required, |this| {
-                        this.child(required_badge(theme, &self.settings.ui_language))
-                    })
-                    .into_any_element()
-            };
-            let include_label = format!(
-                "{} {} {}",
-                ui_text(&self.settings.ui_language, "Include"),
-                row.location,
-                row.name
-            );
+    pub(crate) fn request_param_row_element(
+        &self,
+        tab_id: u64,
+        row: &RequestParamRowView,
+        workspace: Entity<Workspace>,
+        theme: &Theme,
+    ) -> AnyElement {
+        let row_index = row.index;
+        let checkbox_workspace = workspace.clone();
+        let name_cell: AnyElement = if row.custom {
+            match &row.name_input {
+                Some(input) => Input::new(input)
+                    .disabled(!row.enabled)
+                    .aria_label(ui_text(&self.settings.ui_language, "Parameter name"))
+                    .w_full()
+                    .into_any_element(),
+                None => div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(ui_text(&self.settings.ui_language, "Name"))
+                    .into_any_element(),
+            }
+        } else {
             h_flex()
-                .w_full()
                 .items_center()
-                .gap_2()
-                .when(self.settings.compact_rows, |this| this.py_0p5())
-                .when(!self.settings.compact_rows, |this| this.py_1())
-                .border_b_1()
-                .border_color(theme.border)
-                .hover(|this| this.bg(theme.list_hover))
+                .gap_1()
                 .child(
-                    div().flex_none().w(px(28.)).child(
-                        Checkbox::new(format!(
-                            "request-param-enabled-{tab_id}-{row_index}"
-                        ))
+                    div()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_sm()
+                        .truncate()
+                        .text_color(if row.enabled {
+                            theme.foreground
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(row.name.clone()),
+                )
+                .when(row.required, |this| {
+                    this.child(required_badge(theme, &self.settings.ui_language))
+                })
+                .into_any_element()
+        };
+        let include_label = format!(
+            "{} {} {}",
+            ui_text(&self.settings.ui_language, "Include"),
+            row.location,
+            row.name
+        );
+        h_flex()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .when(self.settings.compact_rows, |this| this.py_0p5())
+            .when(!self.settings.compact_rows, |this| this.py_1())
+            .border_b_1()
+            .border_color(theme.border)
+            .hover(|this| this.bg(theme.list_hover))
+            .child(
+                div().flex_none().w(px(28.)).child(
+                    Checkbox::new(format!("request-param-enabled-{tab_id}-{row_index}"))
                         .small()
                         .checked(row.enabled)
                         .accessibility_label(include_label.clone())
                         .tooltip(include_label)
                         .on_click(move |checked, _, cx| {
-                            let _ = checkbox_workspace.update(cx, |this, cx| {
-                                this.set_request_param_enabled(
-                                    tab_id,
-                                    row_index,
-                                    *checked,
-                                    cx,
-                                );
+                            checkbox_workspace.update(cx, |this, cx| {
+                                this.set_request_param_enabled(tab_id, row_index, *checked, cx);
                             });
                         }),
-                    ),
-                )
-                .child(div().flex_1().min_w_0().child(name_cell))
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&row.value_input)
-                                    .disabled(!row.enabled)
-                                    .aria_label(format!(
-                                        "{} {}",
-                                        row.name,
-                                        ui_text(&self.settings.ui_language, "value")
-                                    ))
-                                    .w_full(),
-                            ),
-                        )
-                        .when(!row.enum_values.is_empty(), |this| {
-                            let enum_options = row.enum_values.clone();
-                            let value_input = row.value_input.clone();
-                            let current_value = row.value.clone();
-                            let pick_label = ui_text(&self.settings.ui_language, "Choose value");
-                            this.child(
-                                Button::new(format!(
-                                    "request-param-enum-{tab_id}-{row_index}"
+                ),
+            )
+            .child(div().flex_1().min_w_0().child(name_cell))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&row.value_input)
+                                .disabled(!row.enabled)
+                                .aria_label(format!(
+                                    "{} {}",
+                                    row.name,
+                                    ui_text(&self.settings.ui_language, "value")
                                 ))
+                                .w_full(),
+                        ),
+                    )
+                    .when(!row.enum_values.is_empty(), |this| {
+                        let enum_options = row.enum_values.clone();
+                        let value_input = row.value_input.clone();
+                        let current_value = row.value.clone();
+                        let pick_label = ui_text(&self.settings.ui_language, "Choose value");
+                        this.child(
+                            Button::new(format!("request-param-enum-{tab_id}-{row_index}"))
                                 .outline()
                                 .small()
                                 .disabled(!row.enabled)
@@ -416,161 +401,161 @@ impl Workspace {
                                         })
                                     },
                                 ),
-                            )
-                        }),
-                )
-                .child({
-                    let desc_tooltip = row.description.clone();
-                    div()
-                        .id(format!("request-param-desc-{tab_id}-{row_index}"))
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .when(!desc_tooltip.is_empty(), |this| {
-                            this.tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(desc_tooltip.clone())
-                                    .build(window, cx)
-                            })
+                        )
+                    }),
+            )
+            .child({
+                let desc_tooltip = row.description.clone();
+                div()
+                    .id(format!("request-param-desc-{tab_id}-{row_index}"))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .when(!desc_tooltip.is_empty(), |this| {
+                        this.tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(desc_tooltip.clone())
+                                .build(window, cx)
                         })
-                        .child(row.description.clone())
-                })
-                .child(
-                    div().flex_none().child(
-                        Button::new(format!("request-param-remove-{tab_id}-{row_index}"))
-                            .icon(assets::IconName::Trash)
-                            .ghost()
-                            .small()
-                            .accessibility_label(ui_text(
-                                &self.settings.ui_language,
-                                "Remove parameter",
-                            ))
-                            .tooltip(ui_text(&self.settings.ui_language, "Remove parameter"))
-                            .on_click(move |_, _, cx| {
-                                let _ = workspace.update(cx, |this, cx| {
-                                    this.remove_request_param(tab_id, row_index, cx);
-                                });
-                            }),
-                    ),
-                )
-                .into_any_element()
-        }
-
-        pub(crate) fn render_response_panel(
-            &mut self,
-            result_text: &str,
-            request_pending: bool,
-            cx: &mut Context<Self>,
-        ) -> AnyElement {
-            let parsed = parse_response(result_text);
-            let theme = cx.theme();
-            let border = theme.border;
-            let muted = theme.muted;
-            let muted_foreground = theme.muted_foreground;
-            let response_status_color = parsed
-                .status_code()
-                .map(|code| status_color(code, theme));
-            let body_is_long = parsed.summary.is_some()
-                && parsed.body.chars().count() > RESPONSE_BODY_PREVIEW_CHAR_LIMIT;
-            let displayed_body = response_body_preview(&parsed.body, self.response_body_expanded);
-            let response_heading = if request_pending {
-                "Request in progress"
-            } else if result_text.starts_with("Request canceled") {
-                "Request canceled"
-            } else if result_text.starts_with("Request failed:") {
-                "Request failed"
-            } else {
-                "Response"
-            };
-            let response_header = h_flex()
-                .w_full()
-                .items_center()
-                .flex_wrap()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(ui_text(&self.settings.ui_language, response_heading)),
-                )
-                .child(response_status_chips(
-                    &parsed,
-                    theme,
-                    theme.background,
-                    false,
-                ))
-                .child(response_copy_buttons(
-                    "copy-response",
-                    result_text,
-                    if parsed.summary.is_some() {
-                        Some("copy-response-body")
-                    } else {
-                        None
-                    },
-                    &parsed.body,
-                    &self.settings.ui_language,
-                ));
-            let mut section = v_flex()
-                .gap_3()
-                .rounded(theme.radius_lg)
-                .border_1()
-                .border_color(
-                    response_status_color
-                        .map(|color| color.opacity(0.45))
-                        .unwrap_or(border),
-                )
-                .bg(muted)
-                .p_4()
-                .child(response_header);
-            if parsed.summary.is_some() {
-                if !parsed.headers.is_empty() {
-                    section = section
-                        .child(micro_label(
-                            ui_text(&self.settings.ui_language, "Response headers"),
-                            muted_foreground,
+                    })
+                    .child(row.description.clone())
+            })
+            .child(
+                div().flex_none().child(
+                    Button::new(format!("request-param-remove-{tab_id}-{row_index}"))
+                        .icon(assets::IconName::Trash)
+                        .ghost()
+                        .small()
+                        .accessibility_label(ui_text(
+                            &self.settings.ui_language,
+                            "Remove parameter",
                         ))
-                        .child(response_code_block(parsed.headers.clone(), theme));
-                }
+                        .tooltip(ui_text(&self.settings.ui_language, "Remove parameter"))
+                        .on_click(move |_, _, cx| {
+                            workspace.update(cx, |this, cx| {
+                                this.remove_request_param(tab_id, row_index, cx);
+                            });
+                        }),
+                ),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_response_panel(
+        &mut self,
+        result_text: &str,
+        request_pending: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let parsed = parse_response(result_text);
+        let theme = cx.theme();
+        let border = theme.border;
+        let muted = theme.muted;
+        let muted_foreground = theme.muted_foreground;
+        let response_status_color = parsed.status_code().map(|code| status_color(code, theme));
+        let body_is_long = parsed.summary.is_some()
+            && parsed.body.chars().count() > RESPONSE_BODY_PREVIEW_CHAR_LIMIT;
+        let displayed_body = response_body_preview(&parsed.body, self.response_body_expanded);
+        let response_heading = if request_pending {
+            "Request in progress"
+        } else if result_text.starts_with("Request canceled") {
+            "Request canceled"
+        } else if result_text.starts_with("Request failed:") {
+            "Request failed"
+        } else {
+            "Response"
+        };
+        let response_header = h_flex()
+            .w_full()
+            .items_center()
+            .flex_wrap()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(ui_text(&self.settings.ui_language, response_heading)),
+            )
+            .child(response_status_chips(
+                &parsed,
+                theme,
+                theme.background,
+                false,
+            ))
+            .child(response_copy_buttons(
+                "copy-response",
+                result_text,
+                if parsed.summary.is_some() {
+                    Some("copy-response-body")
+                } else {
+                    None
+                },
+                &parsed.body,
+                &self.settings.ui_language,
+            ));
+        let mut section = v_flex()
+            .gap_3()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(
+                response_status_color
+                    .map(|color| color.opacity(0.45))
+                    .unwrap_or(border),
+            )
+            .bg(muted)
+            .p_4()
+            .child(response_header);
+        if parsed.summary.is_some() {
+            if !parsed.headers.is_empty() {
                 section = section
                     .child(micro_label(
-                        ui_text(&self.settings.ui_language, "Response body"),
+                        ui_text(&self.settings.ui_language, "Response headers"),
                         muted_foreground,
                     ))
-                    .child(response_code_block(displayed_body, theme));
-                if body_is_long {
-                    section = section.child(
-                        Button::new("toggle-response-body")
-                            .label(ui_text(
-                                &self.settings.ui_language,
-                                if self.response_body_expanded {
-                                    "Collapse response body"
-                                } else {
-                                    "Show full response body"
-                                },
-                            ))
-                            .ghost()
-                            .accessibility_label(ui_text(
-                                &self.settings.ui_language,
-                                if self.response_body_expanded {
-                                    "Collapse response body"
-                                } else {
-                                    "Show full response body"
-                                },
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.response_body_expanded = !this.response_body_expanded;
-                                cx.notify();
-                            })),
-                    );
-                }
-            } else {
-                section = section.child(response_code_block(parsed.body.clone(), theme));
+                    .child(response_code_block(parsed.headers.clone(), theme));
             }
-            section.into_any_element()
+            section = section
+                .child(micro_label(
+                    ui_text(&self.settings.ui_language, "Response body"),
+                    muted_foreground,
+                ))
+                .child(response_code_block(displayed_body, theme));
+            if body_is_long {
+                section = section.child(
+                    Button::new("toggle-response-body")
+                        .label(ui_text(
+                            &self.settings.ui_language,
+                            if self.response_body_expanded {
+                                "Collapse response body"
+                            } else {
+                                "Show full response body"
+                            },
+                        ))
+                        .ghost()
+                        .accessibility_label(ui_text(
+                            &self.settings.ui_language,
+                            if self.response_body_expanded {
+                                "Collapse response body"
+                            } else {
+                                "Show full response body"
+                            },
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.response_body_expanded = !this.response_body_expanded;
+                            cx.notify();
+                        })),
+                );
+            }
+        } else {
+            section = section.child(response_code_block(parsed.body.clone(), theme));
         }
+        section.into_any_element()
+    }
 }
 
+// A single-use view builder; each argument is a distinct piece of render context.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn response_block(
     response: &api::Response,
     schemas: &[(String, serde_json::Value)],
@@ -592,12 +577,7 @@ pub(crate) fn response_block(
                 .items_center()
                 .gap_3()
                 .child(status_chip(response.status.clone(), status_color))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_sm()
-                        .child(response.description.clone()),
-                ),
+                .child(div().flex_1().text_sm().child(response.description.clone())),
         );
     for (name, description) in &response.headers {
         block = block.child(
@@ -655,7 +635,7 @@ pub(crate) fn response_block(
                     PopupMenuItem::new(media_type.clone())
                         .checked(media_type == &current_content_type)
                         .on_click(move |_, _, app| {
-                            let _ = workspace.update(app, |this, cx| {
+                            workspace.update(app, |this, cx| {
                                 this.selected_response_content_types.insert(
                                     (document_id, operation_index, response_status.clone()),
                                     selected_type.clone(),
@@ -690,16 +670,16 @@ pub(crate) fn response_block(
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "{} · {name}",
-                                ui_text(ui_language, "Example")
-                            )),
+                            .child(format!("{} · {name}", ui_text(ui_language, "Example"))),
                     );
                     block = block.child(example_code_block(
                         api::format_example_for_media_type(media_type, value, schema),
                         media_type,
                         theme,
-                        format!("copy-response-example-{document_id}-{operation_index}-{}-{name}", response.status),
+                        format!(
+                            "copy-response-example-{document_id}-{operation_index}-{}-{name}",
+                            response.status
+                        ),
                         ui_language,
                     ));
                 }
@@ -713,7 +693,10 @@ pub(crate) fn response_block(
                 api::format_example_for_media_type(media_type, &example, schema),
                 media_type,
                 theme,
-                format!("copy-response-example-{document_id}-{operation_index}-{}", response.status),
+                format!(
+                    "copy-response-example-{document_id}-{operation_index}-{}",
+                    response.status
+                ),
                 ui_language,
             ));
         }
@@ -721,9 +704,9 @@ pub(crate) fn response_block(
     block.into_any_element()
 }
 
-mod overlays;
 mod document_tools;
 mod editor_pane;
+mod overlays;
 mod preview;
 mod problems;
 pub(crate) mod request_tab;
@@ -733,8 +716,8 @@ mod title_bar;
 mod welcome;
 
 pub(crate) use document_tools::{
-    clickable_row, diagnostics_badge, format_menu, pane_tab, selectable_chip, toolbar_button,
-    toolbar_divider, toolbar_tier, validation_indicator, ToolbarTier,
+    ToolbarTier, clickable_row, diagnostics_badge, format_menu, pane_tab, selectable_chip,
+    toolbar_button, toolbar_divider, toolbar_tier, validation_indicator,
 };
 #[cfg(test)]
 pub(crate) use request_tab::build_curl_command;

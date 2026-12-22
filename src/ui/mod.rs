@@ -7,13 +7,8 @@ use std::{
 
 use gpui_kit::{
     component::{
-        clipboard::Clipboard,
-        h_flex,
-        scroll::ScrollableElement as _,
-        theme::Theme,
-        v_flex,
-        Icon,
-        Sizable as _,
+        Icon, Sizable as _, clipboard::Clipboard, h_flex, scroll::ScrollableElement as _,
+        theme::Theme, v_flex,
     },
     prelude::FluentBuilder as _,
     *,
@@ -140,11 +135,7 @@ pub(crate) fn pane_hint(
 }
 
 /// Slim inline zero-state for a subsection inside a pane.
-pub(crate) fn pane_hint_row(
-    icon: assets::IconName,
-    text: String,
-    theme: &Theme,
-) -> AnyElement {
+pub(crate) fn pane_hint_row(icon: assets::IconName, text: String, theme: &Theme) -> AnyElement {
     h_flex()
         .w_full()
         .items_center()
@@ -238,16 +229,12 @@ pub(crate) fn settings_row(
     description: Option<String>,
     control: impl IntoElement,
 ) -> Div {
-    let mut label = v_flex()
-        .flex_1()
-        .min_w_0()
-        .gap_0p5()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
-        );
+    let mut label = v_flex().flex_1().min_w_0().gap_0p5().child(
+        div()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(title),
+    );
     if let Some(description) = description {
         label = label.child(
             div()
@@ -273,11 +260,27 @@ pub(crate) fn method_color(method: &str, theme: &Theme) -> Hsla {
         "PATCH" => theme.cyan,
         "DELETE" => theme.red,
         "HEAD" => theme.magenta,
+        "GRPC" => theme.magenta,
         _ => theme.muted_foreground,
     }
 }
 
 pub(crate) fn status_color(status: &str, theme: &Theme) -> Hsla {
+    // gRPC status codes are not HTTP codes: 0 is OK, and the remaining codes
+    // don't share HTTP's first-digit meaning.
+    if let Some(code) = status.strip_prefix("GRPC ") {
+        return match code
+            .split_whitespace()
+            .next()
+            .and_then(|code| code.parse::<i32>().ok())
+        {
+            Some(0) => theme.green,
+            // Canceled, DeadlineExceeded.
+            Some(1 | 4) => theme.yellow,
+            Some(_) => theme.red,
+            None => theme.muted_foreground,
+        };
+    }
     match status.chars().next() {
         Some('1') => theme.muted_foreground,
         Some('2') => theme.green,
@@ -347,7 +350,9 @@ pub(crate) fn response_status_chips(
         let (display, exact_tooltip) = crate::response::format_response_metric(metric);
         row = row.child(
             div()
-                .id(SharedString::from(format!("response-metric-{idx}-{display}")))
+                .id(SharedString::from(format!(
+                    "response-metric-{idx}-{display}"
+                )))
                 .flex_none()
                 .when(large, |this| this.px_1p5().py_0p5())
                 .when(!large, |this| this.px_1p5().py_0p5())
@@ -393,12 +398,7 @@ pub(crate) fn response_copy_buttons(
 }
 
 pub(crate) fn required_badge(theme: &Theme, ui_language: &str) -> AnyElement {
-    tinted_pill(
-        ui_text(ui_language, "required"),
-        theme.red,
-        None,
-    )
-    .into_any_element()
+    tinted_pill(ui_text(ui_language, "required"), theme.red, None).into_any_element()
 }
 
 pub(crate) fn section_label_owned(label: String, color: Hsla) -> AnyElement {
@@ -592,7 +592,10 @@ pub(crate) fn push_example_span(
     end: usize,
     color: Hsla,
 ) {
-    if start < end && end <= code.len() && code.is_char_boundary(start) && code.is_char_boundary(end)
+    if start < end
+        && end <= code.len()
+        && code.is_char_boundary(start)
+        && code.is_char_boundary(end)
     {
         spans.push((
             start..end,
@@ -799,7 +802,12 @@ pub(crate) fn form_example_highlights(
 
 /// True when the tree line at `index` has children (the next line is deeper).
 pub(crate) fn schema_node_has_children(lines: &[String], index: usize) -> bool {
-    let depth = |line: &String| line.chars().take_while(|character| *character == ' ').count() / 2;
+    let depth = |line: &String| {
+        line.chars()
+            .take_while(|character| *character == ' ')
+            .count()
+            / 2
+    };
     lines
         .get(index + 1)
         .is_some_and(|next| depth(next) > depth(&lines[index]))
@@ -813,15 +821,26 @@ pub(crate) fn visible_schema_tree_lines(
     let mut visible = Vec::new();
     let mut collapsed_depths = Vec::new();
     for (index, line) in lines.iter().enumerate() {
-        let depth = line.chars().take_while(|character| *character == ' ').count() / 2;
-        while collapsed_depths.last().is_some_and(|hidden_depth| depth <= *hidden_depth) {
+        let depth = line
+            .chars()
+            .take_while(|character| *character == ' ')
+            .count()
+            / 2;
+        while collapsed_depths
+            .last()
+            .is_some_and(|hidden_depth| depth <= *hidden_depth)
+        {
             collapsed_depths.pop();
         }
         if !collapsed_depths.is_empty() {
             continue;
         }
         let has_children = lines.get(index + 1).is_some_and(|next| {
-            next.chars().take_while(|character| *character == ' ').count() / 2 > depth
+            next.chars()
+                .take_while(|character| *character == ' ')
+                .count()
+                / 2
+                > depth
         });
         let node_key = format!("{schema_name}:{index}");
         let is_collapsed = has_children && collapsed_nodes.contains(&node_key);
@@ -834,7 +853,10 @@ pub(crate) fn visible_schema_tree_lines(
 }
 
 pub(crate) fn schema_line_depth(line: &str) -> usize {
-    line.chars().take_while(|character| *character == ' ').count() / 2
+    line.chars()
+        .take_while(|character| *character == ' ')
+        .count()
+        / 2
 }
 
 pub(crate) fn schema_code_line_content(line: String, theme: &Theme) -> AnyElement {
@@ -942,7 +964,11 @@ pub(crate) fn highlight_schema_details(details: &str, theme: &Theme) -> Vec<(Str
     spans
 }
 
-pub(crate) fn parameter_row(parameter: &api::Parameter, ui_language: &str, theme: &Theme) -> AnyElement {
+pub(crate) fn parameter_row(
+    parameter: &api::Parameter,
+    ui_language: &str,
+    theme: &Theme,
+) -> AnyElement {
     let mut column = v_flex()
         .w_full()
         .gap_1()
@@ -1000,7 +1026,7 @@ pub(crate) fn parameter_row(parameter: &api::Parameter, ui_language: &str, theme
                         .and_then(serde_json::Value::as_str)
                         .and_then(|r| r.rsplit('/').next()),
                     |this, ref_name| {
-                        this.child(tinted_pill(&format!("→ {ref_name}"), theme.magenta, None))
+                        this.child(tinted_pill(format!("→ {ref_name}"), theme.magenta, None))
                     },
                 )
                 .when_some(parameter.schema.get("default"), |this, default_val| {

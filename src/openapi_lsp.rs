@@ -17,7 +17,7 @@ use crate::{
         convert_swagger2_document, format_document_code_action, format_document_contents,
         parse_document_value,
     },
-    spec::{extract_path_template_params, SourceRange},
+    spec::{SourceRange, extract_path_template_params},
 };
 
 const ACTION_FORMAT: &str = "apiary.format";
@@ -102,9 +102,13 @@ impl CodeActionProvider for OpenApiFormatCodeActionProvider {
         } else if let Some(rest) = action_id.strip_prefix(ACTION_ADD_PATH_PARAM_PREFIX) {
             let mut parts = rest.splitn(3, '\t');
             match (parts.next(), parts.next(), parts.next()) {
-                (Some(path), Some(method), Some(param_name)) => {
-                    add_missing_path_param_to_document(&source, self.language, path, method, param_name)
-                }
+                (Some(path), Some(method), Some(param_name)) => add_missing_path_param_to_document(
+                    &source,
+                    self.language,
+                    path,
+                    method,
+                    param_name,
+                ),
                 _ => None,
             }
         } else {
@@ -112,7 +116,7 @@ impl CodeActionProvider for OpenApiFormatCodeActionProvider {
         };
 
         if let Some(formatted) = updated {
-            let _ = state.update(cx, |state, cx| state.replace_all(formatted, window, cx));
+            state.update(cx, |state, cx| state.replace_all(formatted, window, cx));
         }
         Task::ready(Ok(()))
     }
@@ -450,17 +454,18 @@ pub(crate) fn compute_openapi_completions(
             return candidates
                 .iter()
                 .filter(|(label, _)| {
-                    prefix_lower.is_empty()
-                        || label.to_ascii_lowercase().starts_with(&prefix_lower)
+                    prefix_lower.is_empty() || label.to_ascii_lowercase().starts_with(&prefix_lower)
                 })
-                .map(|(label, detail)| make_completion_item(
-                    label,
-                    label,
-                    detail,
-                    lsp_types::CompletionItemKind::VALUE,
-                    replace_start,
-                    replace_end,
-                ))
+                .map(|(label, detail)| {
+                    make_completion_item(
+                        label,
+                        label,
+                        detail,
+                        lsp_types::CompletionItemKind::VALUE,
+                        replace_start,
+                        replace_end,
+                    )
+                })
                 .collect();
         }
     }
@@ -607,14 +612,15 @@ fn collect_component_ref_targets(document: &str) -> Vec<(String, String)> {
                 stack.pop();
             }
             stack.push((indent, key));
-            if stack.len() == 3 && stack[0].1 == "components" {
-                if let Some((_, label)) = SECTIONS.iter().find(|(sec, _)| *sec == stack[1].1) {
-                    let escaped = stack[2].1.replace('~', "~0").replace('/', "~1");
-                    results.push((
-                        format!("#/components/{}/{escaped}", stack[1].1),
-                        (*label).to_string(),
-                    ));
-                }
+            if stack.len() == 3
+                && stack[0].1 == "components"
+                && let Some((_, label)) = SECTIONS.iter().find(|(sec, _)| *sec == stack[1].1)
+            {
+                let escaped = stack[2].1.replace('~', "~0").replace('/', "~1");
+                results.push((
+                    format!("#/components/{}/{escaped}", stack[1].1),
+                    (*label).to_string(),
+                ));
             }
         }
     }
@@ -668,14 +674,42 @@ fn context_key_suggestions(stack: &[String]) -> Vec<(&'static str, &'static str,
     if stack.is_empty() {
         return vec![
             ("openapi", "openapi: 3.1.0", "OpenAPI Specification version"),
-            ("info", "info:\n  title: \n  version: 1.0.0", "API metadata (required)"),
-            ("servers", "servers:\n  - url: https://api.example.com", "Target server URLs"),
+            (
+                "info",
+                "info:\n  title: \n  version: 1.0.0",
+                "API metadata (required)",
+            ),
+            (
+                "servers",
+                "servers:\n  - url: https://api.example.com",
+                "Target server URLs",
+            ),
             ("paths", "paths:\n  /", "Available API paths and operations"),
-            ("webhooks", "webhooks:\n  ", "Incoming webhooks (OpenAPI 3.1)"),
-            ("components", "components:\n  schemas:\n    ", "Reusable schemas, parameters & responses"),
-            ("security", "security:\n  - ", "Global security requirements"),
-            ("tags", "tags:\n  - name: ", "Tag metadata for grouping operations"),
-            ("externalDocs", "externalDocs:\n  url: ", "Additional external documentation"),
+            (
+                "webhooks",
+                "webhooks:\n  ",
+                "Incoming webhooks (OpenAPI 3.1)",
+            ),
+            (
+                "components",
+                "components:\n  schemas:\n    ",
+                "Reusable schemas, parameters & responses",
+            ),
+            (
+                "security",
+                "security:\n  - ",
+                "Global security requirements",
+            ),
+            (
+                "tags",
+                "tags:\n  - name: ",
+                "Tag metadata for grouping operations",
+            ),
+            (
+                "externalDocs",
+                "externalDocs:\n  url: ",
+                "Additional external documentation",
+            ),
         ];
     }
     let last = stack.last().map(String::as_str).unwrap_or("");
@@ -688,11 +722,31 @@ fn context_key_suggestions(stack: &[String]) -> Vec<(&'static str, &'static str,
     if last == "info" {
         return vec![
             ("title", "title: ", "Title of the API (required)"),
-            ("version", "version: 1.0.0", "API document version (required)"),
-            ("summary", "summary: ", "Short summary of the API (OpenAPI 3.1)"),
-            ("description", "description: ", "Markdown description of the API"),
-            ("termsOfService", "termsOfService: ", "URL to the Terms of Service"),
-            ("contact", "contact:\n  name: \n  url: \n  email: ", "Contact information"),
+            (
+                "version",
+                "version: 1.0.0",
+                "API document version (required)",
+            ),
+            (
+                "summary",
+                "summary: ",
+                "Short summary of the API (OpenAPI 3.1)",
+            ),
+            (
+                "description",
+                "description: ",
+                "Markdown description of the API",
+            ),
+            (
+                "termsOfService",
+                "termsOfService: ",
+                "URL to the Terms of Service",
+            ),
+            (
+                "contact",
+                "contact:\n  name: \n  url: \n  email: ",
+                "Contact information",
+            ),
             ("license", "license:\n  name: MIT", "License information"),
         ];
     }
@@ -700,9 +754,21 @@ fn context_key_suggestions(stack: &[String]) -> Vec<(&'static str, &'static str,
         return vec![
             ("schemas", "schemas:\n  ", "Reusable Schema Objects"),
             ("responses", "responses:\n  ", "Reusable Response Objects"),
-            ("parameters", "parameters:\n  ", "Reusable Parameter Objects"),
-            ("requestBodies", "requestBodies:\n  ", "Reusable Request Body Objects"),
-            ("securitySchemes", "securitySchemes:\n  ", "Reusable Security Scheme Objects"),
+            (
+                "parameters",
+                "parameters:\n  ",
+                "Reusable Parameter Objects",
+            ),
+            (
+                "requestBodies",
+                "requestBodies:\n  ",
+                "Reusable Request Body Objects",
+            ),
+            (
+                "securitySchemes",
+                "securitySchemes:\n  ",
+                "Reusable Security Scheme Objects",
+            ),
             ("headers", "headers:\n  ", "Reusable Header Objects"),
             ("examples", "examples:\n  ", "Reusable Example Objects"),
             ("callbacks", "callbacks:\n  ", "Reusable Callback Objects"),
@@ -710,15 +776,51 @@ fn context_key_suggestions(stack: &[String]) -> Vec<(&'static str, &'static str,
     }
     if matches!(parent, Some("paths" | "webhooks")) {
         return vec![
-            ("get", "get:\n  summary: \n  responses:\n    '200':\n      description: OK", "HTTP GET operation"),
-            ("post", "post:\n  summary: \n  responses:\n    '201':\n      description: Created", "HTTP POST operation"),
-            ("put", "put:\n  summary: \n  responses:\n    '200':\n      description: OK", "HTTP PUT operation"),
-            ("patch", "patch:\n  summary: \n  responses:\n    '200':\n      description: OK", "HTTP PATCH operation"),
-            ("delete", "delete:\n  summary: \n  responses:\n    '204':\n      description: No Content", "HTTP DELETE operation"),
-            ("head", "head:\n  summary: \n  responses:\n    '200':\n      description: OK", "HTTP HEAD operation"),
-            ("options", "options:\n  summary: \n  responses:\n    '200':\n      description: OK", "HTTP OPTIONS operation"),
-            ("parameters", "parameters:\n  - name: \n    in: path\n    required: true\n    schema:\n      type: string", "Shared parameters for all methods on this path"),
-            ("servers", "servers:\n  - url: ", "Server override for this path"),
+            (
+                "get",
+                "get:\n  summary: \n  responses:\n    '200':\n      description: OK",
+                "HTTP GET operation",
+            ),
+            (
+                "post",
+                "post:\n  summary: \n  responses:\n    '201':\n      description: Created",
+                "HTTP POST operation",
+            ),
+            (
+                "put",
+                "put:\n  summary: \n  responses:\n    '200':\n      description: OK",
+                "HTTP PUT operation",
+            ),
+            (
+                "patch",
+                "patch:\n  summary: \n  responses:\n    '200':\n      description: OK",
+                "HTTP PATCH operation",
+            ),
+            (
+                "delete",
+                "delete:\n  summary: \n  responses:\n    '204':\n      description: No Content",
+                "HTTP DELETE operation",
+            ),
+            (
+                "head",
+                "head:\n  summary: \n  responses:\n    '200':\n      description: OK",
+                "HTTP HEAD operation",
+            ),
+            (
+                "options",
+                "options:\n  summary: \n  responses:\n    '200':\n      description: OK",
+                "HTTP OPTIONS operation",
+            ),
+            (
+                "parameters",
+                "parameters:\n  - name: \n    in: path\n    required: true\n    schema:\n      type: string",
+                "Shared parameters for all methods on this path",
+            ),
+            (
+                "servers",
+                "servers:\n  - url: ",
+                "Server override for this path",
+            ),
             ("summary", "summary: ", "Path item summary"),
             ("description", "description: ", "Path item description"),
         ];
@@ -728,85 +830,230 @@ fn context_key_suggestions(stack: &[String]) -> Vec<(&'static str, &'static str,
         "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
     ) {
         return vec![
-            ("summary", "summary: ", "Short summary of what the operation does"),
-            ("description", "description: ", "Verbose Markdown explanation"),
-            ("operationId", "operationId: ", "Unique string identifying the operation"),
+            (
+                "summary",
+                "summary: ",
+                "Short summary of what the operation does",
+            ),
+            (
+                "description",
+                "description: ",
+                "Verbose Markdown explanation",
+            ),
+            (
+                "operationId",
+                "operationId: ",
+                "Unique string identifying the operation",
+            ),
             ("tags", "tags:\n  - ", "Tags for documentation grouping"),
-            ("parameters", "parameters:\n  - name: \n    in: query\n    required: false\n    schema:\n      type: string", "Operation parameters"),
-            ("requestBody", "requestBody:\n  required: true\n  content:\n    application/json:\n      schema:\n        type: object", "Request body payload"),
-            ("responses", "responses:\n  '200':\n    description: OK", "Expected responses (required)"),
+            (
+                "parameters",
+                "parameters:\n  - name: \n    in: query\n    required: false\n    schema:\n      type: string",
+                "Operation parameters",
+            ),
+            (
+                "requestBody",
+                "requestBody:\n  required: true\n  content:\n    application/json:\n      schema:\n        type: object",
+                "Request body payload",
+            ),
+            (
+                "responses",
+                "responses:\n  '200':\n    description: OK",
+                "Expected responses (required)",
+            ),
             ("callbacks", "callbacks:\n  ", "Out-of-band callbacks"),
-            ("deprecated", "deprecated: true", "Mark operation as deprecated"),
-            ("security", "security:\n  - ", "Operation-level security requirements"),
-            ("servers", "servers:\n  - url: ", "Operation-level server overrides"),
-            ("externalDocs", "externalDocs:\n  url: ", "External documentation link"),
+            (
+                "deprecated",
+                "deprecated: true",
+                "Mark operation as deprecated",
+            ),
+            (
+                "security",
+                "security:\n  - ",
+                "Operation-level security requirements",
+            ),
+            (
+                "servers",
+                "servers:\n  - url: ",
+                "Operation-level server overrides",
+            ),
+            (
+                "externalDocs",
+                "externalDocs:\n  url: ",
+                "External documentation link",
+            ),
         ];
     }
     if last == "parameters" {
         return vec![
             ("name", "name: ", "Parameter name (required)"),
-            ("in", "in: query", "Location: path, query, header, or cookie"),
+            (
+                "in",
+                "in: query",
+                "Location: path, query, header, or cookie",
+            ),
             ("description", "description: ", "Parameter description"),
-            ("required", "required: true", "Whether the parameter is mandatory"),
-            ("deprecated", "deprecated: true", "Mark parameter as deprecated"),
+            (
+                "required",
+                "required: true",
+                "Whether the parameter is mandatory",
+            ),
+            (
+                "deprecated",
+                "deprecated: true",
+                "Mark parameter as deprecated",
+            ),
             ("style", "style: form", "Serialization style"),
-            ("explode", "explode: true", "Explode array/object parameters"),
-            ("schema", "schema:\n  type: string", "Parameter value schema"),
+            (
+                "explode",
+                "explode: true",
+                "Explode array/object parameters",
+            ),
+            (
+                "schema",
+                "schema:\n  type: string",
+                "Parameter value schema",
+            ),
             ("example", "example: ", "Example value"),
-            ("$ref", "$ref: '#/components/parameters/'", "Reference reusable parameter"),
+            (
+                "$ref",
+                "$ref: '#/components/parameters/'",
+                "Reference reusable parameter",
+            ),
         ];
     }
     if last == "responses" {
         return vec![
-            ("'200'", "'200':\n  description: OK\n  content:\n    application/json:\n      schema:\n        ", "200 OK"),
+            (
+                "'200'",
+                "'200':\n  description: OK\n  content:\n    application/json:\n      schema:\n        ",
+                "200 OK",
+            ),
             ("'201'", "'201':\n  description: Created", "201 Created"),
-            ("'204'", "'204':\n  description: No Content", "204 No Content"),
-            ("'400'", "'400':\n  description: Bad Request", "400 Bad Request"),
-            ("'401'", "'401':\n  description: Unauthorized", "401 Unauthorized"),
+            (
+                "'204'",
+                "'204':\n  description: No Content",
+                "204 No Content",
+            ),
+            (
+                "'400'",
+                "'400':\n  description: Bad Request",
+                "400 Bad Request",
+            ),
+            (
+                "'401'",
+                "'401':\n  description: Unauthorized",
+                "401 Unauthorized",
+            ),
             ("'403'", "'403':\n  description: Forbidden", "403 Forbidden"),
             ("'404'", "'404':\n  description: Not Found", "404 Not Found"),
-            ("'422'", "'422':\n  description: Unprocessable Entity", "422 Unprocessable Entity"),
-            ("'500'", "'500':\n  description: Internal Server Error", "500 Internal Server Error"),
-            ("default", "default:\n  description: Unexpected error", "Default fallback response"),
+            (
+                "'422'",
+                "'422':\n  description: Unprocessable Entity",
+                "422 Unprocessable Entity",
+            ),
+            (
+                "'500'",
+                "'500':\n  description: Internal Server Error",
+                "500 Internal Server Error",
+            ),
+            (
+                "default",
+                "default:\n  description: Unexpected error",
+                "Default fallback response",
+            ),
         ];
     }
     if last == "requestBody" {
         return vec![
             ("description", "description: ", "Request body description"),
-            ("required", "required: true", "Whether the request body is required"),
-            ("content", "content:\n  application/json:\n    schema:\n      ", "Media types map (required)"),
+            (
+                "required",
+                "required: true",
+                "Whether the request body is required",
+            ),
+            (
+                "content",
+                "content:\n  application/json:\n    schema:\n      ",
+                "Media types map (required)",
+            ),
         ];
     }
     if last == "content" {
         return vec![
-            ("application/json", "application/json:\n  schema:\n    ", "JSON payload"),
-            ("application/xml", "application/xml:\n  schema:\n    ", "XML payload"),
-            ("multipart/form-data", "multipart/form-data:\n  schema:\n    type: object", "Multipart form / file upload"),
-            ("application/x-www-form-urlencoded", "application/x-www-form-urlencoded:\n  schema:\n    type: object", "URL-encoded form"),
-            ("text/plain", "text/plain:\n  schema:\n    type: string", "Plain text"),
+            (
+                "application/json",
+                "application/json:\n  schema:\n    ",
+                "JSON payload",
+            ),
+            (
+                "application/xml",
+                "application/xml:\n  schema:\n    ",
+                "XML payload",
+            ),
+            (
+                "multipart/form-data",
+                "multipart/form-data:\n  schema:\n    type: object",
+                "Multipart form / file upload",
+            ),
+            (
+                "application/x-www-form-urlencoded",
+                "application/x-www-form-urlencoded:\n  schema:\n    type: object",
+                "URL-encoded form",
+            ),
+            (
+                "text/plain",
+                "text/plain:\n  schema:\n    type: string",
+                "Plain text",
+            ),
         ];
     }
     // Schema context (`schema`, `items`, `properties.*`, `components.schemas.*`).
-    if last == "schema"
-        || last == "items"
-        || matches!(parent, Some("schemas" | "properties"))
-    {
+    if last == "schema" || last == "items" || matches!(parent, Some("schemas" | "properties")) {
         return vec![
-            ("type", "type: object", "Data type (object, array, string, integer, number, boolean)"),
-            ("format", "format: ", "Format modifier (uuid, date-time, email, int64, …)"),
+            (
+                "type",
+                "type: object",
+                "Data type (object, array, string, integer, number, boolean)",
+            ),
+            (
+                "format",
+                "format: ",
+                "Format modifier (uuid, date-time, email, int64, …)",
+            ),
             ("description", "description: ", "Schema description"),
-            ("properties", "properties:\n  ", "Object property definitions"),
-            ("required", "required:\n  - ", "List of required property names"),
+            (
+                "properties",
+                "properties:\n  ",
+                "Object property definitions",
+            ),
+            (
+                "required",
+                "required:\n  - ",
+                "List of required property names",
+            ),
             ("items", "items:\n  type: ", "Array item schema"),
-            ("$ref", "$ref: '#/components/schemas/'", "Reference a component schema"),
+            (
+                "$ref",
+                "$ref: '#/components/schemas/'",
+                "Reference a component schema",
+            ),
             ("enum", "enum:\n  - ", "Allowed literal values"),
             ("default", "default: ", "Default value"),
             ("example", "example: ", "Example value"),
-            ("nullable", "nullable: true", "Allow null value (OpenAPI 3.0)"),
+            (
+                "nullable",
+                "nullable: true",
+                "Allow null value (OpenAPI 3.0)",
+            ),
             ("allOf", "allOf:\n  - ", "Compose all sub-schemas"),
             ("oneOf", "oneOf:\n  - ", "Match exactly one sub-schema"),
             ("anyOf", "anyOf:\n  - ", "Match one or more sub-schemas"),
-            ("additionalProperties", "additionalProperties: false", "Control extra object properties"),
+            (
+                "additionalProperties",
+                "additionalProperties: false",
+                "Control extra object properties",
+            ),
             ("minimum", "minimum: 0", "Minimum numeric value"),
             ("maximum", "maximum: 100", "Maximum numeric value"),
             ("minLength", "minLength: 1", "Minimum string length"),
@@ -858,7 +1105,9 @@ pub(crate) fn compute_openapi_hover(text: &Rope, offset: usize) -> Option<lsp_ty
     }
     let position = text.offset_to_position(offset);
     let line_start = text.line_start_offset(position.line as usize);
-    let line_end = text.line_end_offset(position.line as usize).min(document.len());
+    let line_end = text
+        .line_end_offset(position.line as usize)
+        .min(document.len());
     if line_start >= line_end {
         return None;
     }
@@ -868,9 +1117,7 @@ pub(crate) fn compute_openapi_hover(text: &Rope, offset: usize) -> Option<lsp_ty
     // 1. Hover over a `$ref` value -> show resolved component summary & schema tree.
     if let Some((ref_start, ref_end)) = quoted_value_at(line, column) {
         let prefix = line[..ref_start.saturating_sub(1)].trim_end();
-        if prefix.ends_with("$ref:")
-            || prefix.ends_with("\"$ref\":")
-            || prefix.ends_with("'$ref':")
+        if prefix.ends_with("$ref:") || prefix.ends_with("\"$ref\":") || prefix.ends_with("'$ref':")
         {
             let reference = &line[ref_start..ref_end];
             if let Some(pointer) = reference.strip_prefix('#')
@@ -937,28 +1184,66 @@ pub(crate) fn compute_openapi_hover(text: &Rope, offset: usize) -> Option<lsp_ty
 
 fn openapi_keyword_docs(key: &str) -> Option<&'static str> {
     match key {
-        "openapi" => Some("Semantic version of the OpenAPI Specification (e.g. `3.0.3` or `3.1.0`)."),
-        "info" => Some("Metadata about the API (`title`, `version`, `description`, `contact`, `license`)."),
-        "servers" => Some("List of Server Objects providing connectivity URLs and optional `{variable}` templates."),
-        "paths" => Some("Available API paths and their HTTP operations (`get`, `post`, `put`, `patch`, `delete`, …)."),
-        "webhooks" => Some("OpenAPI 3.1 incoming webhooks initiated by the API provider out-of-band."),
-        "components" => Some("Reusable objects (`schemas`, `responses`, `parameters`, `requestBodies`, `securitySchemes`, `headers`)."),
+        "openapi" => {
+            Some("Semantic version of the OpenAPI Specification (e.g. `3.0.3` or `3.1.0`).")
+        }
+        "info" => Some(
+            "Metadata about the API (`title`, `version`, `description`, `contact`, `license`).",
+        ),
+        "servers" => Some(
+            "List of Server Objects providing connectivity URLs and optional `{variable}` templates.",
+        ),
+        "paths" => Some(
+            "Available API paths and their HTTP operations (`get`, `post`, `put`, `patch`, `delete`, …).",
+        ),
+        "webhooks" => {
+            Some("OpenAPI 3.1 incoming webhooks initiated by the API provider out-of-band.")
+        }
+        "components" => Some(
+            "Reusable objects (`schemas`, `responses`, `parameters`, `requestBodies`, `securitySchemes`, `headers`).",
+        ),
         "security" => Some("Security requirement objects declaring which `securitySchemes` apply."),
-        "securitySchemes" => Some("Authentication definitions (`http`, `apiKey`, `oauth2`, `openIdConnect`, `mutualTLS`)."),
-        "tags" => Some("List of tags used to organize operations with optional descriptions and `externalDocs`."),
-        "operationId" => Some("Unique case-sensitive identifier for an operation across the entire document."),
-        "parameters" => Some("List of input parameters (`in`: `path`, `query`, `header`, or `cookie`)."),
-        "requestBody" => Some("Request payload mapped by media type under `content` (e.g. `application/json`)."),
-        "responses" => Some("Expected HTTP responses keyed by status code (`'200'`, `'404'`, `'2XX'`, or `default`)."),
-        "callbacks" => Some("Map of possible out-of-band callbacks related to the parent operation."),
+        "securitySchemes" => Some(
+            "Authentication definitions (`http`, `apiKey`, `oauth2`, `openIdConnect`, `mutualTLS`).",
+        ),
+        "tags" => Some(
+            "List of tags used to organize operations with optional descriptions and `externalDocs`.",
+        ),
+        "operationId" => {
+            Some("Unique case-sensitive identifier for an operation across the entire document.")
+        }
+        "parameters" => {
+            Some("List of input parameters (`in`: `path`, `query`, `header`, or `cookie`).")
+        }
+        "requestBody" => {
+            Some("Request payload mapped by media type under `content` (e.g. `application/json`).")
+        }
+        "responses" => Some(
+            "Expected HTTP responses keyed by status code (`'200'`, `'404'`, `'2XX'`, or `default`).",
+        ),
+        "callbacks" => {
+            Some("Map of possible out-of-band callbacks related to the parent operation.")
+        }
         "deprecated" => Some("When `true`, marks this operation or parameter as deprecated."),
-        "discriminator" => Some("Identifies a property name used to disambiguate `oneOf`/`anyOf` polymorphic schemas."),
-        "allOf" => Some("Validates that an instance satisfies **all** listed sub-schemas (composition/inheritance)."),
-        "oneOf" => Some("Validates that an instance satisfies **exactly one** listed sub-schema (tagged union)."),
+        "discriminator" => Some(
+            "Identifies a property name used to disambiguate `oneOf`/`anyOf` polymorphic schemas.",
+        ),
+        "allOf" => Some(
+            "Validates that an instance satisfies **all** listed sub-schemas (composition/inheritance).",
+        ),
+        "oneOf" => Some(
+            "Validates that an instance satisfies **exactly one** listed sub-schema (tagged union).",
+        ),
         "anyOf" => Some("Validates that an instance satisfies **one or more** listed sub-schemas."),
-        "$ref" => Some("JSON Reference pointing to a reusable definition (local `#/components/...` or external file)."),
-        "required" => Some("For objects: list of mandatory property names. For parameters/requestBody: boolean."),
-        "nullable" => Some("OpenAPI 3.0 flag allowing `null` in addition to the declared `type`. In 3.1 use `type: [string, 'null']`."),
+        "$ref" => Some(
+            "JSON Reference pointing to a reusable definition (local `#/components/...` or external file).",
+        ),
+        "required" => Some(
+            "For objects: list of mandatory property names. For parameters/requestBody: boolean.",
+        ),
+        "nullable" => Some(
+            "OpenAPI 3.0 flag allowing `null` in addition to the declared `type`. In 3.1 use `type: [string, 'null']`.",
+        ),
         _ => None,
     }
 }
@@ -1008,12 +1293,22 @@ pub(crate) fn find_symbol_at_line_with_locations(
                 if matches!(
                     method_lower.as_str(),
                     "get" | "post" | "put" | "patch" | "delete" | "options" | "head" | "trace"
-                ) && best_op.as_ref().is_none_or(|(best_len, _, _)| span_len <= *best_len)
+                ) && best_op
+                    .as_ref()
+                    .is_none_or(|(best_len, _, _)| span_len <= *best_len)
                 {
-                    best_op = Some((span_len, parts[1].clone(), method_lower.to_ascii_uppercase()));
+                    best_op = Some((
+                        span_len,
+                        parts[1].clone(),
+                        method_lower.to_ascii_uppercase(),
+                    ));
                 }
-            } else if parts.len() == 3 && parts[0] == "components" && parts[1] == "schemas"
-                && best_schema.as_ref().is_none_or(|(best_len, _)| span_len <= *best_len)
+            } else if parts.len() == 3
+                && parts[0] == "components"
+                && parts[1] == "schemas"
+                && best_schema
+                    .as_ref()
+                    .is_none_or(|(best_len, _)| span_len <= *best_len)
             {
                 best_schema = Some((span_len, parts[2].clone()));
             }
@@ -1038,9 +1333,9 @@ impl gpui_kit::base::input::DefinitionProvider for OpenApiDefinitionProvider {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Task<Result<Vec<lsp_types::LocationLink>>> {
-        Task::ready(Ok(
-            find_openapi_definition(text, offset).into_iter().collect(),
-        ))
+        Task::ready(Ok(find_openapi_definition(text, offset)
+            .into_iter()
+            .collect()))
     }
 }
 
@@ -1065,26 +1360,18 @@ pub(crate) fn find_openapi_definition(
     let line = &document[line_start..line_end];
     let column = offset.saturating_sub(line_start).min(line.len());
 
-    let Some((reference_start, reference_end)) = quoted_value_at(line, column) else {
-        return None;
-    };
+    let (reference_start, reference_end) = quoted_value_at(line, column)?;
     let prefix = line[..reference_start.saturating_sub(1)].trim_end();
-    if !(prefix.ends_with("$ref:")
-        || prefix.ends_with("\"$ref\":")
-        || prefix.ends_with("'$ref':"))
+    if !(prefix.ends_with("$ref:") || prefix.ends_with("\"$ref\":") || prefix.ends_with("'$ref':"))
     {
         return None;
     }
-    let Some(pointer) = line[reference_start..reference_end].strip_prefix("#/") else {
-        return None;
-    };
+    let pointer = line[reference_start..reference_end].strip_prefix("#/")?;
     let segments = pointer
         .split('/')
         .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
         .collect::<Vec<_>>();
-    let Some((target_start, target_end)) = find_definition_key(&document, &segments) else {
-        return None;
-    };
+    let (target_start, target_end) = find_definition_key(&document, &segments)?;
 
     let origin_start = text.offset_to_position(line_start + reference_start);
     let origin_end = text.offset_to_position(line_start + reference_end);
@@ -1143,7 +1430,7 @@ fn find_definition_key(document: &str, segments: &[String]) -> Option<(usize, us
         let mut matched = None;
         for (line_index, (line_offset, body)) in lines.iter().enumerate().skip(search_index) {
             let indent = body.len() - body.trim_start().len();
-            if last_indent.map_or(true, |last_indent| indent > last_indent)
+            if last_indent.is_none_or(|last_indent| indent > last_indent)
                 && let Some((start, end)) = key_span_in_line(body, segment)
             {
                 matched = Some((line_index, line_offset + start, line_offset + end, indent));
@@ -1162,7 +1449,10 @@ fn find_definition_key(document: &str, segments: &[String]) -> Option<(usize, us
 /// `["components", "schemas", "Pet"]`) to a 0-based `(line, column)` location
 /// in a YAML or JSON document.
 pub(crate) fn find_line_for_pointer(document: &str, segments: &[&str]) -> Option<(usize, usize)> {
-    let owned: Vec<String> = segments.iter().map(|segment| (*segment).to_string()).collect();
+    let owned: Vec<String> = segments
+        .iter()
+        .map(|segment| (*segment).to_string())
+        .collect();
     let (start_offset, _) = find_definition_key(document, &owned)?;
     let prefix = &document[..start_offset.min(document.len())];
     let line = prefix.bytes().filter(|&b| b == b'\n').count();
@@ -1190,7 +1480,12 @@ pub(crate) fn find_symbol_at_line(
         }
         let body = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         let trimmed = body.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "{" || trimmed == "}" || trimmed == "}," {
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || trimmed == "{"
+            || trimmed == "}"
+            || trimmed == "},"
+        {
             continue;
         }
         let indent = body.len() - body.trim_start().len();
@@ -1287,7 +1582,7 @@ fn key_span_in_line(line: &str, key: &str) -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_line_for_pointer, find_symbol_at_line, OpenApiSymbolAtLine};
+    use super::{OpenApiSymbolAtLine, find_line_for_pointer, find_symbol_at_line};
 
     const SAMPLE: &str = "\
 openapi: 3.1.0
@@ -1308,7 +1603,10 @@ components:
 
     #[test]
     fn resolves_operation_and_schema_lines() {
-        assert_eq!(find_line_for_pointer(SAMPLE, &["paths", "/pets", "get"]), Some((3, 4)));
+        assert_eq!(
+            find_line_for_pointer(SAMPLE, &["paths", "/pets", "get"]),
+            Some((3, 4))
+        );
         assert_eq!(
             find_line_for_pointer(SAMPLE, &["components", "schemas", "Pet"]),
             Some((9, 4))
@@ -1340,7 +1638,11 @@ components:
         let offset = doc.find("/P'").unwrap() + 2;
         let items = super::compute_openapi_completions(&rope, offset);
         assert!(items.iter().any(|i| i.label == "#/components/schemas/Pet"));
-        assert!(!items.iter().any(|i| i.label == "#/components/schemas/Owner"));
+        assert!(
+            !items
+                .iter()
+                .any(|i| i.label == "#/components/schemas/Owner")
+        );
 
         let kw_doc = "openapi: 3.1.0\npaths:\n  /pets:\n    get:\n      su";
         let kw_rope = super::Rope::from(kw_doc);
@@ -1379,7 +1681,11 @@ components:
         let directive_rope = super::Rope::from(directive_doc);
         let directive_items =
             super::compute_graphql_completions(&directive_rope, directive_doc.len());
-        assert!(directive_items.iter().any(|item| item.label == "deprecated"));
+        assert!(
+            directive_items
+                .iter()
+                .any(|item| item.label == "deprecated")
+        );
 
         let keyword_doc = "typ";
         let keyword_rope = super::Rope::from(keyword_doc);
@@ -1388,15 +1694,11 @@ components:
     }
 
     #[test]
-    fn quick_fix_adds_missing_path_parameter() {        let doc = "openapi: 3.1.0\ninfo:\n  title: Pets\n  version: 1.0.0\npaths:\n  /pets/{petId}:\n    get:\n      summary: Get pet\n      responses:\n        '200':\n          description: OK\n";
-        let updated = super::add_missing_path_param_to_document(
-            doc,
-            "yaml",
-            "/pets/{petId}",
-            "GET",
-            "petId",
-        )
-        .unwrap();
+    fn quick_fix_adds_missing_path_parameter() {
+        let doc = "openapi: 3.1.0\ninfo:\n  title: Pets\n  version: 1.0.0\npaths:\n  /pets/{petId}:\n    get:\n      summary: Get pet\n      responses:\n        '200':\n          description: OK\n";
+        let updated =
+            super::add_missing_path_param_to_document(doc, "yaml", "/pets/{petId}", "GET", "petId")
+                .unwrap();
         assert!(updated.contains("name: petId"));
         assert!(updated.contains("in: path"));
         assert!(updated.contains("required: true"));

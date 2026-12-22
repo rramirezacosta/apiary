@@ -36,7 +36,9 @@ pub(crate) fn should_analyze(source: &str, format: Format, language: &str) -> bo
 /// Returns true when `source` is a GraphQL introspection result serialized as
 /// JSON or YAML (`{ "__schema": … }` or `{ "data": { "__schema": … } }`).
 pub(crate) fn looks_like_introspection(source: &str, format: Format) -> bool {
-    parse_source(source, format).as_ref().is_some_and(has_introspection_schema)
+    parse_source(source, format)
+        .as_ref()
+        .is_some_and(has_introspection_schema)
 }
 
 /// Returns true when the value carries a GraphQL introspection `__schema`.
@@ -229,7 +231,9 @@ pub(crate) fn declared_type_names(source: &str) -> Vec<String> {
                     ) {
                         words
                             .next()
-                            .map(|name| name.trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '_'))
+                            .map(|name| {
+                                name.trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                            })
                             .filter(|name| !name.is_empty())
                             .map(str::to_string)
                     } else {
@@ -299,7 +303,11 @@ type User {
     #[test]
     fn analyzes_sdl_into_a_preview_document() {
         let analysis = analyze(SDL, Format::Yaml);
-        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
         let value = analysis.value.expect("value");
         assert_eq!(value["info"]["title"], "GraphQL API");
         assert!(value["paths"]["/query/user"]["post"].is_object());
@@ -331,7 +339,11 @@ type User {
         }"#;
         assert!(looks_like_introspection(source, Format::Json));
         let analysis = analyze(source, Format::Json);
-        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
         let value = analysis.value.expect("value");
         assert!(value["paths"]["/query/hello"]["post"].is_object());
     }
@@ -341,7 +353,11 @@ type User {
         let source = "data:\n  __schema:\n    queryType:\n      name: Query\n    types:\n      - kind: OBJECT\n        name: Query\n        fields:\n          - name: hello\n            args: []\n            type:\n              kind: SCALAR\n              name: String\n";
         assert!(looks_like_introspection(source, Format::Yaml));
         let analysis = analyze(source, Format::Yaml);
-        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
         let value = analysis.value.expect("value");
         assert!(value["paths"]["/query/hello"]["post"].is_object());
     }
@@ -361,8 +377,9 @@ type User {
         assert!(formatted.contains("type Query {"));
         assert!(formatted.contains("hello: String"));
         assert!(format_source("query { hello }").is_none());
-        let annotated = format_source("# @server https://api.test/graphql\ntype Query{hello:String}")
-            .expect("formats");
+        let annotated =
+            format_source("# @server https://api.test/graphql\ntype Query{hello:String}")
+                .expect("formats");
         assert!(annotated.starts_with("# @server https://api.test/graphql"));
     }
 

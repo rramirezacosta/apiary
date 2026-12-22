@@ -52,7 +52,11 @@ fn fuzzy_matches(query: &str, haystack: &str) -> bool {
 impl Workspace {
     fn quick_jump_items(&self, query: &str) -> Vec<QuickJumpItem> {
         let ui_language = &self.settings.ui_language;
-        let modifier_label = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+        let modifier_label = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl+"
+        };
         let q = query.trim().to_lowercase();
         let mut items = Vec::new();
 
@@ -113,10 +117,7 @@ impl Workspace {
                     group: "Open tabs",
                     badge: Some(doc.language.to_uppercase()),
                     title: doc.title.clone(),
-                    subtitle: doc
-                        .path
-                        .as_ref()
-                        .map(|path| path.display().to_string()),
+                    subtitle: doc.path.as_ref().map(|path| path.display().to_string()),
                     shortcut: None,
                     action: QuickJumpAction::DocumentTab(index),
                 });
@@ -148,11 +149,23 @@ impl Workspace {
             ("validate-remote", "Validate with remote references…", None),
             ("convert-json", "Convert to JSON", None),
             ("convert-yaml", "Convert to YAML", None),
-            ("convert-swagger2", "Convert Swagger 2.0 to OpenAPI 3.0", None),
+            (
+                "convert-swagger2",
+                "Convert Swagger 2.0 to OpenAPI 3.0",
+                None,
+            ),
             ("bundle-refs", "Bundle external $ref files", None),
             ("search", "Search", Some(shortcut_key::SEARCH)),
-            ("find-replace", "Find and replace", Some(shortcut_key::FIND_REPLACE)),
-            ("toggle-preview", "Toggle preview", Some(shortcut_key::TOGGLE_PREVIEW)),
+            (
+                "find-replace",
+                "Find and replace",
+                Some(shortcut_key::FIND_REPLACE),
+            ),
+            (
+                "toggle-preview",
+                "Toggle preview",
+                Some(shortcut_key::TOGGLE_PREVIEW),
+            ),
             ("toggle-problems", "Toggle Problems", None),
             ("reset-splits", "Reset split pane layout", None),
             ("toggle-follow", "Follow editor cursor", None),
@@ -293,7 +306,10 @@ impl Workspace {
             list = list.child(empty_state(
                 assets::IconName::Search,
                 ui_text(&ui_language, "No matching items"),
-                ui_text(&ui_language, "Try searching for an endpoint path, schema name, tab, or command."),
+                ui_text(
+                    &ui_language,
+                    "Try searching for an endpoint path, schema name, tab, or command.",
+                ),
                 Vec::new(),
                 theme,
             ));
@@ -302,14 +318,10 @@ impl Workspace {
             for (index, item) in items.into_iter().enumerate() {
                 if current_group != Some(item.group) {
                     current_group = Some(item.group);
-                    list = list.child(
-                        div()
-                            .w_full()
-                            .px_2()
-                            .pt_2()
-                            .pb_1()
-                            .child(micro_label(ui_text(&ui_language, item.group), muted_foreground)),
-                    );
+                    list = list.child(div().w_full().px_2().pt_2().pb_1().child(micro_label(
+                        ui_text(&ui_language, item.group),
+                        muted_foreground,
+                    )));
                     next_child_idx += 1;
                 }
                 child_indices.push(next_child_idx);
@@ -333,14 +345,16 @@ impl Workspace {
                         .cursor_pointer()
                         .role(Role::ListBoxOption)
                         .aria_selected(is_selected)
-                        .bg(if is_selected { list_hover } else { gpui::transparent_black() })
-                        .when(is_selected, |this| {
-                            this.border_l_2().border_color(accent)
+                        .bg(if is_selected {
+                            list_hover
+                        } else {
+                            gpui::transparent_black()
                         })
+                        .when(is_selected, |this| this.border_l_2().border_color(accent))
                         .hover(move |this| this.bg(list_hover))
                         .on_hover(move |hovered, _, app| {
                             if *hovered {
-                                let _ = workspace_hover.update(app, |this, cx| {
+                                workspace_hover.update(app, |this, cx| {
                                     if this.quick_jump_selected != index {
                                         this.quick_jump_selected = index;
                                         cx.notify();
@@ -371,9 +385,10 @@ impl Workspace {
                                         } else {
                                             FontWeight::MEDIUM
                                         })
-                                        .when(item.group == "Endpoints" || item.group == "Schemas", |this| {
-                                            this.font_family(mono_font.clone())
-                                        })
+                                        .when(
+                                            item.group == "Endpoints" || item.group == "Schemas",
+                                            |this| this.font_family(mono_font.clone()),
+                                        )
                                         .child(item.title),
                                 )
                                 .when_some(subtitle, |this, sub| {
@@ -418,7 +433,8 @@ impl Workspace {
                 match event.keystroke.key.as_str() {
                     "down" => {
                         if !key_items.is_empty() {
-                            this.quick_jump_selected = (this.quick_jump_selected + 1) % key_items.len();
+                            this.quick_jump_selected =
+                                (this.quick_jump_selected + 1) % key_items.len();
                             moved = true;
                         }
                         window.prevent_default();
@@ -535,7 +551,10 @@ impl Workspace {
                     .bg(muted)
                     .text_xs()
                     .text_color(muted_foreground)
-                    .child(ui_text(&ui_language, "↑↓ Navigate · Enter Open · Esc Close")),
+                    .child(ui_text(
+                        &ui_language,
+                        "↑↓ Navigate · Enter Open · Esc Close",
+                    )),
             )
             .with_animation(
                 "quick-jump-overlay-fade",
@@ -547,7 +566,11 @@ impl Workspace {
 
     pub(crate) fn render_shortcuts_overlay(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
-        let modifier_label = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+        let modifier_label = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl+"
+        };
         if self.shortcuts_open {
             let muted_foreground = cx.theme().muted_foreground;
             let border = cx.theme().border;
@@ -556,11 +579,10 @@ impl Workspace {
                 if group_idx > 0 {
                     body = body.child(div().w_full().h(px(1.)).bg(border.opacity(0.6)));
                 }
-                body = body.child(
-                    div()
-                        .pt_1()
-                        .child(micro_label(ui_text(&ui_language, group_name), muted_foreground)),
-                );
+                body = body.child(div().pt_1().child(micro_label(
+                    ui_text(&ui_language, group_name),
+                    muted_foreground,
+                )));
                 for (label, keys) in *rows {
                     let shortcut = format!("{modifier_label}{}", shortcut_display(keys));
                     body = body.child(
@@ -589,15 +611,21 @@ impl Workspace {
                     );
                 }
             }
-            body = body.child(div().w_full().h(px(1.)).bg(border.opacity(0.6))).child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .py_0p5()
-                    .child(div().text_sm().child(ui_text(&ui_language, "Dismiss overlay")))
-                    .child(Kbd::label("Esc")),
-            );
+            body = body
+                .child(div().w_full().h(px(1.)).bg(border.opacity(0.6)))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .py_0p5()
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(ui_text(&ui_language, "Dismiss overlay")),
+                        )
+                        .child(Kbd::label("Esc")),
+                );
             v_flex()
                 .id("shortcuts-overlay")
                 .track_focus(&self.shortcuts_focus_handle)
@@ -647,13 +675,7 @@ impl Workspace {
                                 })),
                         ),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scrollbar()
-                        .child(body),
-                )
+                .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(body))
                 .with_animation(
                     "shortcuts-overlay-fade",
                     Animation::new(motion::FAST),

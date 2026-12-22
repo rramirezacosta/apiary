@@ -17,7 +17,6 @@ pub struct ResponseContractReport {
     pub issues: Vec<ContractIssue>,
 }
 
-
 /// Validate an actual HTTP response against an OpenAPI operation's documented
 /// status codes, content types, and response JSON schema.
 pub fn validate_response_against_operation(
@@ -32,10 +31,7 @@ pub fn validate_response_against_operation(
         return report;
     }
 
-    let wildcard_class = status_code
-        .chars()
-        .next()
-        .map(|digit| format!("{digit}XX"));
+    let wildcard_class = status_code.chars().next().map(|digit| format!("{digit}XX"));
 
     let matched = operation
         .responses
@@ -124,9 +120,7 @@ pub fn validate_response_against_operation(
     report.matched_content_type = Some(media_name.clone());
 
     let is_json_media = media_name.to_ascii_lowercase().contains("json")
-        || actual_ct
-            .as_deref()
-            .is_some_and(|ct| ct.contains("json"));
+        || actual_ct.as_deref().is_some_and(|ct| ct.contains("json"));
     if is_json_media && let Some(schema) = media_obj.get("schema") {
         let trimmed = response_body.trim();
         if trimmed.is_empty() {
@@ -455,4 +449,3 @@ fn json_value_type_name(value: &Value) -> &'static str {
         Value::Object(_) => "object",
     }
 }
-

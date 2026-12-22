@@ -36,7 +36,10 @@ impl Workspace {
         let muted_foreground = theme.muted_foreground;
         let ui_language = self.settings.ui_language.clone();
 
-        let Some(document) = self.documents.iter().find(|document| document.id == document_id)
+        let Some(document) = self
+            .documents
+            .iter()
+            .find(|document| document.id == document_id)
         else {
             return div().into_any_element();
         };
@@ -53,11 +56,7 @@ impl Workspace {
             .map(|info| {
                 info.tags
                     .iter()
-                    .filter_map(|tag| {
-                        tag.external_docs
-                            .clone()
-                            .map(|url| (tag.name.clone(), url))
-                    })
+                    .filter_map(|tag| tag.external_docs.clone().map(|url| (tag.name.clone(), url)))
                     .collect::<HashMap<_, _>>()
             })
             .unwrap_or_default();
@@ -107,7 +106,7 @@ impl Workspace {
             theme,
             Some(theme.list_hover),
             move |_window, cx| {
-                let _ = root_workspace.update(cx, |this, cx| {
+                root_workspace.update(cx, |this, cx| {
                     if let Some(document) = this
                         .documents
                         .iter_mut()
@@ -142,33 +141,33 @@ impl Workspace {
         .py_1p5()
         .rounded(theme.radius)
         .aria_expanded(!all_collapsed)
-            .child(
-                Icon::new(if all_collapsed {
-                    assets::IconName::ChevronRight
-                } else {
-                    assets::IconName::ChevronDown
-                })
+        .child(
+            Icon::new(if all_collapsed {
+                assets::IconName::ChevronRight
+            } else {
+                assets::IconName::ChevronDown
+            })
+            .flex_none()
+            .xsmall()
+            .text_color(muted_foreground),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(api_title),
+        )
+        .child(
+            div()
                 .flex_none()
-                .xsmall()
-                .text_color(muted_foreground),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(api_title),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .font_features(tabular_numbers())
-                    .text_color(muted_foreground)
-                    .child(format!("{}", operations.len())),
-            );
+                .text_xs()
+                .font_features(tabular_numbers())
+                .text_color(muted_foreground)
+                .child(format!("{}", operations.len())),
+        );
 
         let mut rows: Vec<EndpointRow> = Vec::new();
         for (tag, indices) in tagged_operations {
@@ -223,10 +222,9 @@ impl Workspace {
                         .text_sm()
                         .text_color(muted_foreground)
                         .child(Icon::new(assets::IconName::Search).flex_none().small())
-                        .child(div().child(ui_text(
-                            &ui_language,
-                            "No endpoints match these filters",
-                        ))),
+                        .child(
+                            div().child(ui_text(&ui_language, "No endpoints match these filters")),
+                        ),
                 )
                 .into_any_element()
         } else {
@@ -265,7 +263,7 @@ impl Workspace {
                                             theme,
                                             Some(theme.list_hover),
                                             move |_window, cx| {
-                                                let _ = tag_workspace.update(cx, |this, cx| {
+                                                tag_workspace.update(cx, |this, cx| {
                                                     this.toggle_tag(
                                                         document_id,
                                                         &activation_tag,
@@ -350,7 +348,7 @@ impl Workspace {
                                     theme,
                                     (!selected).then_some(theme.list_hover),
                                     move |window, cx| {
-                                        let _ = endpoint_workspace.update(cx, |this, cx| {
+                                        endpoint_workspace.update(cx, |this, cx| {
                                             this.switch_request_tab_operation(
                                                 document_id,
                                                 index,
@@ -419,7 +417,12 @@ impl Workspace {
             .track_scroll(&self.endpoint_list_scroll_handle)
             .size_full()
             .p_2();
-            div().flex_1().min_h_0().w_full().child(list).into_any_element()
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(list)
+                .into_any_element()
         };
 
         v_flex()

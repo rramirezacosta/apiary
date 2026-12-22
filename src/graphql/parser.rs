@@ -308,13 +308,16 @@ impl Lexer {
             self.bump();
             return Token {
                 kind: TokenKind::Spread,
-                text: "..." .to_string(),
+                text: "...".to_string(),
                 raw: "...".to_string(),
                 pos,
                 end: self.pos(),
             };
         }
-        if matches!(ch, '!' | '$' | '&' | '(' | ')' | ':' | '=' | '@' | '[' | ']' | '{' | '|' | '}') {
+        if matches!(
+            ch,
+            '!' | '$' | '&' | '(' | ')' | ':' | '=' | '@' | '[' | ']' | '{' | '|' | '}'
+        ) {
             self.bump();
             return Token {
                 kind: TokenKind::Punct(ch),
@@ -426,9 +429,7 @@ impl Lexer {
             loop {
                 match self.peek() {
                     None => break,
-                    Some('"')
-                        if self.peek_at(1) == Some('"') && self.peek_at(2) == Some('"') =>
-                    {
+                    Some('"') if self.peek_at(1) == Some('"') && self.peek_at(2) == Some('"') => {
                         raw.push_str("\"\"\"");
                         self.bump();
                         self.bump();
@@ -1165,7 +1166,10 @@ directive @tag(name: String) repeatable on OBJECT | FIELD_DEFINITION
             "schema { query: Root }\ntype Root { a: String }\nextend type Root { b: Int }",
         )
         .expect("parses");
-        assert_eq!(document.schema.as_ref().unwrap().query.as_deref(), Some("Root"));
+        assert_eq!(
+            document.schema.as_ref().unwrap().query.as_deref(),
+            Some("Root")
+        );
         assert_eq!(document.types.len(), 2);
         assert!(document.types[1].extend);
     }
@@ -1192,8 +1196,8 @@ directive @tag(name: String) repeatable on OBJECT | FIELD_DEFINITION
 
     #[test]
     fn parses_block_string_descriptions() {
-        let document = parse_sdl("\"\"\"\n  Multi\n  line\n\"\"\"\ntype Query { a: String }")
-            .expect("parses");
+        let document =
+            parse_sdl("\"\"\"\n  Multi\n  line\n\"\"\"\ntype Query { a: String }").expect("parses");
         assert_eq!(
             document.types[0].description.as_deref(),
             Some("Multi\nline")

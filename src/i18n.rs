@@ -153,11 +153,7 @@ pub(crate) fn ui_text(language: &str, english: &str) -> String {
 /// Looks up a parameterized template and fills its `{placeholders}`.
 /// Templates keep the placeholders in every language, so word order can
 /// differ without changing call sites.
-pub(crate) fn ui_text_with(
-    language: &str,
-    english: &str,
-    replacements: &[(&str, &str)],
-) -> String {
+pub(crate) fn ui_text_with(language: &str, english: &str, replacements: &[(&str, &str)]) -> String {
     let mut text = ui_text(language, english);
     for (key, value) in replacements {
         text = text.replace(key, value);
@@ -175,16 +171,11 @@ mod tests {
     fn pairs(json: &str) -> Vec<(String, String)> {
         struct Pairs(Vec<(String, String)>);
         impl<'de> serde::Deserialize<'de> for Pairs {
-            fn deserialize<D: serde::Deserializer<'de>>(
-                deserializer: D,
-            ) -> Result<Self, D::Error> {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
                 struct Visitor;
                 impl<'de> serde::de::Visitor<'de> for Visitor {
                     type Value = Pairs;
-                    fn expecting(
-                        &self,
-                        formatter: &mut std::fmt::Formatter,
-                    ) -> std::fmt::Result {
+                    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
                         formatter.write_str("a string table")
                     }
                     fn visit_map<A: serde::de::MapAccess<'de>>(
@@ -192,9 +183,7 @@ mod tests {
                         mut map: A,
                     ) -> Result<Self::Value, A::Error> {
                         let mut entries = Vec::new();
-                        while let Some((key, value)) =
-                            map.next_entry::<String, String>()?
-                        {
+                        while let Some((key, value)) = map.next_entry::<String, String>()? {
                             entries.push((key, value));
                         }
                         Ok(Pairs(entries))
@@ -203,7 +192,9 @@ mod tests {
                 deserializer.deserialize_map(Visitor)
             }
         }
-        serde_json::from_str::<Pairs>(json).expect("valid locale JSON").0
+        serde_json::from_str::<Pairs>(json)
+            .expect("valid locale JSON")
+            .0
     }
 
     fn placeholders(text: &str) -> HashSet<&str> {

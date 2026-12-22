@@ -11,13 +11,13 @@ fn shorten_parent_path(path: &Path) -> String {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from);
-    if let Some(home_dir) = home {
-        if let Ok(stripped) = parent.strip_prefix(&home_dir) {
-            if stripped.as_os_str().is_empty() {
-                return "~".to_string();
-            }
-            return format!("~/{}", stripped.display());
+    if let Some(home_dir) = home
+        && let Ok(stripped) = parent.strip_prefix(&home_dir)
+    {
+        if stripped.as_os_str().is_empty() {
+            return "~".to_string();
         }
+        return format!("~/{}", stripped.display());
     }
     display
 }
@@ -40,7 +40,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
-        let modifier_label = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+        let modifier_label = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl+"
+        };
         let compact = window.bounds().size.width.as_f32() < welcome_layout::COMPACT_WIDTH;
         let theme = cx.theme().clone();
         let focus_radius = theme.radius_lg;
@@ -152,9 +156,7 @@ impl Workspace {
             .aria_label(ui_text(&ui_language, "Open a file"))
             .hover(move |this| this.bg(list_hover).border_color(border_hover).shadow_sm())
             .drag_over::<ExternalPaths>(move |style, _, _, _| {
-                style
-                    .border_color(focus_ring)
-                    .bg(focus_ring.opacity(0.08))
+                style.border_color(focus_ring).bg(focus_ring.opacity(0.08))
             })
             .focusable()
             .tab_stop(true)
@@ -193,8 +195,7 @@ impl Workspace {
                                     .bg(theme.blue.opacity(opacity::BADGE_FILL))
                                     .p_2p5()
                                     .child(
-                                        Icon::new(assets::IconName::Upload)
-                                            .text_color(theme.blue),
+                                        Icon::new(assets::IconName::Upload).text_color(theme.blue),
                                     ),
                             )
                             .child(
@@ -202,22 +203,17 @@ impl Workspace {
                                     .flex_1()
                                     .min_w_0()
                                     .gap_0p5()
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child(ui_text(
+                                        &ui_language,
+                                        "Open or drop an OpenAPI file",
+                                    )))
                                     .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(ui_text(
-                                                &ui_language,
-                                                "Open or drop an OpenAPI file",
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(ui_text(
+                                        div().text_xs().text_color(theme.muted_foreground).child(
+                                            ui_text(
                                                 &ui_language,
                                                 "OpenAPI 3.0 · 3.1 · Swagger 2.0 · YAML or JSON",
-                                            )),
+                                            ),
+                                        ),
                                     ),
                             ),
                     )
@@ -464,94 +460,91 @@ impl Workspace {
                                 })),
                         ),
                 )
-                .child(
-                    panel_card(&theme)
-                        .w_full()
-                        .overflow_hidden()
-                        .children(recent_files.iter().enumerate().map(|(index, path)| {
-                            let path_for_open = path.clone();
-                            let label = path
-                                .file_name()
-                                .and_then(|name| name.to_str())
-                                .unwrap_or_else(|| path.to_str().unwrap_or("Recent file"))
-                                .to_string();
-                            let full_path = path.display().to_string();
-                            let parent_label = shorten_parent_path(path);
-                            let is_last = index + 1 == recent_count;
-                            div()
-                                .id(format!("welcome-recent-{index}"))
-                                .w_full()
-                                .cursor_pointer()
-                                .aria_label(format!(
-                                    "{} {}",
-                                    ui_text(&ui_language, "Open recent file"),
-                                    full_path
-                                ))
-                                .px_3()
-                                .py_2()
-                                .when(!is_last, |this| {
-                                    this.border_b_1()
-                                        .border_color(theme.border.opacity(opacity::BORDER_SUBTLE))
-                                })
-                                .hover(move |this| this.bg(list_hover))
-                                .focusable()
-                                .tab_stop(true)
-                                .focus_visible(move |style| {
-                                    style
-                                        .rounded(focus_radius)
-                                        .border_2()
-                                        .border_color(focus_ring)
-                                })
-                                .on_key_down(cx.listener({
-                                    let path_for_key = path_for_open.clone();
-                                    move |this, event: &KeyDownEvent, window, cx| {
-                                        if is_activation_key(event) {
-                                            this.open_path(&path_for_key, window, cx);
-                                        }
+                .child(panel_card(&theme).w_full().overflow_hidden().children(
+                    recent_files.iter().enumerate().map(|(index, path)| {
+                        let path_for_open = path.clone();
+                        let label = path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or_else(|| path.to_str().unwrap_or("Recent file"))
+                            .to_string();
+                        let full_path = path.display().to_string();
+                        let parent_label = shorten_parent_path(path);
+                        let is_last = index + 1 == recent_count;
+                        div()
+                            .id(format!("welcome-recent-{index}"))
+                            .w_full()
+                            .cursor_pointer()
+                            .aria_label(format!(
+                                "{} {}",
+                                ui_text(&ui_language, "Open recent file"),
+                                full_path
+                            ))
+                            .px_3()
+                            .py_2()
+                            .when(!is_last, |this| {
+                                this.border_b_1()
+                                    .border_color(theme.border.opacity(opacity::BORDER_SUBTLE))
+                            })
+                            .hover(move |this| this.bg(list_hover))
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(move |style| {
+                                style
+                                    .rounded(focus_radius)
+                                    .border_2()
+                                    .border_color(focus_ring)
+                            })
+                            .on_key_down(cx.listener({
+                                let path_for_key = path_for_open.clone();
+                                move |this, event: &KeyDownEvent, window, cx| {
+                                    if is_activation_key(event) {
+                                        this.open_path(&path_for_key, window, cx);
                                     }
-                                }))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_path(&path_for_open, window, cx);
-                                }))
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .min_w_0()
-                                        .items_center()
-                                        .gap_2p5()
-                                        .child(
-                                            Icon::new(assets::IconName::FileCode)
-                                                .flex_none()
-                                                .small()
-                                                .text_color(theme.blue),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .text_sm()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(label),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .font_family(theme.mono_font_family.clone())
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(parent_label),
-                                        )
-                                        .child(
-                                            Icon::new(assets::IconName::ChevronRight)
-                                                .flex_none()
-                                                .xsmall()
-                                                .text_color(theme.muted_foreground),
-                                        ),
-                                )
-                                .into_any_element()
-                        })),
-                )
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_path(&path_for_open, window, cx);
+                            }))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_2p5()
+                                    .child(
+                                        Icon::new(assets::IconName::FileCode)
+                                            .flex_none()
+                                            .small()
+                                            .text_color(theme.blue),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(label),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(theme.mono_font_family.clone())
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(parent_label),
+                                    )
+                                    .child(
+                                        Icon::new(assets::IconName::ChevronRight)
+                                            .flex_none()
+                                            .xsmall()
+                                            .text_color(theme.muted_foreground),
+                                    ),
+                            )
+                            .into_any_element()
+                    }),
+                ))
         });
 
         let footer = h_flex()

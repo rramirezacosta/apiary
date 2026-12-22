@@ -83,9 +83,7 @@ impl NamedType {
     fn from_ast(definition: super::parser::TypeDef) -> Self {
         let kind = match definition.kind {
             AstTypeKind::Scalar => NamedKind::Scalar,
-            AstTypeKind::Object { interfaces, fields } => {
-                NamedKind::Object { interfaces, fields }
-            }
+            AstTypeKind::Object { interfaces, fields } => NamedKind::Object { interfaces, fields },
             AstTypeKind::Interface { interfaces, fields } => {
                 NamedKind::Interface { interfaces, fields }
             }
@@ -121,13 +119,21 @@ impl NamedType {
                 interfaces.extend(new_interfaces);
                 fields.extend(new_fields);
             }
-            (NamedKind::Union { members }, AstTypeKind::Union { members: new_members }) => {
+            (
+                NamedKind::Union { members },
+                AstTypeKind::Union {
+                    members: new_members,
+                },
+            ) => {
                 members.extend(new_members);
             }
             (NamedKind::Enum { values }, AstTypeKind::Enum { values: new_values }) => {
                 values.extend(new_values);
             }
-            (NamedKind::InputObject { fields }, AstTypeKind::InputObject { fields: new_fields }) => {
+            (
+                NamedKind::InputObject { fields },
+                AstTypeKind::InputObject { fields: new_fields },
+            ) => {
                 fields.extend(new_fields);
             }
             _ => {}
@@ -174,7 +180,10 @@ fn directives_from_introspection(value: &Value) -> Vec<DirectiveUse> {
         let reason = optional_string(value.get("deprecationReason")).unwrap_or_default();
         directives.push(DirectiveUse {
             name: "deprecated".to_string(),
-            args: vec![("reason".to_string(), serde_json::to_string(&reason).unwrap_or_default())],
+            args: vec![(
+                "reason".to_string(),
+                serde_json::to_string(&reason).unwrap_or_default(),
+            )],
             pos: Pos::default(),
         });
     }
@@ -267,11 +276,9 @@ impl Schema {
             }
         }
         let schema_definition = document.schema.unwrap_or_default();
-        let query = schema_definition.query.or_else(|| {
-            types
-                .contains_key("Query")
-                .then(|| "Query".to_string())
-        });
+        let query = schema_definition
+            .query
+            .or_else(|| types.contains_key("Query").then(|| "Query".to_string()));
         let mutation = schema_definition.mutation.or_else(|| {
             types
                 .contains_key("Mutation")
@@ -413,7 +420,8 @@ impl Schema {
             || self.query.as_deref() != Some("Query")
             || self.mutation.as_deref() != Some("Mutation")
             || self.subscription.as_deref() != Some("Subscription");
-        if needs_schema_block && (self.query.is_some() || self.mutation.is_some() || self.subscription.is_some())
+        if needs_schema_block
+            && (self.query.is_some() || self.mutation.is_some() || self.subscription.is_some())
         {
             output.push_str("schema {\n");
             if let Some(query) = &self.query {
@@ -454,7 +462,11 @@ impl Schema {
                     output.push_str("}\n\n");
                 }
                 NamedKind::Union { members } => {
-                    output.push_str(&format!("union {} = {}\n\n", named.name, members.join(" | ")));
+                    output.push_str(&format!(
+                        "union {} = {}\n\n",
+                        named.name,
+                        members.join(" | ")
+                    ));
                 }
                 NamedKind::Enum { values } => {
                     output.push_str(&format!("enum {} {{\n", named.name));
@@ -718,16 +730,19 @@ pub fn validate(schema: &Schema) -> Vec<Diagnostic> {
     let known = |name: &str| is_builtin_scalar(name) || schema.types.contains_key(name);
     let input_type = |name: &str| {
         is_builtin_scalar(name)
-            || schema
-                .types
-                .get(name)
-                .is_some_and(|ty| matches!(ty.kind, NamedKind::Scalar | NamedKind::Enum { .. } | NamedKind::InputObject { .. }))
+            || schema.types.get(name).is_some_and(|ty| {
+                matches!(
+                    ty.kind,
+                    NamedKind::Scalar | NamedKind::Enum { .. } | NamedKind::InputObject { .. }
+                )
+            })
     };
 
     if schema.query.is_none() {
         diagnostics.push(diagnostic(
             Severity::Warning,
-            "No Query root type defined; GraphQL schemas must expose at least one query field".to_string(),
+            "No Query root type defined; GraphQL schemas must expose at least one query field"
+                .to_string(),
             Pos::default(),
             Pos::default(),
         ));
@@ -735,14 +750,21 @@ pub fn validate(schema: &Schema) -> Vec<Diagnostic> {
     for (keyword, _, name) in [
         ("query", "Query", schema.query.as_deref()),
         ("mutation", "Mutation", schema.mutation.as_deref()),
-        ("subscription", "Subscription", schema.subscription.as_deref()),
+        (
+            "subscription",
+            "Subscription",
+            schema.subscription.as_deref(),
+        ),
     ] {
         if let Some(name) = name {
             match schema.types.get(name) {
                 Some(ty) if matches!(ty.kind, NamedKind::Object { .. }) => {}
                 Some(ty) => diagnostics.push(diagnostic(
                     Severity::Error,
-                    format!("Root {keyword} type `{name}` must be an object type, found {}", ty.kind.label()),
+                    format!(
+                        "Root {keyword} type `{name}` must be an object type, found {}",
+                        ty.kind.label()
+                    ),
                     ty.pos,
                     ty.end,
                 )),
@@ -763,7 +785,15 @@ pub fn validate(schema: &Schema) -> Vec<Diagnostic> {
                 if fields.is_empty() {
                     diagnostics.push(diagnostic(
                         Severity::Error,
-                        format!("{} `{}` must define at least one field", if matches!(named.kind, NamedKind::Interface { .. }) { "Interface" } else { "Type" }, named.name),
+                        format!(
+                            "{} `{}` must define at least one field",
+                            if matches!(named.kind, NamedKind::Interface { .. }) {
+                                "Interface"
+                            } else {
+                                "Type"
+                            },
+                            named.name
+                        ),
                         named.pos,
                         named.end,
                     ));
@@ -785,13 +815,19 @@ pub fn validate(schema: &Schema) -> Vec<Diagnostic> {
                         Some(ty) if matches!(ty.kind, NamedKind::Interface { .. }) => {}
                         Some(_) => diagnostics.push(diagnostic(
                             Severity::Error,
-                            format!("`{}` implements `{}`, which is not an interface", named.name, interface),
+                            format!(
+                                "`{}` implements `{}`, which is not an interface",
+                                named.name, interface
+                            ),
                             named.pos,
                             named.end,
                         )),
                         None => diagnostics.push(diagnostic(
                             Severity::Error,
-                            format!("`{}` implements unknown interface `{}`", named.name, interface),
+                            format!(
+                                "`{}` implements unknown interface `{}`",
+                                named.name, interface
+                            ),
                             named.pos,
                             named.end,
                         )),
@@ -802,7 +838,10 @@ pub fn validate(schema: &Schema) -> Vec<Diagnostic> {
                 if members.is_empty() {
                     diagnostics.push(diagnostic(
                         Severity::Error,
-                        format!("Union `{}` must include at least one member type", named.name),
+                        format!(
+                            "Union `{}` must include at least one member type",
+                            named.name
+                        ),
                         named.pos,
                         named.end,
                     ));
@@ -821,13 +860,19 @@ pub fn validate(schema: &Schema) -> Vec<Diagnostic> {
                         Some(ty) if matches!(ty.kind, NamedKind::Object { .. }) => {}
                         Some(_) => diagnostics.push(diagnostic(
                             Severity::Error,
-                            format!("Union `{}` member `{}` must be an object type", named.name, member),
+                            format!(
+                                "Union `{}` member `{}` must be an object type",
+                                named.name, member
+                            ),
                             named.pos,
                             named.end,
                         )),
                         None => diagnostics.push(diagnostic(
                             Severity::Error,
-                            format!("Union `{}` references unknown type `{}`", named.name, member),
+                            format!(
+                                "Union `{}` references unknown type `{}`",
+                                named.name, member
+                            ),
                             named.pos,
                             named.end,
                         )),
@@ -932,7 +977,10 @@ fn check_field_types(
         if !seen.insert(arg.name.clone()) {
             diagnostics.push(diagnostic(
                 Severity::Error,
-                format!("Duplicate argument `{}` on `{}.{}`", arg.name, owner, field.name),
+                format!(
+                    "Duplicate argument `{}` on `{}.{}`",
+                    arg.name, owner, field.name
+                ),
                 arg.pos,
                 arg.pos,
             ));
@@ -976,7 +1024,10 @@ mod tests {
         let document = parse_sdl(source).expect("parses");
         let (schema, mut diagnostics) = Schema::from_doc(document);
         diagnostics.extend(validate(&schema));
-        assert!(diagnostics.is_empty(), "unexpected diagnostics: {diagnostics:?}");
+        assert!(
+            diagnostics.is_empty(),
+            "unexpected diagnostics: {diagnostics:?}"
+        );
         schema
     }
 
@@ -993,8 +1044,8 @@ mod tests {
 
     #[test]
     fn merges_extensions() {
-        let document = parse_sdl("type Query { a: String } extend type Query { b: Int }")
-            .expect("parses");
+        let document =
+            parse_sdl("type Query { a: String } extend type Query { b: Int }").expect("parses");
         let (schema, diagnostics) = Schema::from_doc(document);
         assert!(diagnostics.is_empty());
         let fields = schema.types["Query"].kind.fields();
@@ -1014,18 +1065,37 @@ mod tests {
             .iter()
             .map(|diagnostic| diagnostic.message.as_str())
             .collect::<Vec<_>>();
-        assert!(messages.iter().any(|message| message.contains("Unknown type `Missing`")));
-        assert!(messages.iter().any(|message| message.contains("Duplicate field `b`")));
-        assert!(messages.iter().any(|message| message.contains("unknown type `Nope`")));
-        assert!(messages.iter().any(|message| message.contains("Enum `E` must define")));
-        assert!(messages.iter().any(|message| message.contains("Duplicate type definition `Dup`")));
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("Unknown type `Missing`"))
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("Duplicate field `b`"))
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("unknown type `Nope`"))
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("Enum `E` must define"))
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("Duplicate type definition `Dup`"))
+        );
     }
 
     #[test]
     fn reads_servers_from_comments() {
-        let schema = schema(
-            "# @server https://api.example.com/graphql\ntype Query { hello: String }",
-        );
+        let schema =
+            schema("# @server https://api.example.com/graphql\ntype Query { hello: String }");
         assert_eq!(schema.servers, vec!["https://api.example.com/graphql"]);
     }
 

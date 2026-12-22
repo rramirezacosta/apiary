@@ -124,6 +124,12 @@ pub enum AuthInput<'a> {
     },
 }
 
+/// Optional query parameters and headers layered on top of an operation's own.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RequestExtras<'a> {
+    pub query: &'a [(String, String)],
+    pub headers: &'a [(String, String)],
+}
 
 #[allow(dead_code)]
 pub fn build_request(
@@ -141,8 +147,7 @@ pub fn build_request(
         body,
         content_type,
         auth,
-        &[],
-        &[],
+        RequestExtras::default(),
     )
 }
 
@@ -153,8 +158,7 @@ pub fn build_request_with_extras(
     body: &str,
     content_type: &str,
     auth: AuthInput<'_>,
-    extra_query: &[(String, String)],
-    extra_headers: &[(String, String)],
+    extras: RequestExtras<'_>,
 ) -> Result<BuiltRequest, String> {
     let mut url = server.trim().to_string();
     if url.is_empty() {
@@ -176,10 +180,15 @@ pub fn build_request_with_extras(
     let mut cookies = Vec::new();
     for parameter in &operation.parameters {
         let qualified = format!("{}.{}", parameter.location, parameter.name);
-        let value = values.get(&qualified).or_else(|| values.get(&parameter.name));
+        let value = values
+            .get(&qualified)
+            .or_else(|| values.get(&parameter.name));
         let Some(value) = value else {
             if parameter.required {
-                return Err(format!("Missing required {} parameter `{}`", parameter.location, parameter.name));
+                return Err(format!(
+                    "Missing required {} parameter `{}`",
+                    parameter.location, parameter.name
+                ));
             }
             continue;
         };
@@ -200,9 +209,11 @@ pub fn build_request_with_extras(
             "cookie" => {
                 HeaderName::from_bytes(parameter.name.as_bytes())
                     .map_err(|error| format!("Invalid cookie parameter name: {error}"))?;
-                cookies.extend(serialized_pairs.into_iter().map(|(name, value)| {
-                    format!("{}={}", name, encode_cookie_value(&value))
-                }));
+                cookies.extend(
+                    serialized_pairs
+                        .into_iter()
+                        .map(|(name, value)| format!("{}={}", name, encode_cookie_value(&value))),
+                );
             }
             _ => {}
         }
@@ -224,8 +235,10 @@ pub fn build_request_with_extras(
     let mut request_headers = Vec::new();
     for (name, value) in headers {
         request_headers.push((
-            HeaderName::from_bytes(name.as_bytes()).map_err(|error| format!("Invalid header name: {error}"))?,
-            HeaderValue::from_str(&value).map_err(|error| format!("Invalid header value: {error}"))?,
+            HeaderName::from_bytes(name.as_bytes())
+                .map_err(|error| format!("Invalid header name: {error}"))?,
+            HeaderValue::from_str(&value)
+                .map_err(|error| format!("Invalid header value: {error}"))?,
         ));
     }
     match auth {
@@ -234,7 +247,8 @@ pub fn build_request_with_extras(
             let value = format!("Bearer {}", token.trim());
             request_headers.push((
                 HeaderName::from_static("authorization"),
-                HeaderValue::from_str(&value).map_err(|error| format!("Invalid bearer token: {error}"))?,
+                HeaderValue::from_str(&value)
+                    .map_err(|error| format!("Invalid bearer token: {error}"))?,
             ));
         }
         AuthInput::Basic(credentials) if !credentials.is_empty() => {
@@ -244,10 +258,15 @@ pub fn build_request_with_extras(
             let value = format!("Basic {}", STANDARD.encode(credentials));
             request_headers.push((
                 HeaderName::from_static("authorization"),
-                HeaderValue::from_str(&value).map_err(|error| format!("Invalid basic credentials: {error}"))?,
+                HeaderValue::from_str(&value)
+                    .map_err(|error| format!("Invalid basic credentials: {error}"))?,
             ));
         }
-        AuthInput::ApiKey { location, name, value } if !value.is_empty() => {
+        AuthInput::ApiKey {
+            location,
+            name,
+            value,
+        } if !value.is_empty() => {
             if name.trim().is_empty() {
                 return Err("API-key name cannot be empty".to_string());
             }
@@ -269,12 +288,12 @@ pub fn build_request_with_extras(
         }
         AuthInput::Bearer(_) | AuthInput::Basic(_) | AuthInput::ApiKey { .. } => {}
     }
-    for (name, value) in extra_query {
+    for (name, value) in extras.query {
         if !name.trim().is_empty() {
             query.push((name.clone(), value.clone()));
         }
     }
-    for (name, value) in extra_headers {
+    for (name, value) in extras.headers {
         if name.trim().is_empty() {
             continue;
         }
@@ -291,7 +310,8 @@ pub fn build_request_with_extras(
     if !cookies.is_empty() {
         request_headers.push((
             HeaderName::from_static("cookie"),
-            HeaderValue::from_str(&cookies.join("; ")).map_err(|error| format!("Invalid cookie value: {error}"))?,
+            HeaderValue::from_str(&cookies.join("; "))
+                .map_err(|error| format!("Invalid cookie value: {error}"))?,
         ));
     }
     let body = (!body.trim().is_empty()).then(|| body.to_string());
@@ -305,7 +325,11 @@ pub fn build_request_with_extras(
     {
         return Err("This operation requires a request body".to_string());
     }
-    if body.is_some() && !request_headers.iter().any(|(name, _)| name == "content-type") {
+    if body.is_some()
+        && !request_headers
+            .iter()
+            .any(|(name, _)| name == "content-type")
+    {
         let content_type = if content_type.trim().is_empty() {
             "application/json"
         } else {
@@ -313,7 +337,8 @@ pub fn build_request_with_extras(
         };
         request_headers.push((
             HeaderName::from_static("content-type"),
-            HeaderValue::from_str(content_type).map_err(|error| format!("Invalid content type: {error}"))?,
+            HeaderValue::from_str(content_type)
+                .map_err(|error| format!("Invalid content type: {error}"))?,
         ));
     }
     let method = Method::from_bytes(operation.method.as_bytes())
@@ -329,7 +354,6 @@ pub fn build_request_with_extras(
         multipart_fields: Vec::new(),
     })
 }
-
 
 /// Replace `{{var}}` placeholders using the supplied environment variables.
 pub fn substitute_env_vars(input: &str, variables: &[(String, String)]) -> String {
@@ -349,7 +373,6 @@ pub fn substitute_env_vars(input: &str, variables: &[(String, String)]) -> Strin
     }
     output
 }
-
 
 pub fn redact_sensitive_url(url: &Url) -> String {
     let mut redacted = url.clone();
@@ -388,8 +411,8 @@ pub fn redact_sensitive_url(url: &Url) -> String {
         }
         let prefix = &redacted[..url::Position::BeforePath];
         let suffix = &redacted[url::Position::AfterPath..];
-        redacted = Url::parse(&format!("{prefix}{}{suffix}", safe_segments.join("/")))
-            .unwrap_or(redacted);
+        redacted =
+            Url::parse(&format!("{prefix}{}{suffix}", safe_segments.join("/"))).unwrap_or(redacted);
     }
     redacted.to_string()
 }
@@ -408,9 +431,11 @@ fn looks_like_path_token(segment: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-
 fn parameter_string(value: &Value) -> String {
-    value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string())
+    value
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| value.to_string())
 }
 
 fn serialize_path_parameter(parameter: &Parameter, value: &Value) -> Result<String, String> {
@@ -504,7 +529,10 @@ fn serialize_path_parameter(parameter: &Parameter, value: &Value) -> Result<Stri
     }
 }
 
-fn serialize_parameter(parameter: &Parameter, value: &Value) -> Result<(String, Vec<(String, String)>), String> {
+fn serialize_parameter(
+    parameter: &Parameter,
+    value: &Value,
+) -> Result<(String, Vec<(String, String)>), String> {
     let name = &parameter.name;
     let values = match value {
         Value::Array(values) => values.iter().map(parameter_string).collect::<Vec<_>>(),
@@ -572,14 +600,18 @@ fn serialize_parameter(parameter: &Parameter, value: &Value) -> Result<(String, 
             ))
         }
         ("query", "spaceDelimited" | "pipeDelimited") => {
-            let separator = if parameter.style == "spaceDelimited" { " " } else { "|" };
+            let separator = if parameter.style == "spaceDelimited" {
+                " "
+            } else {
+                "|"
+            };
             if !matches!(value, Value::Array(_)) {
-                return Err(format!("{} parameter `{name}` must be an array", parameter.style));
+                return Err(format!(
+                    "{} parameter `{name}` must be an array",
+                    parameter.style
+                ));
             }
-            Ok((
-                String::new(),
-                vec![(name.clone(), joined(separator))],
-            ))
+            Ok((String::new(), vec![(name.clone(), joined(separator))]))
         }
         ("header", "simple") => {
             let serialized = if object.is_some() {
@@ -597,7 +629,6 @@ fn serialize_parameter(parameter: &Parameter, value: &Value) -> Result<(String, 
         )),
     }
 }
-
 
 fn encode_path_segment(value: &str) -> String {
     let mut encoded = String::new();
@@ -623,7 +654,6 @@ fn encode_cookie_value(value: &str) -> String {
         })
         .collect()
 }
-
 
 pub(super) fn is_sensitive_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase().replace(['-', '_'], "");
@@ -670,4 +700,3 @@ pub(super) fn redact_json_body(body: &str) -> Option<String> {
     redact(&mut value);
     serde_json::to_string_pretty(&value).ok()
 }
-

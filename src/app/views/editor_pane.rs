@@ -1,7 +1,7 @@
 //! Editor pane content: document toolbar and editor.
 
 use super::*;
-use crate::app::documents::{save_button_state, SaveButtonState};
+use crate::app::documents::{SaveButtonState, save_button_state};
 use crate::app::settings::{accumulate_zoom_scroll_delta, step_editor_font_size};
 use gpui_kit::component::button::DropdownButton;
 
@@ -132,7 +132,7 @@ impl Element for ThemedEditor {
                     && event.modifiers.control
                     && !event.modifiers.alt
                 {
-                    let _ = workspace.update(cx, |this, cx| {
+                    workspace.update(cx, |this, cx| {
                         this.on_editor_scroll_wheel(event, window, cx);
                     });
                     cx.stop_propagation();
@@ -162,10 +162,7 @@ fn dispatch_editor_action(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let Some(editor) = workspace
-        .active()
-        .map(|document| document.editor.clone())
-    else {
+    let Some(editor) = workspace.active().map(|document| document.editor.clone()) else {
         return;
     };
     editor.update(cx, |state, cx| {
@@ -204,9 +201,9 @@ impl Workspace {
     ) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
         let workspace_entity = cx.entity();
-        let editor = self
+        let (editor, editor_readonly) = self
             .active()
-            .map(|document| document.editor.clone())
+            .map(|document| (document.editor.clone(), document.reflected))
             .expect("workspace always has at least one document");
         let vim_summary = self
             .settings
@@ -243,7 +240,13 @@ impl Workspace {
             } else {
                 Vec::new()
             };
-            Some((bounds, summary.cursor_style, summary.visual, focused, replicas))
+            Some((
+                bounds,
+                summary.cursor_style,
+                summary.visual,
+                focused,
+                replicas,
+            ))
         });
         let vim_cursor_layer =
             vim_cursor_layer.map(|(cursor_bounds, style, visual, focused, replicas)| {
@@ -290,17 +293,14 @@ impl Workspace {
                             vim_engine::VimCursorStyle::Underline if focused => {
                                 let thickness = px(2.);
                                 let underline = Bounds::new(
-                                    bounds.origin
-                                        + point(px(0.), bounds.size.height - thickness),
+                                    bounds.origin + point(px(0.), bounds.size.height - thickness),
                                     size(bounds.size.width, thickness),
                                 );
                                 window.paint_quad(fill(underline, border_color));
                             }
                             vim_engine::VimCursorStyle::Bar if focused => {
-                                let bar = Bounds::new(
-                                    bounds.origin,
-                                    size(px(2.), bounds.size.height),
-                                );
+                                let bar =
+                                    Bounds::new(bounds.origin, size(px(2.), bounds.size.height));
                                 window.paint_quad(fill(bar, border_color));
                             }
                             vim_engine::VimCursorStyle::Underline
@@ -317,11 +317,7 @@ impl Workspace {
                                 ),
                             );
                             window.paint_quad(fill(bounds, fill_color));
-                            window.paint_quad(outline(
-                                bounds,
-                                border_color,
-                                BorderStyle::Solid,
-                            ));
+                            window.paint_quad(outline(bounds, border_color, BorderStyle::Solid));
                         }
                     },
                 )
@@ -358,10 +354,10 @@ impl Workspace {
                         highlighted.push((bounds, theme.blue.opacity(0.16)));
                     }
                 }
-                if let Some(range) = current {
-                    if let Some(bounds) = state.range_to_bounds(&range) {
-                        highlighted.push((bounds, theme.yellow.opacity(0.35)));
-                    }
+                if let Some(range) = current
+                    && let Some(bounds) = state.range_to_bounds(&range)
+                {
+                    highlighted.push((bounds, theme.yellow.opacity(0.35)));
                 }
                 (!highlighted.is_empty()).then(|| {
                     canvas(
@@ -384,12 +380,11 @@ impl Workspace {
         let editor_element = ThemedEditor::new(
             Editor::new(&editor)
                 .text_size(px(self.settings.editor_font_size as f32))
-                .line_height(px(
-                    self.settings.editor_font_size as f32
-                        * self.settings.editor_line_spacing_percent as f32
-                        / 100.,
-                ))
+                .line_height(px(self.settings.editor_font_size as f32
+                    * self.settings.editor_line_spacing_percent as f32
+                    / 100.))
                 .aria_label(ui_text(&ui_language, "Document editor"))
+                .readonly(editor_readonly)
                 .size_full(),
             editor_preset,
             self.settings.vim_mode,
@@ -457,9 +452,7 @@ impl Workspace {
         });
         let open_search =
             |workspace: &mut Workspace, replace: bool, cx: &mut Context<Workspace>| {
-                if let Some(editor) =
-                    workspace.active().map(|document| document.editor.clone())
-                {
+                if let Some(editor) = workspace.active().map(|document| document.editor.clone()) {
                     editor.update(cx, |state, cx| {
                         state.open_search(replace, cx);
                     });
@@ -490,8 +483,7 @@ impl Workspace {
                     assets::IconName::Save
                 },
                 save_label.clone(),
-                show_labels
-                    || (save_state == SaveButtonState::Dirty && !overflow_editor_toolbar),
+                show_labels || (save_state == SaveButtonState::Dirty && !overflow_editor_toolbar),
                 save_label,
                 save_tooltip.clone(),
                 cx.listener(|this, _, window, cx| {
@@ -610,7 +602,7 @@ impl Workspace {
                                 PopupMenuItem::new(ui_text(&menu_language, "Format"))
                                     .disabled(!format_available)
                                     .on_click(move |_, window, app| {
-                                        let _ = format_workspace.update(app, |this, cx| {
+                                        format_workspace.update(app, |this, cx| {
                                             this.format_active(window, cx);
                                         });
                                     }),
@@ -618,7 +610,7 @@ impl Workspace {
                             .item(
                                 PopupMenuItem::new(ui_text(&menu_language, "Validate API"))
                                     .on_click(move |_, _, app| {
-                                        let _ = validate_workspace.update(app, |this, cx| {
+                                        validate_workspace.update(app, |this, cx| {
                                             this.validate_active(false, cx);
                                         });
                                     }),
@@ -629,7 +621,7 @@ impl Workspace {
                                     "Validate with remote references",
                                 ))
                                 .on_click(move |_, _, app| {
-                                    let _ = remote_workspace.update(app, |this, cx| {
+                                    remote_workspace.update(app, |this, cx| {
                                         this.validate_active(true, cx);
                                     });
                                 }),
@@ -637,7 +629,7 @@ impl Workspace {
                             .item(
                                 PopupMenuItem::new(ui_text(&menu_language, "Find and replace"))
                                     .on_click(move |_, _, app| {
-                                        let _ = replace_workspace.update(app, |this, cx| {
+                                        replace_workspace.update(app, |this, cx| {
                                             open_search(this, true, cx);
                                         });
                                     }),
@@ -681,7 +673,7 @@ impl Workspace {
                             .item(
                                 PopupMenuItem::new(ui_text(&menu_language, "Validate API"))
                                     .on_click(move |_, _, app| {
-                                        let _ = local_workspace.update(app, |this, cx| {
+                                        local_workspace.update(app, |this, cx| {
                                             this.validate_active(false, cx);
                                         });
                                     }),
@@ -692,7 +684,7 @@ impl Workspace {
                                     "Validate with remote references",
                                 ))
                                 .on_click(move |_, _, app| {
-                                    let _ = remote_workspace.update(app, |this, cx| {
+                                    remote_workspace.update(app, |this, cx| {
                                         this.validate_active(true, cx);
                                     });
                                 }),
@@ -744,7 +736,11 @@ impl Workspace {
                     this.on_toggle_preview(&TogglePreview, window, cx);
                 }),
             )
-            .tooltip_with_action(preview_action, &TogglePreview, Some(WORKSPACE_CONTEXT));
+            .tooltip_with_action(
+                preview_action,
+                &TogglePreview,
+                Some(WORKSPACE_CONTEXT),
+            );
             let cursor_breadcrumb = self.active().map(|document| {
                 let editor_state = document.editor.read(cx);
                 let cursor_line = editor_state.cursor_position().line as usize;
@@ -788,12 +784,8 @@ impl Workspace {
                     .text_xs();
                 for (index, segment) in trail.into_iter().enumerate() {
                     if index > 0 {
-                        trail_row = trail_row.child(
-                            div()
-                                .flex_none()
-                                .text_color(muted_foreground)
-                                .child("›"),
-                        );
+                        trail_row = trail_row
+                            .child(div().flex_none().text_color(muted_foreground).child("›"));
                     }
                     let is_last = index + 1 == segment_count;
                     trail_row = trail_row.child(
@@ -814,7 +806,7 @@ impl Workspace {
                     cx.theme(),
                     Some(hover_bg),
                     move |window, cx| {
-                        let _ = ws.update(cx, |this, cx| {
+                        ws.update(cx, |this, cx| {
                             this.on_open_quick_jump(&OpenQuickJump, window, cx);
                         });
                     },
