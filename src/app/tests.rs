@@ -722,6 +722,8 @@ fn detects_language_from_extension_and_content() {
     assert_eq!(language_for_path(Path::new("api.yml"), "{}"), "yaml");
     assert_eq!(language_for_path(Path::new("api"), " {\"openapi\": \"3.1.0\"}"), "json");
     assert_eq!(language_for_path(Path::new("api"), "openapi: 3.1.0"), "yaml");
+    assert_eq!(language_for_path(Path::new("schema.graphql"), ""), "graphql");
+    assert_eq!(language_for_path(Path::new("schema.GQL"), ""), "graphql");
 }
 
 #[test]

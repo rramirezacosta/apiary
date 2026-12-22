@@ -1005,6 +1005,7 @@ impl Workspace {
     pub(super) fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("OpenAPI and Swagger", &["yaml", "yml", "json"])
+            .add_filter("GraphQL", crate::graphql::EXTENSIONS)
             .pick_file()
         {
             self.open_path(&path, window, cx);
@@ -1033,6 +1034,7 @@ impl Workspace {
             .unwrap_or_else(|| "openapi.yaml".to_string());
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("OpenAPI and Swagger", &["yaml", "yml", "json"])
+            .add_filter("GraphQL", crate::graphql::EXTENSIONS)
             .set_file_name(file_name)
             .save_file()
         {

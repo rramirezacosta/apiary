@@ -10,6 +10,7 @@ pub(crate) fn language_for_path(path: &Path, contents: &str) -> &'static str {
     {
         Some("json") => "json",
         Some("yaml" | "yml") => "yaml",
+        Some("graphql" | "gql") => crate::graphql::LANGUAGE,
         _ if contents.trim_start().starts_with('{') => "json",
         _ => "yaml",
     }
@@ -23,6 +24,7 @@ pub(crate) fn language_from_string_checked(language: &str) -> Option<&'static st
     match language {
         "json" => Some("json"),
         "yaml" | "yml" => Some("yaml"),
+        "graphql" | "gql" => Some(crate::graphql::LANGUAGE),
         _ => None,
     }
 }

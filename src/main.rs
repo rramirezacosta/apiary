@@ -2,6 +2,7 @@
 
 mod response;
 mod formats;
+mod graphql;
 mod openapi_lsp;
 mod ui;
 mod window_controls;
