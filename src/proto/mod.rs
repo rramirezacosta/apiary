@@ -4,10 +4,13 @@
 //! in-memory document (with imports resolved from disk), reports diagnostics with source ranges,
 //! and yields a [`ProtoModel`] that the preview and request tabs consume.
 
+mod format;
 mod json;
 mod model;
 mod parse;
 mod preview;
+
+pub use format::format_source;
 
 #[allow(unused_imports)]
 pub use json::{example_json, message_from_json, message_to_json};

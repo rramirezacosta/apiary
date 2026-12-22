@@ -975,6 +975,57 @@ impl Workspace {
             .read(cx)
             .value()
             .to_string();
+        if self.documents[document_index].language == "proto" {
+            // The nearest declaration above the cursor drives the preview.
+            let nearest = locations
+                .iter()
+                .filter_map(|(key, range)| {
+                    key.strip_prefix("grpc:")
+                        .map(|name| (range.start_line, name.to_string()))
+                })
+                .filter(|(start_line, _)| *start_line <= line)
+                .max_by_key(|(start_line, _)| *start_line);
+            let Some((_, name)) = nearest else {
+                return;
+            };
+            let operation_index = self.documents[document_index]
+                .operations
+                .iter()
+                .position(|operation| {
+                    operation
+                        .grpc
+                        .as_ref()
+                        .is_some_and(|grpc| grpc.method_path == name)
+                        || operation.tag == name
+                });
+            if let Some(operation_index) = operation_index {
+                let tag = self.documents[document_index].operations[operation_index]
+                    .tag
+                    .clone();
+                self.preview_section = PreviewSection::Endpoints;
+                let document = &mut self.documents[document_index];
+                document.selected_operation = operation_index;
+                document.expanded_operations.insert(operation_index);
+                document.collapsed_tags.remove(&tag);
+                self.request_preview_scroll(PreviewScrollTarget::Operation(operation_index));
+            } else if let Some(schema_position) = self.documents[document_index]
+                .api_info
+                .as_ref()
+                .and_then(|info| {
+                    info.schemas
+                        .iter()
+                        .position(|(candidate, _)| candidate == &name)
+                })
+            {
+                self.preview_section = PreviewSection::Schemas;
+                self.focused_schema = Some(name.clone());
+                let document = &mut self.documents[document_index];
+                document.collapsed_schemas.remove(&name);
+                document.schema_display_limit = document.schema_display_limit.max(schema_position + 1);
+                self.request_preview_scroll(PreviewScrollTarget::Schema(name));
+            }
+            return;
+        }
         match find_symbol_at_line_with_locations(&source, line, &locations) {
             Some(OpenApiSymbolAtLine::Operation { path, method }) => {
                 if let Some(op_index) = self.documents[document_index]
@@ -1336,11 +1387,38 @@ impl Workspace {
         let Some(document) = self.active() else {
             return;
         };
+        if document.reflected {
+            return;
+        }
         let language = document.language;
         let editor = document.editor.clone();
         let source = editor.read(cx).value().to_string();
         let indent_size = self.settings.indent_size;
         let had_yaml_comments = language == "yaml" && has_yaml_comments(&source);
+        if language == "proto" {
+            if document.proto_model.is_none() {
+                self.status = ui_text(
+                    &self.settings.ui_language,
+                    "Fix the protobuf errors before formatting",
+                );
+                cx.notify();
+                return;
+            }
+            let formatted = proto::format_source(&source, indent_size as usize);
+            if formatted == source {
+                self.status =
+                    ui_text(&self.settings.ui_language, "Document is already formatted");
+            } else {
+                editor.update(cx, |state, cx| state.replace_all(formatted, window, cx));
+                if let Some(document) = self.documents.get_mut(self.active_document) {
+                    document.dirty = true;
+                }
+                self.persist_drafts(cx);
+                self.status = ui_text(&self.settings.ui_language, "Formatted document");
+            }
+            cx.notify();
+            return;
+        }
         match format_document_contents_with_indent(&source, language, indent_size)
             .or_else(|| convert_document(&source, language))
         {
