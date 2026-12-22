@@ -55,6 +55,9 @@ pub(crate) fn format_document_contents_with_indent(
     language: &str,
     indent_size: u8,
 ) -> Option<String> {
+    if language == crate::graphql::LANGUAGE {
+        return crate::graphql::format_source(source);
+    }
     let value = parse_document_value(source)?;
     if !value.is_object() {
         return None;

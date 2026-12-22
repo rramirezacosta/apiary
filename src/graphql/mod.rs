@@ -7,9 +7,19 @@
 //! - Introspection results (`__schema`) exported as JSON or YAML, which are
 //!   converted to the same in-memory schema before being analyzed.
 
+mod openapi;
+mod parser;
+mod schema;
+
+use std::collections::HashMap;
+
 use serde_json::Value;
 
-use crate::spec::Format;
+use crate::spec::{Analysis, Format, Severity};
+
+#[cfg(test)]
+pub(crate) use openapi::is_graphql_operation;
+pub(crate) use parser::Pos;
 
 /// Editor language identifier used for GraphQL SDL documents.
 pub(crate) const LANGUAGE: &str = "graphql";
@@ -17,14 +27,17 @@ pub(crate) const LANGUAGE: &str = "graphql";
 /// File extensions recognized as GraphQL documents.
 pub(crate) const EXTENSIONS: &[&str] = &["graphql", "gql"];
 
+/// Returns true when `source` should be analyzed as GraphQL rather than
+/// OpenAPI: either the editor already knows it is SDL, or the document is an
+/// introspection result.
+pub(crate) fn should_analyze(source: &str, format: Format, language: &str) -> bool {
+    language == LANGUAGE || looks_like_introspection(source, format)
+}
+
 /// Returns true when `source` is a GraphQL introspection result serialized as
 /// JSON or YAML (`{ "__schema": … }` or `{ "data": { "__schema": … } }`).
 pub(crate) fn looks_like_introspection(source: &str, format: Format) -> bool {
-    let value = match format {
-        Format::Json => serde_json::from_str::<Value>(source).ok(),
-        Format::Yaml => serde_yaml::from_str::<Value>(source).ok(),
-    };
-    value.as_ref().is_some_and(has_introspection_schema)
+    parse_source(source, format).as_ref().is_some_and(has_introspection_schema)
 }
 
 /// Returns true when the value carries a GraphQL introspection `__schema`.
@@ -32,26 +45,280 @@ pub(crate) fn has_introspection_schema(value: &Value) -> bool {
     value.pointer("/__schema").is_some() || value.pointer("/data/__schema").is_some()
 }
 
+fn parse_source(source: &str, format: Format) -> Option<Value> {
+    match format {
+        Format::Json => serde_json::from_str::<Value>(source).ok(),
+        Format::Yaml => serde_yaml::from_str::<Value>(source).ok(),
+    }
+}
+
+/// Analyzes a GraphQL document, producing diagnostics and an OpenAPI-shaped
+/// value that the existing preview and request tabs can consume.
+pub(crate) fn analyze(source: &str, format: Format) -> Analysis {
+    if let Some(value) = parse_source(source, format) {
+        if has_introspection_schema(&value) {
+            return analyze_introspection(&value);
+        }
+    }
+    match parser::parse_sdl(source) {
+        Ok(document) => {
+            let executable_count = document.operations.len();
+            let (schema, mut diagnostics) = schema::Schema::from_doc(document);
+            diagnostics.extend(schema::validate(&schema));
+            if executable_count > 0 {
+                diagnostics.push(schema::diagnostic(
+                    Severity::Info,
+                    format!(
+                        "Found {executable_count} executable GraphQL definition(s); the preview shows the type system."
+                    ),
+                    Pos::default(),
+                    Pos::default(),
+                ));
+            }
+            Analysis {
+                document: None,
+                diagnostics,
+                value: Some(schema.to_openapi()),
+                locations: schema.locations(),
+                is_swagger2: false,
+            }
+        }
+        Err(error) => Analysis {
+            document: None,
+            diagnostics: vec![schema::diagnostic(
+                Severity::Error,
+                format!("GraphQL syntax error: {}", error.message),
+                error.pos,
+                error.end,
+            )],
+            value: None,
+            locations: HashMap::new(),
+            is_swagger2: false,
+        },
+    }
+}
+
+fn analyze_introspection(value: &Value) -> Analysis {
+    match schema::Schema::from_introspection(value) {
+        Ok((schema, mut diagnostics)) => {
+            diagnostics.extend(schema::validate(&schema));
+            Analysis {
+                document: None,
+                diagnostics,
+                value: Some(schema.to_openapi()),
+                locations: schema.locations(),
+                is_swagger2: false,
+            }
+        }
+        Err(error) => Analysis {
+            document: None,
+            diagnostics: vec![schema::diagnostic(
+                Severity::Error,
+                format!("Could not read GraphQL introspection result: {error}"),
+                Pos::default(),
+                Pos::default(),
+            )],
+            value: None,
+            locations: HashMap::new(),
+            is_swagger2: false,
+        },
+    }
+}
+
+/// Pretty-prints GraphQL SDL. Returns `None` when the source cannot be parsed
+/// or contains no type system definitions.
+pub(crate) fn format_source(source: &str) -> Option<String> {
+    let document = parser::parse_sdl(source).ok()?;
+    if document.types.is_empty() {
+        return None;
+    }
+    let (schema, _) = schema::Schema::from_doc(document);
+    Some(schema.to_sdl())
+}
+
+/// Converts an introspection result (JSON or YAML) to SDL.
+pub(crate) fn introspection_to_sdl(source: &str) -> Option<String> {
+    let value = crate::formats::parse_document_value(source)?;
+    if !has_introspection_schema(&value) {
+        return None;
+    }
+    let (schema, _) = schema::Schema::from_introspection(&value).ok()?;
+    Some(schema.to_sdl())
+}
+
+/// Type names declared in a (possibly incomplete) GraphQL document. Used for
+/// editor completions; falls back to a line scan while the document is being
+/// typed and does not parse yet.
+pub(crate) fn declared_type_names(source: &str) -> Vec<String> {
+    let mut names = schema::BUILTIN_SCALARS
+        .iter()
+        .map(|name| name.to_string())
+        .collect::<Vec<_>>();
+    let parsed = parser::parse_sdl(source)
+        .map(|document| {
+            document
+                .types
+                .iter()
+                .map(|ty| ty.name.clone())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|_| {
+            source
+                .lines()
+                .filter_map(|line| {
+                    let mut words = line.split_whitespace();
+                    let keyword = words.next()?;
+                    if matches!(
+                        keyword,
+                        "type" | "interface" | "union" | "enum" | "input" | "scalar"
+                    ) {
+                        words
+                            .next()
+                            .map(|name| name.trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '_'))
+                            .filter(|name| !name.is_empty())
+                            .map(str::to_string)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+    for name in parsed {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Directive names usable in a GraphQL document.
+pub(crate) fn declared_directive_names(source: &str) -> Vec<String> {
+    let mut names = vec![
+        "deprecated".to_string(),
+        "specifiedBy".to_string(),
+        "oneOf".to_string(),
+        "include".to_string(),
+        "skip".to_string(),
+    ];
+    if let Ok(document) = parser::parse_sdl(source) {
+        for directive in document.directives {
+            names.push(directive.name);
+        }
+    } else {
+        for line in source.lines() {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("directive @") {
+                let name = rest
+                    .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                    .next()
+                    .unwrap_or("");
+                if !name.is_empty() {
+                    names.push(name.to_string());
+                }
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const SDL: &str = r#"
+# @server https://api.example.com/graphql
+type Query {
+  user(id: ID!): User
+}
+
+type User {
+  id: ID!
+  name: String
+}
+"#;
+
     #[test]
-    fn detects_introspection_json() {
-        let source = r#"{"data":{"__schema":{"queryType":{"name":"Query"},"types":[]}}}"#;
+    fn analyzes_sdl_into_a_preview_document() {
+        let analysis = analyze(SDL, Format::Yaml);
+        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        let value = analysis.value.expect("value");
+        assert_eq!(value["info"]["title"], "GraphQL API");
+        assert!(value["paths"]["/query/user"]["post"].is_object());
+        assert!(value["components"]["schemas"]["User"].is_object());
+        assert_eq!(
+            value["servers"][0]["url"].as_str(),
+            Some("https://api.example.com/graphql")
+        );
+        assert!(analysis.locations.contains_key("/components/schemas/User"));
+        assert!(analysis.locations.contains_key("/paths/~1query~1user/post"));
+        let operations = crate::api::operations(&value);
+        assert!(!operations.is_empty());
+        assert!(operations.iter().all(is_graphql_operation));
+    }
+
+    #[test]
+    fn analyzes_introspection_json() {
+        let source = r#"{
+          "data": {
+            "__schema": {
+              "queryType": { "name": "Query" },
+              "types": [
+                { "kind": "OBJECT", "name": "Query", "fields": [
+                  { "name": "hello", "args": [], "type": { "kind": "SCALAR", "name": "String" } }
+                ] }
+              ]
+            }
+          }
+        }"#;
         assert!(looks_like_introspection(source, Format::Json));
+        let analysis = analyze(source, Format::Json);
+        assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+        let value = analysis.value.expect("value");
+        assert!(value["paths"]["/query/hello"]["post"].is_object());
     }
 
     #[test]
-    fn detects_introspection_yaml() {
-        let source = "data:\n  __schema:\n    queryType:\n      name: Query\n    types: []\n";
-        assert!(looks_like_introspection(source, Format::Yaml));
+    fn reports_syntax_errors() {
+        let analysis = analyze("type Query { broken: }", Format::Yaml);
+        assert!(analysis.value.is_none());
+        assert_eq!(analysis.diagnostics.len(), 1);
+        assert_eq!(analysis.diagnostics[0].severity, Severity::Error);
+        assert!(analysis.diagnostics[0].message.contains("syntax error"));
     }
 
     #[test]
-    fn ignores_regular_documents() {
-        let openapi = r#"{"openapi":"3.1.0","paths":{}}"#;
-        assert!(!looks_like_introspection(openapi, Format::Json));
-        assert!(!looks_like_introspection("type Query { hello: String }", Format::Yaml));
+    fn formats_sdl_from_the_schema_model() {
+        let formatted = format_source("type Query{hello:String}").expect("formats");
+        assert!(formatted.contains("type Query {"));
+        assert!(formatted.contains("hello: String"));
+        assert!(format_source("query { hello }").is_none());
+    }
+
+    #[test]
+    fn converts_introspection_to_sdl() {
+        let source = r#"{"__schema":{"queryType":{"name":"Query"},"types":[
+          {"kind":"OBJECT","name":"Query","fields":[{"name":"hello","args":[],"type":{"kind":"SCALAR","name":"String"}}]}
+        ]}}"#;
+        let sdl = introspection_to_sdl(source).expect("converts");
+        assert!(sdl.contains("type Query"));
+        assert!(sdl.contains("hello: String"));
+    }
+
+    #[test]
+    fn extracts_declared_names_for_completions() {
+        let names = declared_type_names(
+            "type Query { user: User } type User { id: ID } enum Role { ADMIN }",
+        );
+        assert!(names.contains(&"Query".to_string()));
+        assert!(names.contains(&"User".to_string()));
+        assert!(names.contains(&"Role".to_string()));
+        assert!(names.contains(&"String".to_string()));
+        let directives = declared_directive_names("directive @auth on FIELD_DEFINITION");
+        assert!(directives.contains(&"auth".to_string()));
+        assert!(directives.contains(&"deprecated".to_string()));
     }
 }

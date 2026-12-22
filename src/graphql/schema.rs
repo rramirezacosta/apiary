@@ -1,0 +1,1073 @@
+//! Resolved GraphQL schema model: built from SDL or introspection results,
+//! printed back to SDL, and validated.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::Value;
+
+use super::parser::{
+    Comment, DirectiveDef, DirectiveUse, EnumValueDef, FieldDef, InputValueDef, Pos, SchemaDoc,
+    TypeKind as AstTypeKind, TypeRef,
+};
+use crate::spec::{Diagnostic, Severity, SourceRange};
+
+pub const BUILTIN_SCALARS: &[&str] = &["String", "Int", "Float", "Boolean", "ID"];
+
+pub fn is_builtin_scalar(name: &str) -> bool {
+    BUILTIN_SCALARS.contains(&name)
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Schema {
+    pub description: Option<String>,
+    pub query: Option<String>,
+    pub mutation: Option<String>,
+    pub subscription: Option<String>,
+    pub types: BTreeMap<String, NamedType>,
+    pub directives: Vec<DirectiveDef>,
+    pub servers: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct NamedType {
+    pub name: String,
+    pub description: Option<String>,
+    pub kind: NamedKind,
+    pub pos: Pos,
+    pub end: Pos,
+}
+
+#[derive(Clone, Debug)]
+pub enum NamedKind {
+    Scalar,
+    Object {
+        interfaces: Vec<String>,
+        fields: Vec<FieldDef>,
+    },
+    Interface {
+        interfaces: Vec<String>,
+        fields: Vec<FieldDef>,
+    },
+    Union {
+        members: Vec<String>,
+    },
+    Enum {
+        values: Vec<EnumValueDef>,
+    },
+    InputObject {
+        fields: Vec<InputValueDef>,
+    },
+}
+
+impl NamedKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Scalar => "scalar",
+            Self::Object { .. } => "type",
+            Self::Interface { .. } => "interface",
+            Self::Union { .. } => "union",
+            Self::Enum { .. } => "enum",
+            Self::InputObject { .. } => "input",
+        }
+    }
+
+    pub fn fields(&self) -> &[FieldDef] {
+        match self {
+            Self::Object { fields, .. } | Self::Interface { fields, .. } => fields,
+            _ => &[],
+        }
+    }
+}
+
+impl NamedType {
+    fn from_ast(definition: super::parser::TypeDef) -> Self {
+        let kind = match definition.kind {
+            AstTypeKind::Scalar => NamedKind::Scalar,
+            AstTypeKind::Object { interfaces, fields } => {
+                NamedKind::Object { interfaces, fields }
+            }
+            AstTypeKind::Interface { interfaces, fields } => {
+                NamedKind::Interface { interfaces, fields }
+            }
+            AstTypeKind::Union { members } => NamedKind::Union { members },
+            AstTypeKind::Enum { values } => NamedKind::Enum { values },
+            AstTypeKind::InputObject { fields } => NamedKind::InputObject { fields },
+        };
+        Self {
+            name: definition.name,
+            description: definition.description,
+            kind,
+            pos: definition.pos,
+            end: definition.end,
+        }
+    }
+
+    fn merge_extension(&mut self, extension: super::parser::TypeDef) {
+        match (&mut self.kind, extension.kind) {
+            (
+                NamedKind::Object { interfaces, fields },
+                AstTypeKind::Object {
+                    interfaces: new_interfaces,
+                    fields: new_fields,
+                },
+            )
+            | (
+                NamedKind::Interface { interfaces, fields },
+                AstTypeKind::Interface {
+                    interfaces: new_interfaces,
+                    fields: new_fields,
+                },
+            ) => {
+                interfaces.extend(new_interfaces);
+                fields.extend(new_fields);
+            }
+            (NamedKind::Union { members }, AstTypeKind::Union { members: new_members }) => {
+                members.extend(new_members);
+            }
+            (NamedKind::Enum { values }, AstTypeKind::Enum { values: new_values }) => {
+                values.extend(new_values);
+            }
+            (NamedKind::InputObject { fields }, AstTypeKind::InputObject { fields: new_fields }) => {
+                fields.extend(new_fields);
+            }
+            _ => {}
+        }
+        if self.description.is_none() {
+            self.description = extension.description;
+        }
+    }
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or("").trim()
+}
+
+fn optional_string(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+fn type_ref_from_introspection(value: &Value) -> TypeRef {
+    match value.get("kind").and_then(Value::as_str) {
+        Some("NON_NULL") => TypeRef::NonNull(Box::new(type_ref_from_introspection(
+            value.get("ofType").unwrap_or(&Value::Null),
+        ))),
+        Some("LIST") => TypeRef::List(Box::new(type_ref_from_introspection(
+            value.get("ofType").unwrap_or(&Value::Null),
+        ))),
+        _ => TypeRef::Named(
+            value
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("Unknown")
+                .to_string(),
+        ),
+    }
+}
+
+fn directives_from_introspection(value: &Value) -> Vec<DirectiveUse> {
+    let mut directives = Vec::new();
+    if value.get("isDeprecated").and_then(Value::as_bool) == Some(true) {
+        let reason = optional_string(value.get("deprecationReason")).unwrap_or_default();
+        directives.push(DirectiveUse {
+            name: "deprecated".to_string(),
+            args: vec![("reason".to_string(), serde_json::to_string(&reason).unwrap_or_default())],
+            pos: Pos::default(),
+        });
+    }
+    directives
+}
+
+fn input_value_from_introspection(value: &Value) -> InputValueDef {
+    InputValueDef {
+        name: value
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        description: optional_string(value.get("description")),
+        ty: type_ref_from_introspection(value.get("type").unwrap_or(&Value::Null)),
+        default: value
+            .get("defaultValue")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        directives: directives_from_introspection(value),
+        pos: Pos::default(),
+    }
+}
+
+fn field_from_introspection(value: &Value) -> FieldDef {
+    FieldDef {
+        name: value
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        description: optional_string(value.get("description")),
+        args: value
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|args| args.iter().map(input_value_from_introspection).collect())
+            .unwrap_or_default(),
+        ty: type_ref_from_introspection(value.get("type").unwrap_or(&Value::Null)),
+        directives: directives_from_introspection(value),
+        pos: Pos::default(),
+        end: Pos::default(),
+    }
+}
+
+fn enum_value_from_introspection(value: &Value) -> EnumValueDef {
+    EnumValueDef {
+        name: value
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        description: optional_string(value.get("description")),
+        directives: directives_from_introspection(value),
+        pos: Pos::default(),
+    }
+}
+
+fn names_of(values: Option<&Value>) -> Vec<String> {
+    values
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|value| value.get("name").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+impl Schema {
+    /// Builds a schema from parsed SDL, merging `extend` definitions.
+    pub fn from_doc(document: SchemaDoc) -> (Self, Vec<Diagnostic>) {
+        let mut diagnostics = Vec::new();
+        let mut types: BTreeMap<String, NamedType> = BTreeMap::new();
+        for definition in document.types {
+            let name = definition.name.clone();
+            let extend = definition.extend;
+            match types.get_mut(&name) {
+                Some(existing) if extend => existing.merge_extension(definition),
+                Some(_) => diagnostics.push(diagnostic(
+                    Severity::Error,
+                    format!("Duplicate type definition `{name}`"),
+                    definition.pos,
+                    definition.end,
+                )),
+                None => {
+                    types.insert(name, NamedType::from_ast(definition));
+                }
+            }
+        }
+        let schema_definition = document.schema.unwrap_or_default();
+        let query = schema_definition.query.or_else(|| {
+            types
+                .contains_key("Query")
+                .then(|| "Query".to_string())
+        });
+        let mutation = schema_definition.mutation.or_else(|| {
+            types
+                .contains_key("Mutation")
+                .then(|| "Mutation".to_string())
+        });
+        let subscription = schema_definition.subscription.or_else(|| {
+            types
+                .contains_key("Subscription")
+                .then(|| "Subscription".to_string())
+        });
+        let schema = Self {
+            description: None,
+            query,
+            mutation,
+            subscription,
+            types,
+            directives: document.directives,
+            servers: servers_from_comments(&document.comments),
+        };
+        (schema, diagnostics)
+    }
+
+    /// Builds a schema from a GraphQL introspection result.
+    pub fn from_introspection(value: &Value) -> Result<(Self, Vec<Diagnostic>), String> {
+        let schema_value = value
+            .pointer("/data/__schema")
+            .or_else(|| value.pointer("/__schema"))
+            .ok_or_else(|| "No `__schema` object found".to_string())?;
+        let mut types = BTreeMap::new();
+        for type_value in schema_value
+            .get("types")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "`__schema.types` is missing".to_string())?
+        {
+            let Some(name) = type_value.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            if name.starts_with("__") || is_builtin_scalar(name) {
+                continue;
+            }
+            let kind = match type_value.get("kind").and_then(Value::as_str).unwrap_or("") {
+                "SCALAR" => NamedKind::Scalar,
+                "OBJECT" => NamedKind::Object {
+                    interfaces: names_of(type_value.get("interfaces")),
+                    fields: type_value
+                        .get("fields")
+                        .and_then(Value::as_array)
+                        .map(|fields| fields.iter().map(field_from_introspection).collect())
+                        .unwrap_or_default(),
+                },
+                "INTERFACE" => NamedKind::Interface {
+                    interfaces: names_of(type_value.get("interfaces")),
+                    fields: type_value
+                        .get("fields")
+                        .and_then(Value::as_array)
+                        .map(|fields| fields.iter().map(field_from_introspection).collect())
+                        .unwrap_or_default(),
+                },
+                "UNION" => NamedKind::Union {
+                    members: names_of(type_value.get("possibleTypes")),
+                },
+                "ENUM" => NamedKind::Enum {
+                    values: type_value
+                        .get("enumValues")
+                        .and_then(Value::as_array)
+                        .map(|values| values.iter().map(enum_value_from_introspection).collect())
+                        .unwrap_or_default(),
+                },
+                "INPUT_OBJECT" => NamedKind::InputObject {
+                    fields: type_value
+                        .get("inputFields")
+                        .and_then(Value::as_array)
+                        .map(|fields| fields.iter().map(input_value_from_introspection).collect())
+                        .unwrap_or_default(),
+                },
+                _ => continue,
+            };
+            types.insert(
+                name.to_string(),
+                NamedType {
+                    name: name.to_string(),
+                    description: optional_string(type_value.get("description")),
+                    kind,
+                    pos: Pos::default(),
+                    end: Pos::default(),
+                },
+            );
+        }
+        let root_name = |key: &str| {
+            schema_value
+                .get(key)
+                .and_then(|root| root.get("name"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let schema = Self {
+            description: optional_string(schema_value.get("description")),
+            query: root_name("queryType"),
+            mutation: root_name("mutationType"),
+            subscription: root_name("subscriptionType"),
+            types,
+            directives: Vec::new(),
+            servers: servers_from_value(value),
+        };
+        Ok((schema, Vec::new()))
+    }
+
+    pub fn root_types(&self) -> Vec<(&'static str, &'static str, &NamedType)> {
+        [
+            ("query", "Query", self.query.as_deref()),
+            ("mutation", "Mutation", self.mutation.as_deref()),
+            ("subscription", "Subscription", self.subscription.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(keyword, tag, name)| {
+            let name = name?;
+            let ty = self.types.get(name)?;
+            Some((keyword, tag, ty))
+        })
+        .collect()
+    }
+
+    pub fn title(&self) -> String {
+        self.description
+            .as_deref()
+            .map(first_line)
+            .filter(|line| !line.is_empty())
+            .unwrap_or("GraphQL API")
+            .to_string()
+    }
+
+    /// Pretty-prints the schema as SDL. Comments are not preserved.
+    pub fn to_sdl(&self) -> String {
+        let mut output = String::new();
+        if let Some(description) = &self.description {
+            output.push_str(&print_description(description, 0));
+        }
+        let needs_schema_block = !self.types.contains_key("Query")
+            || self.query.as_deref() != Some("Query")
+            || self.mutation.as_deref() != Some("Mutation")
+            || self.subscription.as_deref() != Some("Subscription");
+        if needs_schema_block && (self.query.is_some() || self.mutation.is_some() || self.subscription.is_some())
+        {
+            output.push_str("schema {\n");
+            if let Some(query) = &self.query {
+                output.push_str(&format!("  query: {query}\n"));
+            }
+            if let Some(mutation) = &self.mutation {
+                output.push_str(&format!("  mutation: {mutation}\n"));
+            }
+            if let Some(subscription) = &self.subscription {
+                output.push_str(&format!("  subscription: {subscription}\n"));
+            }
+            output.push_str("}\n\n");
+        }
+        for named in self.types.values() {
+            if let Some(description) = &named.description {
+                output.push_str(&print_description(description, 0));
+            }
+            match &named.kind {
+                NamedKind::Scalar => {
+                    output.push_str(&format!("scalar {}\n\n", named.name));
+                }
+                NamedKind::Object { interfaces, fields } => {
+                    output.push_str(&format!("type {}", named.name));
+                    output.push_str(&print_implements(interfaces));
+                    output.push_str(" {\n");
+                    for field in fields {
+                        output.push_str(&print_field(field, 1));
+                    }
+                    output.push_str("}\n\n");
+                }
+                NamedKind::Interface { interfaces, fields } => {
+                    output.push_str(&format!("interface {}", named.name));
+                    output.push_str(&print_implements(interfaces));
+                    output.push_str(" {\n");
+                    for field in fields {
+                        output.push_str(&print_field(field, 1));
+                    }
+                    output.push_str("}\n\n");
+                }
+                NamedKind::Union { members } => {
+                    output.push_str(&format!("union {} = {}\n\n", named.name, members.join(" | ")));
+                }
+                NamedKind::Enum { values } => {
+                    output.push_str(&format!("enum {} {{\n", named.name));
+                    for value in values {
+                        if let Some(description) = &value.description {
+                            output.push_str(&print_description(description, 1));
+                        }
+                        output.push_str(&format!("  {}", value.name));
+                        output.push_str(&print_directives(&value.directives));
+                        output.push('\n');
+                    }
+                    output.push_str("}\n\n");
+                }
+                NamedKind::InputObject { fields } => {
+                    output.push_str(&format!("input {} {{\n", named.name));
+                    for field in fields {
+                        output.push_str(&print_input_value(field, 1));
+                    }
+                    output.push_str("}\n\n");
+                }
+            }
+        }
+        for directive in &self.directives {
+            if let Some(description) = &directive.description {
+                output.push_str(&print_description(description, 0));
+            }
+            output.push_str(&format!("directive @{}", directive.name));
+            if !directive.args.is_empty() {
+                output.push('(');
+                let args = directive
+                    .args
+                    .iter()
+                    .map(|arg| render_input_value(arg))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                output.push_str(&args);
+                output.push(')');
+            }
+            if directive.repeatable {
+                output.push_str(" repeatable");
+            }
+            output.push_str(&format!(" on {}\n\n", directive.locations.join(" | ")));
+        }
+        output.trim_end().to_string() + "\n"
+    }
+
+    /// JSON-pointer location map used by go-to-definition and cursor syncing.
+    pub fn locations(&self) -> std::collections::HashMap<String, SourceRange> {
+        let mut locations = std::collections::HashMap::new();
+        for named in self.types.values() {
+            locations.insert(
+                format!("/components/schemas/{}", escape_pointer(&named.name)),
+                range(named.pos, named.end),
+            );
+            for field in named.kind.fields() {
+                locations.insert(
+                    format!(
+                        "/paths/{}/post",
+                        escape_pointer(&format!(
+                            "/{}/{}",
+                            root_slug_for_field(self, &named.name, &field.name),
+                            escape_path_segment(&field.name)
+                        ))
+                    ),
+                    range(field.pos, field.end),
+                );
+            }
+        }
+        locations
+    }
+}
+
+fn escape_pointer(segment: &str) -> String {
+    segment.replace('~', "~0").replace('/', "~1")
+}
+
+fn escape_path_segment(segment: &str) -> String {
+    segment.replace('~', "~0").replace('/', "~1")
+}
+
+fn root_slug_for_field(schema: &Schema, type_name: &str, _field_name: &str) -> &'static str {
+    if schema.query.as_deref() == Some(type_name) {
+        "query"
+    } else if schema.mutation.as_deref() == Some(type_name) {
+        "mutation"
+    } else if schema.subscription.as_deref() == Some(type_name) {
+        "subscription"
+    } else {
+        "query"
+    }
+}
+
+pub fn range(pos: Pos, end: Pos) -> SourceRange {
+    SourceRange {
+        start_line: pos.line,
+        start_column: pos.column,
+        end_line: end.line.max(pos.line),
+        end_column: if end.line == pos.line && end.column <= pos.column {
+            pos.column + 1
+        } else {
+            end.column
+        },
+    }
+}
+
+pub fn diagnostic(severity: Severity, message: String, pos: Pos, end: Pos) -> Diagnostic {
+    Diagnostic {
+        severity,
+        message,
+        pointer: None,
+        range: range(pos, end),
+    }
+}
+
+fn servers_from_comments(comments: &[Comment]) -> Vec<String> {
+    let mut servers = Vec::new();
+    for comment in comments {
+        for marker in ["@server", "@endpoint", "@url"] {
+            if let Some(rest) = comment.text.split(marker).nth(1) {
+                if let Some(url) = first_http_url(rest) {
+                    if !servers.contains(&url) {
+                        servers.push(url);
+                    }
+                }
+            }
+        }
+    }
+    servers
+}
+
+fn servers_from_value(value: &Value) -> Vec<String> {
+    let mut servers = Vec::new();
+    let mut push = |candidate: &str| {
+        if (candidate.starts_with("http://") || candidate.starts_with("https://"))
+            && !servers.iter().any(|server: &String| server == candidate)
+        {
+            servers.push(candidate.to_string());
+        }
+    };
+    for key in ["server", "endpoint", "url"] {
+        if let Some(candidate) = value.get(key).and_then(Value::as_str) {
+            push(candidate);
+        }
+    }
+    if let Some(list) = value.get("servers").and_then(Value::as_array) {
+        for entry in list {
+            if let Some(url) = entry
+                .as_str()
+                .or_else(|| entry.get("url").and_then(Value::as_str))
+            {
+                push(url);
+            }
+        }
+    }
+    servers
+}
+
+fn first_http_url(text: &str) -> Option<String> {
+    let trimmed = text.trim().trim_start_matches([':', '=', ' ']);
+    let candidate = trimmed.split_whitespace().next()?;
+    if candidate.starts_with("http://") || candidate.starts_with("https://") {
+        Some(candidate.trim_end_matches([',', ';']).to_string())
+    } else {
+        None
+    }
+}
+
+fn print_description(description: &str, indent: usize) -> String {
+    let pad = "  ".repeat(indent);
+    if description.contains('\n') {
+        let mut output = format!("{pad}\"\"\"\n");
+        for line in description.lines() {
+            output.push_str(&format!("{pad}{line}\n"));
+        }
+        output.push_str(&format!("{pad}\"\"\"\n"));
+        output
+    } else {
+        format!(
+            "{pad}{}\n",
+            serde_json::to_string(description).unwrap_or_else(|_| "\"\"".to_string())
+        )
+    }
+}
+
+fn print_implements(interfaces: &[String]) -> String {
+    if interfaces.is_empty() {
+        String::new()
+    } else {
+        format!(" implements {}", interfaces.join(" & "))
+    }
+}
+
+fn print_directives(directives: &[DirectiveUse]) -> String {
+    let mut output = String::new();
+    for directive in directives {
+        output.push_str(&format!(" @{}", directive.name));
+        if !directive.args.is_empty() {
+            output.push('(');
+            output.push_str(
+                &directive
+                    .args
+                    .iter()
+                    .map(|(name, value)| format!("{name}: {value}"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            output.push(')');
+        }
+    }
+    output
+}
+
+fn render_input_value(value: &InputValueDef) -> String {
+    let mut output = value.name.clone();
+    output.push_str(&format!(": {}", value.ty));
+    if let Some(default) = &value.default {
+        output.push_str(&format!(" = {default}"));
+    }
+    output.push_str(&print_directives(&value.directives));
+    output
+}
+
+fn print_input_value(value: &InputValueDef, indent: usize) -> String {
+    let pad = "  ".repeat(indent);
+    let mut output = String::new();
+    if let Some(description) = &value.description {
+        output.push_str(&print_description(description, indent));
+    }
+    output.push_str(&format!("{pad}{}\n", render_input_value(value)));
+    output
+}
+
+fn print_field(field: &FieldDef, indent: usize) -> String {
+    let pad = "  ".repeat(indent);
+    let mut output = String::new();
+    if let Some(description) = &field.description {
+        output.push_str(&print_description(description, indent));
+    }
+    output.push_str(&format!("{pad}{}", field.name));
+    if !field.args.is_empty() {
+        output.push('(');
+        output.push_str(
+            &field
+                .args
+                .iter()
+                .map(render_input_value)
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        output.push(')');
+    }
+    output.push_str(&format!(": {}", field.ty));
+    output.push_str(&print_directives(&field.directives));
+    output.push('\n');
+    output
+}
+
+/// Validates structural rules that can be checked without a full spec engine.
+pub fn validate(schema: &Schema) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    let known = |name: &str| is_builtin_scalar(name) || schema.types.contains_key(name);
+    let input_type = |name: &str| {
+        is_builtin_scalar(name)
+            || schema
+                .types
+                .get(name)
+                .is_some_and(|ty| matches!(ty.kind, NamedKind::Scalar | NamedKind::Enum { .. } | NamedKind::InputObject { .. }))
+    };
+
+    if schema.query.is_none() {
+        diagnostics.push(diagnostic(
+            Severity::Warning,
+            "No Query root type defined; GraphQL schemas must expose at least one query field".to_string(),
+            Pos::default(),
+            Pos::default(),
+        ));
+    }
+    for (keyword, _, name) in [
+        ("query", "Query", schema.query.as_deref()),
+        ("mutation", "Mutation", schema.mutation.as_deref()),
+        ("subscription", "Subscription", schema.subscription.as_deref()),
+    ] {
+        if let Some(name) = name {
+            match schema.types.get(name) {
+                Some(ty) if matches!(ty.kind, NamedKind::Object { .. }) => {}
+                Some(ty) => diagnostics.push(diagnostic(
+                    Severity::Error,
+                    format!("Root {keyword} type `{name}` must be an object type, found {}", ty.kind.label()),
+                    ty.pos,
+                    ty.end,
+                )),
+                None => diagnostics.push(diagnostic(
+                    Severity::Error,
+                    format!("Root {keyword} type `{name}` is not defined"),
+                    Pos::default(),
+                    Pos::default(),
+                )),
+            }
+        }
+    }
+
+    for named in schema.types.values() {
+        match &named.kind {
+            NamedKind::Object { interfaces, fields }
+            | NamedKind::Interface { interfaces, fields } => {
+                if fields.is_empty() {
+                    diagnostics.push(diagnostic(
+                        Severity::Error,
+                        format!("{} `{}` must define at least one field", if matches!(named.kind, NamedKind::Interface { .. }) { "Interface" } else { "Type" }, named.name),
+                        named.pos,
+                        named.end,
+                    ));
+                }
+                let mut seen = BTreeSet::new();
+                for field in fields {
+                    if !seen.insert(field.name.clone()) {
+                        diagnostics.push(diagnostic(
+                            Severity::Error,
+                            format!("Duplicate field `{}` on `{}`", field.name, named.name),
+                            field.pos,
+                            field.end,
+                        ));
+                    }
+                    check_field_types(&mut diagnostics, &known, &input_type, &named.name, field);
+                }
+                for interface in interfaces {
+                    match schema.types.get(interface) {
+                        Some(ty) if matches!(ty.kind, NamedKind::Interface { .. }) => {}
+                        Some(_) => diagnostics.push(diagnostic(
+                            Severity::Error,
+                            format!("`{}` implements `{}`, which is not an interface", named.name, interface),
+                            named.pos,
+                            named.end,
+                        )),
+                        None => diagnostics.push(diagnostic(
+                            Severity::Error,
+                            format!("`{}` implements unknown interface `{}`", named.name, interface),
+                            named.pos,
+                            named.end,
+                        )),
+                    }
+                }
+            }
+            NamedKind::Union { members } => {
+                if members.is_empty() {
+                    diagnostics.push(diagnostic(
+                        Severity::Error,
+                        format!("Union `{}` must include at least one member type", named.name),
+                        named.pos,
+                        named.end,
+                    ));
+                }
+                let mut seen = BTreeSet::new();
+                for member in members {
+                    if !seen.insert(member.clone()) {
+                        diagnostics.push(diagnostic(
+                            Severity::Error,
+                            format!("Union `{}` lists `{}` more than once", named.name, member),
+                            named.pos,
+                            named.end,
+                        ));
+                    }
+                    match schema.types.get(member) {
+                        Some(ty) if matches!(ty.kind, NamedKind::Object { .. }) => {}
+                        Some(_) => diagnostics.push(diagnostic(
+                            Severity::Error,
+                            format!("Union `{}` member `{}` must be an object type", named.name, member),
+                            named.pos,
+                            named.end,
+                        )),
+                        None => diagnostics.push(diagnostic(
+                            Severity::Error,
+                            format!("Union `{}` references unknown type `{}`", named.name, member),
+                            named.pos,
+                            named.end,
+                        )),
+                    }
+                }
+            }
+            NamedKind::Enum { values } => {
+                if values.is_empty() {
+                    diagnostics.push(diagnostic(
+                        Severity::Error,
+                        format!("Enum `{}` must define at least one value", named.name),
+                        named.pos,
+                        named.end,
+                    ));
+                }
+                let mut seen = BTreeSet::new();
+                for value in values {
+                    if !seen.insert(value.name.clone()) {
+                        diagnostics.push(diagnostic(
+                            Severity::Error,
+                            format!("Duplicate enum value `{}` in `{}`", value.name, named.name),
+                            value.pos,
+                            value.pos,
+                        ));
+                    }
+                }
+            }
+            NamedKind::InputObject { fields } => {
+                if fields.is_empty() {
+                    diagnostics.push(diagnostic(
+                        Severity::Error,
+                        format!("Input `{}` must define at least one field", named.name),
+                        named.pos,
+                        named.end,
+                    ));
+                }
+                let mut seen = BTreeSet::new();
+                for field in fields {
+                    if !seen.insert(field.name.clone()) {
+                        diagnostics.push(diagnostic(
+                            Severity::Error,
+                            format!("Duplicate input field `{}` on `{}`", field.name, named.name),
+                            field.pos,
+                            field.pos,
+                        ));
+                    }
+                    if !known(field.ty.named_type()) {
+                        diagnostics.push(diagnostic(
+                            Severity::Error,
+                            format!(
+                                "Unknown type `{}` referenced by input field `{}.{}`",
+                                field.ty.named_type(),
+                                named.name,
+                                field.name
+                            ),
+                            field.pos,
+                            field.pos,
+                        ));
+                    } else if !input_type(field.ty.named_type()) {
+                        diagnostics.push(diagnostic(
+                            Severity::Error,
+                            format!(
+                                "Input field `{}.{}` must use an input type, found `{}`",
+                                named.name,
+                                field.name,
+                                field.ty.named_type()
+                            ),
+                            field.pos,
+                            field.pos,
+                        ));
+                    }
+                }
+            }
+            NamedKind::Scalar => {}
+        }
+    }
+    diagnostics
+}
+
+fn check_field_types(
+    diagnostics: &mut Vec<Diagnostic>,
+    known: &impl Fn(&str) -> bool,
+    input_type: &impl Fn(&str) -> bool,
+    owner: &str,
+    field: &FieldDef,
+) {
+    if !known(field.ty.named_type()) {
+        diagnostics.push(diagnostic(
+            Severity::Error,
+            format!(
+                "Unknown type `{}` referenced by field `{}.{}`",
+                field.ty.named_type(),
+                owner,
+                field.name
+            ),
+            field.pos,
+            field.end,
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for arg in &field.args {
+        if !seen.insert(arg.name.clone()) {
+            diagnostics.push(diagnostic(
+                Severity::Error,
+                format!("Duplicate argument `{}` on `{}.{}`", arg.name, owner, field.name),
+                arg.pos,
+                arg.pos,
+            ));
+        }
+        if !known(arg.ty.named_type()) {
+            diagnostics.push(diagnostic(
+                Severity::Error,
+                format!(
+                    "Unknown type `{}` referenced by argument `{}` of `{}.{}`",
+                    arg.ty.named_type(),
+                    arg.name,
+                    owner,
+                    field.name
+                ),
+                arg.pos,
+                arg.pos,
+            ));
+        } else if !input_type(arg.ty.named_type()) {
+            diagnostics.push(diagnostic(
+                Severity::Error,
+                format!(
+                    "Argument `{}` of `{}.{}` must use an input type, found `{}`",
+                    arg.name,
+                    owner,
+                    field.name,
+                    arg.ty.named_type()
+                ),
+                arg.pos,
+                arg.pos,
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graphql::parser::parse_sdl;
+
+    fn schema(source: &str) -> Schema {
+        let document = parse_sdl(source).expect("parses");
+        let (schema, mut diagnostics) = Schema::from_doc(document);
+        diagnostics.extend(validate(&schema));
+        assert!(diagnostics.is_empty(), "unexpected diagnostics: {diagnostics:?}");
+        schema
+    }
+
+    #[test]
+    fn resolves_implicit_and_explicit_roots() {
+        let implicit = schema("type Query { hello: String } type Mutation { set: Boolean }");
+        assert_eq!(implicit.query.as_deref(), Some("Query"));
+        assert_eq!(implicit.mutation.as_deref(), Some("Mutation"));
+        assert_eq!(implicit.subscription, None);
+        let explicit = schema("schema { query: Root } type Root { hello: String }");
+        assert_eq!(explicit.query.as_deref(), Some("Root"));
+        assert_eq!(explicit.root_types().len(), 1);
+    }
+
+    #[test]
+    fn merges_extensions() {
+        let document = parse_sdl("type Query { a: String } extend type Query { b: Int }")
+            .expect("parses");
+        let (schema, diagnostics) = Schema::from_doc(document);
+        assert!(diagnostics.is_empty());
+        let fields = schema.types["Query"].kind.fields();
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[1].name, "b");
+    }
+
+    #[test]
+    fn validates_unknown_types_and_duplicates() {
+        let document = parse_sdl(
+            "type Query { a: Missing b: String b: Int }\nunion U = Query | Nope\nenum E {}\ntype Dup { x: String }\ntype Dup { y: String }",
+        )
+        .expect("parses");
+        let (schema, mut diagnostics) = Schema::from_doc(document);
+        diagnostics.extend(validate(&schema));
+        let messages = diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>();
+        assert!(messages.iter().any(|message| message.contains("Unknown type `Missing`")));
+        assert!(messages.iter().any(|message| message.contains("Duplicate field `b`")));
+        assert!(messages.iter().any(|message| message.contains("unknown type `Nope`")));
+        assert!(messages.iter().any(|message| message.contains("Enum `E` must define")));
+        assert!(messages.iter().any(|message| message.contains("Duplicate type definition `Dup`")));
+    }
+
+    #[test]
+    fn reads_servers_from_comments() {
+        let schema = schema(
+            "# @server https://api.example.com/graphql\ntype Query { hello: String }",
+        );
+        assert_eq!(schema.servers, vec!["https://api.example.com/graphql"]);
+    }
+
+    #[test]
+    fn converts_introspection_results() {
+        let value: Value = serde_json::from_str(
+            r#"{
+              "__schema": {
+                "queryType": { "name": "Query" },
+                "mutationType": null,
+                "subscriptionType": null,
+                "types": [
+                  { "kind": "OBJECT", "name": "Query", "fields": [
+                    { "name": "hello", "args": [], "type": { "kind": "SCALAR", "name": "String" } }
+                  ] },
+                  { "kind": "SCALAR", "name": "String" },
+                  { "kind": "ENUM", "name": "Color", "enumValues": [ { "name": "RED" } ] }
+                ]
+              }
+            }"#,
+        )
+        .unwrap();
+        let (schema, diagnostics) = Schema::from_introspection(&value).expect("converts");
+        assert!(diagnostics.is_empty());
+        assert_eq!(schema.query.as_deref(), Some("Query"));
+        assert!(schema.types.contains_key("Query"));
+        assert!(schema.types.contains_key("Color"));
+        assert!(!schema.types.contains_key("String"));
+        let sdl = schema.to_sdl();
+        assert!(sdl.contains("type Query"));
+        assert!(sdl.contains("enum Color"));
+    }
+
+    #[test]
+    fn prints_round_trippable_sdl() {
+        let original = schema(
+            "type Query implements Node { user(id: ID!, limit: Int = 10): User }\ninterface Node { id: ID! }\ntype User { id: ID! name: String }\nunion Search = User\ntype Mutation { set: Boolean }\nenum Role { ADMIN USER }\ninput Filter { name: String }",
+        );
+        let sdl = original.to_sdl();
+        let reparsed = schema(&sdl);
+        assert_eq!(reparsed.types.len(), original.types.len());
+        assert_eq!(reparsed.query, original.query);
+        assert_eq!(reparsed.mutation, original.mutation);
+    }
+}

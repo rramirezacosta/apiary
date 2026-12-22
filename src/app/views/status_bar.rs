@@ -23,10 +23,13 @@ impl Workspace {
             .map(|document| document.vim_engine.summary());
         let vim_insert = vim_summary.as_ref().is_some_and(|summary| summary.insert);
         let vim_visual = vim_summary.as_ref().is_some_and(|summary| summary.visual);
-        let spec_short = self
-            .active()
-            .and_then(|document| document.spec_document.as_ref())
-            .map(|spec| spec.version_label());
+        let spec_short = self.active().and_then(|document| {
+            document
+                .spec_document
+                .as_ref()
+                .map(|spec| spec.version_label())
+                .or(if document.is_graphql { Some("GraphQL") } else { None })
+        });
         let diagnostics_count = self
             .active()
             .map(|document| document.spec_diagnostics.len())

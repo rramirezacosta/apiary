@@ -84,7 +84,13 @@ impl Workspace {
         let spec_version = document
             .and_then(|document| document.spec_document.as_ref())
             .map(|spec| spec.version_label().to_string())
-            .unwrap_or_else(|| ui_text(&self.settings.ui_language, "Not recognized as OpenAPI"));
+            .unwrap_or_else(|| {
+                if document.is_some_and(|document| document.is_graphql) {
+                    "GraphQL".to_string()
+                } else {
+                    ui_text(&self.settings.ui_language, "Not recognized as OpenAPI")
+                }
+            });
         let api_title = api_info
             .as_ref()
             .map(|info| info.title.clone())

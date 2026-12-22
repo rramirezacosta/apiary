@@ -447,6 +447,8 @@ struct Document {
     spec_diagnostics: Vec<spec::Diagnostic>,
     spec_locations: HashMap<String, spec::SourceRange>,
     is_swagger2: bool,
+    /// The active document is a GraphQL schema (SDL or introspection result).
+    is_graphql: bool,
     spec_document: Option<SpecDocument>,
     api_info: Option<ApiInfo>,
     operations: Vec<Operation>,

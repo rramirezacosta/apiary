@@ -213,6 +213,162 @@ impl CompletionProvider for OpenApiCompletionProvider {
     }
 }
 
+pub(crate) struct GraphqlCompletionProvider;
+
+impl CompletionProvider for GraphqlCompletionProvider {
+    fn completions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _trigger: lsp_types::CompletionContext,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Task<anyhow::Result<lsp_types::CompletionResponse>> {
+        Task::ready(Ok(lsp_types::CompletionResponse::Array(
+            compute_graphql_completions(text, offset),
+        )))
+    }
+
+    fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
+        new_text.chars().any(|ch| {
+            ch.is_ascii_alphanumeric() || matches!(ch, ':' | '@' | ' ' | '!' | '[' | ']' | '_')
+        })
+    }
+}
+
+/// GraphQL completions: type names after `:`/`[`/`implements`, directive names
+/// after `@`, and top-level keywords at the start of a line.
+pub(crate) fn compute_graphql_completions(
+    text: &Rope,
+    offset: usize,
+) -> Vec<lsp_types::CompletionItem> {
+    let document = text.to_string();
+    let clamped = offset.min(document.len());
+    let position = text.offset_to_position(clamped);
+    let line_start = text.line_start_offset(position.line as usize);
+    if line_start > clamped {
+        return Vec::new();
+    }
+    let before_cursor = &document[line_start..clamped];
+    let trimmed = before_cursor.trim_start();
+    let prefix = trimmed
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .next_back()
+        .unwrap_or_default();
+    let mut items = Vec::new();
+    let directive_context = trimmed
+        .rfind('@')
+        .is_some_and(|at| !trimmed[at + 1..].contains(char::is_whitespace));
+    let type_context = trimmed
+        .rsplit(['{', '}'])
+        .next()
+        .is_some_and(|tail| tail.contains(':') || tail.trim_end().ends_with("implements"));
+    if directive_context {
+        for name in crate::graphql::declared_directive_names(&document) {
+            if name.starts_with(prefix) {
+                items.push(completion_item(
+                    &name,
+                    lsp_types::CompletionItemKind::FUNCTION,
+                    "GraphQL directive",
+                ));
+            }
+        }
+    } else if type_context {
+        for name in crate::graphql::declared_type_names(&document) {
+            if name.starts_with(prefix) {
+                items.push(completion_item(
+                    &name,
+                    lsp_types::CompletionItemKind::TYPE_PARAMETER,
+                    "GraphQL type",
+                ));
+            }
+        }
+    } else {
+        for keyword in [
+            "type",
+            "interface",
+            "union",
+            "enum",
+            "input",
+            "scalar",
+            "schema",
+            "directive",
+            "extend",
+        ] {
+            if keyword.starts_with(prefix) {
+                items.push(completion_item(
+                    keyword,
+                    lsp_types::CompletionItemKind::KEYWORD,
+                    "GraphQL keyword",
+                ));
+            }
+        }
+    }
+    items
+}
+
+fn completion_item(
+    label: &str,
+    kind: lsp_types::CompletionItemKind,
+    detail: &str,
+) -> lsp_types::CompletionItem {
+    lsp_types::CompletionItem {
+        label: label.to_string(),
+        kind: Some(kind),
+        detail: Some(detail.to_string()),
+        ..Default::default()
+    }
+}
+
+const ACTION_GRAPHQL_INTROSPECTION: &str = "apiary.graphql.introspection_to_sdl";
+
+/// Offers converting an introspection result (JSON or YAML) into SDL.
+pub(crate) struct GraphqlIntrospectionCodeActionProvider;
+
+impl CodeActionProvider for GraphqlIntrospectionCodeActionProvider {
+    fn id(&self) -> SharedString {
+        "apiary-graphql-introspection".into()
+    }
+
+    fn code_actions(
+        &self,
+        state: Entity<EditorState>,
+        _range: std::ops::Range<usize>,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<Vec<lsp_types::CodeAction>>> {
+        let source = state.read(cx).text().to_string();
+        let actions = if crate::graphql::introspection_to_sdl(&source).is_some() {
+            vec![lsp_types::CodeAction {
+                title: "Convert GraphQL introspection result to SDL".to_string(),
+                kind: Some(lsp_types::CodeActionKind::REFACTOR_REWRITE),
+                data: Some(Value::String(ACTION_GRAPHQL_INTROSPECTION.to_string())),
+                ..Default::default()
+            }]
+        } else {
+            Vec::new()
+        };
+        Task::ready(Ok(actions))
+    }
+
+    fn perform_code_action(
+        &self,
+        state: Entity<EditorState>,
+        action: lsp_types::CodeAction,
+        _push_to_history: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<()>> {
+        if action.data.as_ref().and_then(Value::as_str) == Some(ACTION_GRAPHQL_INTROSPECTION) {
+            let source = state.read(cx).text().to_string();
+            if let Some(sdl) = crate::graphql::introspection_to_sdl(&source) {
+                let _ = state.update(cx, |state, cx| state.replace_all(sdl, window, cx));
+            }
+        }
+        Task::ready(Ok(()))
+    }
+}
+
 pub(crate) fn compute_openapi_completions(
     text: &Rope,
     offset: usize,
@@ -1213,8 +1369,26 @@ components:
     }
 
     #[test]
-    fn quick_fix_adds_missing_path_parameter() {
-        let doc = "openapi: 3.1.0\ninfo:\n  title: Pets\n  version: 1.0.0\npaths:\n  /pets/{petId}:\n    get:\n      summary: Get pet\n      responses:\n        '200':\n          description: OK\n";
+    fn completes_graphql_types_directives_and_keywords() {
+        let doc = "type User { id: ID }\ntype Query { user: Us";
+        let rope = super::Rope::from(doc);
+        let items = super::compute_graphql_completions(&rope, doc.len());
+        assert!(items.iter().any(|item| item.label == "User"));
+
+        let directive_doc = "type Query { user: User @dep";
+        let directive_rope = super::Rope::from(directive_doc);
+        let directive_items =
+            super::compute_graphql_completions(&directive_rope, directive_doc.len());
+        assert!(directive_items.iter().any(|item| item.label == "deprecated"));
+
+        let keyword_doc = "typ";
+        let keyword_rope = super::Rope::from(keyword_doc);
+        let keyword_items = super::compute_graphql_completions(&keyword_rope, keyword_doc.len());
+        assert!(keyword_items.iter().any(|item| item.label == "type"));
+    }
+
+    #[test]
+    fn quick_fix_adds_missing_path_parameter() {        let doc = "openapi: 3.1.0\ninfo:\n  title: Pets\n  version: 1.0.0\npaths:\n  /pets/{petId}:\n    get:\n      summary: Get pet\n      responses:\n        '200':\n          description: OK\n";
         let updated = super::add_missing_path_param_to_document(
             doc,
             "yaml",

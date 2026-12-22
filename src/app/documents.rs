@@ -76,8 +76,17 @@ impl Workspace {
                 .folding(true)
                 .default_value(contents);
             state.lsp_mut().definition_provider = Some(Rc::new(OpenApiDefinitionProvider));
-            state.lsp_mut().completion_provider = Some(Rc::new(OpenApiCompletionProvider));
+            if language == crate::graphql::LANGUAGE {
+                state.lsp_mut().completion_provider =
+                    Some(Rc::new(crate::openapi_lsp::GraphqlCompletionProvider));
+            } else {
+                state.lsp_mut().completion_provider = Some(Rc::new(OpenApiCompletionProvider));
+            }
             state.lsp_mut().hover_provider = Some(Rc::new(OpenApiHoverProvider));
+            state
+                .lsp_mut()
+                .code_action_providers
+                .push(Rc::new(crate::openapi_lsp::GraphqlIntrospectionCodeActionProvider));
             state
                 .lsp_mut()
                 .code_action_providers
@@ -129,6 +138,7 @@ impl Workspace {
             spec_diagnostics: Vec::new(),
             spec_locations: HashMap::new(),
             is_swagger2: false,
+            is_graphql: false,
             spec_document: None,
             api_info: None,
             operations: Vec::new(),
@@ -373,11 +383,18 @@ impl Workspace {
         }
         let runtime = self.runtime.clone();
         let workspace = cx.entity();
+        let graphql_document =
+            crate::graphql::should_analyze(&source, format, document.language);
+        document.is_graphql = graphql_document;
         cx.spawn(async move |_, cx| {
             cx.background_executor().timer(Duration::from_millis(350)).await;
             let result = runtime
                 .spawn_blocking(move || {
-                    spec::analyze(&source, format, path.as_deref(), fetch_remote_refs)
+                    if graphql_document {
+                        crate::graphql::analyze(&source, format)
+                    } else {
+                        spec::analyze(&source, format, path.as_deref(), fetch_remote_refs)
+                    }
                 })
                 .await;
             match result {
@@ -470,6 +487,11 @@ impl Workspace {
                 .collect::<Vec<_>>();
             (diagnostics, document.spec_diagnostics.len())
         };
+        let is_graphql = self
+            .documents
+            .iter()
+            .find(|document| document.id == document_id)
+            .is_some_and(|document| document.is_graphql);
         let operation_updates = self
             .documents
             .iter()
@@ -506,7 +528,17 @@ impl Workspace {
             }
         }
         self.set_document_diagnostics(document_id, diagnostics, cx);
-        self.status = if problem_count == 0 {
+        self.status = if is_graphql {
+            if problem_count == 0 {
+                ui_text(&self.settings.ui_language, "GraphQL document is valid")
+            } else {
+                ui_text_with(
+                    &self.settings.ui_language,
+                    "GraphQL validation found {count} problem(s)",
+                    &[("{count}", &problem_count.to_string())],
+                )
+            }
+        } else if problem_count == 0 {
             ui_text(&self.settings.ui_language, "OpenAPI document is valid")
         } else {
             ui_text_with(
