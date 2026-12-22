@@ -105,7 +105,9 @@ When a GraphQL document declares an endpoint, the preview header shows
 endpoint. If the document contains executable operations, the fetched schema is
 attached to it (shown as a **Schema attached** chip) so the operations are
 validated and previewed against it without opening a second tab. Otherwise the
-result opens as a new SDL document.
+result opens as a new SDL document. The **Merge attached schema into document**
+code action writes the attached types back into the editor, preserving existing
+types, operations and comments.
 
 Response checks understand GraphQL: a response containing `errors` is reported
 with each error message, and a response with neither `data` nor `errors` is
@@ -122,5 +124,5 @@ instead of being dropped.
 ## Current limitations
 
 - Input objects and list arguments are edited as JSON text in the argument rows.
-- An attached schema participates in validation, preview and editor completions,
-  but it is not written back to the document.
+- An attached schema participates in validation, preview and editor completions;
+  it is written back only through the merge code action.

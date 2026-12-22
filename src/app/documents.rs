@@ -99,6 +99,11 @@ impl Workspace {
             state.lsp_mut().code_action_providers.push(Rc::new(
                 crate::openapi_lsp::GraphqlIntrospectionCodeActionProvider,
             ));
+            state.lsp_mut().code_action_providers.push(Rc::new(
+                crate::openapi_lsp::GraphqlAttachedSchemaCodeActionProvider {
+                    attached_schema: attached_schema.clone(),
+                },
+            ));
             state
                 .lsp_mut()
                 .code_action_providers

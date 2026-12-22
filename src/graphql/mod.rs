@@ -349,6 +349,52 @@ pub(crate) fn add_persisted_query(body: &str) -> Result<(String, String), String
     Ok((envelope.to_string(), hash))
 }
 
+/// Appends the types (and missing root types/directives) of an attached schema
+/// that the source document does not declare yet. Returns `None` when either
+/// side does not parse or nothing is missing. The original text, including
+/// executable operations and comments, is preserved.
+pub(crate) fn merge_schema_into_source(source: &str, attached: &str) -> Option<String> {
+    let document = parser::parse_sdl(source).ok()?;
+    let (main_schema, _) = schema::Schema::from_doc(document);
+    let attached_document = parser::parse_sdl(attached).ok()?;
+    let (attached_schema, _) = schema::Schema::from_doc(attached_document);
+    let mut missing = schema::Schema::default();
+    for (name, named) in attached_schema.types {
+        if !main_schema.types.contains_key(&name) {
+            missing.types.insert(name, named);
+        }
+    }
+    if main_schema.query.is_none() {
+        missing.query = attached_schema.query;
+    }
+    if main_schema.mutation.is_none() {
+        missing.mutation = attached_schema.mutation;
+    }
+    if main_schema.subscription.is_none() {
+        missing.subscription = attached_schema.subscription;
+    }
+    missing.directives = attached_schema
+        .directives
+        .into_iter()
+        .filter(|directive| {
+            !main_schema
+                .directives
+                .iter()
+                .any(|existing| existing.name == directive.name)
+        })
+        .collect();
+    if missing.types.is_empty()
+        && missing.query.is_none()
+        && missing.mutation.is_none()
+        && missing.subscription.is_none()
+        && missing.directives.is_empty()
+    {
+        return None;
+    }
+    let sdl = missing.to_sdl();
+    Some(format!("{}\n\n{}", source.trim_end(), sdl.trim_end()))
+}
+
 /// Converts an introspection result (JSON or YAML) to SDL.
 pub(crate) fn introspection_to_sdl(source: &str) -> Option<String> {
     let value = crate::formats::parse_document_value(source)?;
@@ -662,6 +708,18 @@ type User {
         assert_eq!(merge_variables(body, "  ").unwrap(), body);
         assert!(merge_variables(body, "{not json").is_err());
         assert_eq!(merge_variables("not json", "{}").unwrap(), "not json");
+    }
+
+    #[test]
+    fn merges_attached_schema_types_into_the_source() {
+        let source = "query { user { id } }";
+        let attached = "type Query { user: User } type User { id: ID! name: String }";
+        let merged = merge_schema_into_source(source, attached).expect("merges");
+        assert!(merged.starts_with(source));
+        assert!(merged.contains("type User"));
+        assert!(merged.contains("name: String"));
+        assert_eq!(merged.matches("type Query").count(), 1);
+        assert!(merge_schema_into_source(&merged, attached).is_none());
     }
 
     #[test]

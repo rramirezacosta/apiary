@@ -396,6 +396,71 @@ impl CodeActionProvider for GraphqlIntrospectionCodeActionProvider {
     }
 }
 
+const ACTION_GRAPHQL_MERGE_ATTACHED: &str = "apiary.graphql.merge_attached_schema";
+
+/// Offers writing a fetched attached schema back into the document.
+pub(crate) struct GraphqlAttachedSchemaCodeActionProvider {
+    pub(crate) attached_schema: std::rc::Rc<std::cell::RefCell<Option<String>>>,
+}
+
+impl CodeActionProvider for GraphqlAttachedSchemaCodeActionProvider {
+    fn id(&self) -> SharedString {
+        "apiary-graphql-attached-schema".into()
+    }
+
+    fn code_actions(
+        &self,
+        state: Entity<EditorState>,
+        _range: std::ops::Range<usize>,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<Vec<lsp_types::CodeAction>>> {
+        let attached = self.attached_schema.borrow().clone();
+        let actions = match attached {
+            Some(attached)
+                if crate::graphql::merge_schema_into_source(
+                    &state.read(cx).text().to_string(),
+                    &attached,
+                )
+                .is_some() =>
+            {
+                vec![lsp_types::CodeAction {
+                    title: "Merge attached schema into document".to_string(),
+                    kind: Some(lsp_types::CodeActionKind::REFACTOR_REWRITE),
+                    data: Some(Value::String(ACTION_GRAPHQL_MERGE_ATTACHED.to_string())),
+                    ..Default::default()
+                }]
+            }
+            _ => Vec::new(),
+        };
+        Task::ready(Ok(actions))
+    }
+
+    fn perform_code_action(
+        &self,
+        state: Entity<EditorState>,
+        action: lsp_types::CodeAction,
+        _push_to_history: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<()>> {
+        if action.data.as_ref().and_then(Value::as_str) == Some(ACTION_GRAPHQL_MERGE_ATTACHED) {
+            let source = state.read(cx).text().to_string();
+            let attached = self.attached_schema.borrow().clone();
+            if let Some(attached) = attached
+                && let Some(merged) = crate::graphql::merge_schema_into_source(&source, &attached)
+            {
+                state.update(cx, |state, cx| {
+                    state.replace_all(merged, window, cx);
+                    state.set_highlighter(crate::graphql::LANGUAGE, cx);
+                });
+                *self.attached_schema.borrow_mut() = None;
+            }
+        }
+        Task::ready(Ok(()))
+    }
+}
+
 pub(crate) fn compute_openapi_completions(
     text: &Rope,
     offset: usize,
