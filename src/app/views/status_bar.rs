@@ -106,6 +106,7 @@ impl Workspace {
                     .h(px(chrome::STATUS_BAR))
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .px_3()
                     .border_t_1()
                     .border_color(cx.theme().status_bar_border)
