@@ -273,6 +273,20 @@ impl Workspace {
                 .default_value(default_scopes)
         });
 
+        let persisted_query_key = format!(
+            "{}::{}",
+            self.documents[document_position]
+                .path
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| self.documents[document_position].title.clone()),
+            operation.path
+        );
+        let remembered_persisted_query = self
+            .settings
+            .persisted_query_hashes
+            .get(&persisted_query_key)
+            .cloned();
         RequestTab {
             id: tab_id,
             document_id,
@@ -294,8 +308,8 @@ impl Workspace {
             body_input,
             variables_input,
             graphql_method: "POST".to_string(),
-            persisted_query: false,
-            persisted_query_hash: None,
+            persisted_query: remembered_persisted_query.is_some(),
+            persisted_query_hash: remembered_persisted_query,
             persisted_query_fallback: None,
             persisted_query_retry: None,
             response_input,
@@ -343,22 +357,31 @@ impl Workspace {
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
-            tab.persisted_query = enabled;
-            tab.persisted_query_hash = if enabled {
-                serde_json::from_str::<serde_json::Value>(&tab.body_input.read(cx).value())
-                    .ok()
-                    .and_then(|envelope| {
-                        envelope
-                            .get("query")
-                            .and_then(serde_json::Value::as_str)
-                            .map(crate::graphql::persisted_query_hash)
-                    })
-            } else {
-                None
-            };
-            cx.notify();
+        let Some(position) = self.request_tabs.iter().position(|tab| tab.id == tab_id) else {
+            return;
+        };
+        let key = self.persisted_query_key(&self.request_tabs[position]);
+        let hash = if enabled {
+            serde_json::from_str::<serde_json::Value>(
+                &self.request_tabs[position].body_input.read(cx).value(),
+            )
+            .ok()
+            .and_then(|envelope| {
+                envelope
+                    .get("query")
+                    .and_then(serde_json::Value::as_str)
+                    .map(crate::graphql::persisted_query_hash)
+            })
+        } else {
+            None
+        };
+        if let Some(hash) = &hash {
+            self.remember_persisted_query(key, hash.clone());
         }
+        let tab = &mut self.request_tabs[position];
+        tab.persisted_query = enabled;
+        tab.persisted_query_hash = hash;
+        cx.notify();
     }
 
     pub(super) fn open_request_tab(
@@ -1458,6 +1481,14 @@ impl Workspace {
                 .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
         {
             extra_headers.push(("Accept".to_string(), "text/event-stream".to_string()));
+        }
+
+        // Remember the persisted-query hash so it survives restarts.
+        if self.request_tabs[tab_position].persisted_query
+            && let Some(hash) = self.request_tabs[tab_position].persisted_query_hash.clone()
+        {
+            let key = self.persisted_query_key(&self.request_tabs[tab_position]);
+            self.remember_persisted_query(key, hash);
         }
 
         // WebSocket subscriptions (`graphql-transport-ws`) bypass the HTTP

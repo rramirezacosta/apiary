@@ -872,6 +872,20 @@ fn format_code_action_is_offered_only_when_it_can_format_an_api_document() {
 }
 
 #[test]
+fn persisted_query_hashes_round_trip_through_settings() {
+    let mut settings = super::AppSettings::default();
+    settings
+        .persisted_query_hashes
+        .insert("api.graphql::/query/user".to_string(), "abc".to_string());
+    let encoded = serde_json::to_vec(&settings).unwrap();
+    let decoded: super::AppSettings = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(
+        decoded.persisted_query_hashes["api.graphql::/query/user"],
+        "abc"
+    );
+}
+
+#[test]
 fn document_drafts_round_trip_without_losing_recovery_content() {
     let draft = super::DocumentDraft {
         path: Some(Path::new("api.yaml").to_path_buf()),

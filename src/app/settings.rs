@@ -139,6 +139,9 @@ pub(crate) struct AppSettings {
     pub environments: Vec<EnvironmentProfile>,
     #[serde(default = "default_active_environment")]
     pub active_environment: String,
+    /// Persisted-query hashes keyed by document label and operation path.
+    #[serde(default)]
+    pub persisted_query_hashes: std::collections::HashMap<String, String>,
     pub preview_width: f32,
     pub problems_panel_height: f32,
 }
@@ -175,6 +178,7 @@ impl Default for AppSettings {
             allow_insecure_localhost_tls: false,
             environments: default_environments(),
             active_environment: default_active_environment(),
+            persisted_query_hashes: std::collections::HashMap::new(),
             preview_width: 500.,
             problems_panel_height: 190.,
         }
@@ -1629,6 +1633,32 @@ impl Workspace {
             .find(|env| env.name == self.settings.active_environment)
             .map(|env| env.variables.clone())
             .unwrap_or_default()
+    }
+
+    /// Stable key for remembering a persisted-query hash across restarts.
+    pub(super) fn persisted_query_key(&self, tab: &RequestTab) -> String {
+        let label = self
+            .documents
+            .iter()
+            .find(|document| document.id == tab.document_id)
+            .map(|document| {
+                document
+                    .path
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| document.title.clone())
+            })
+            .unwrap_or_default();
+        format!("{label}::{}", tab.operation_path)
+    }
+
+    /// Remembers a persisted-query hash in settings so it survives restarts.
+    pub(super) fn remember_persisted_query(&mut self, key: String, hash: String) {
+        if self.settings.persisted_query_hashes.get(&key) == Some(&hash) {
+            return;
+        }
+        self.settings.persisted_query_hashes.insert(key, hash);
+        save_settings(&self.settings);
     }
 
     pub(super) fn set_active_environment(&mut self, name: String, cx: &mut Context<Self>) {

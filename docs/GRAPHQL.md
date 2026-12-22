@@ -93,7 +93,9 @@ multi-operation documents unambiguous.
 The **Persisted** toggle adds `extensions.persistedQuery` (version 1 plus the
 SHA-256 of the query) to the envelope and displays the hash. The first send is
 hash-only; when the server answers `PersistedQueryNotFound`, Apiary retries once
-with the operation text included, and the hash is kept for later sends.
+with the operation text included. Hashes are remembered per document and
+operation in the settings file, so they survive restarts and the toggle is
+restored when the tab is reopened.
 
 File uploads use the GraphQL multipart request convention: write
 `{ "__file": "/path/to/file" }` anywhere in the variables editor (including
