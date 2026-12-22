@@ -204,9 +204,9 @@ impl Workspace {
     ) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
         let workspace_entity = cx.entity();
-        let editor = self
+        let (editor, editor_readonly) = self
             .active()
-            .map(|document| document.editor.clone())
+            .map(|document| (document.editor.clone(), document.reflected))
             .expect("workspace always has at least one document");
         let vim_summary = self
             .settings
@@ -390,6 +390,7 @@ impl Workspace {
                         / 100.,
                 ))
                 .aria_label(ui_text(&ui_language, "Document editor"))
+                .readonly(editor_readonly)
                 .size_full(),
             editor_preset,
             self.settings.vim_mode,

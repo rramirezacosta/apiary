@@ -39,6 +39,7 @@ impl Workspace {
             grpc_client_streaming,
             grpc_stream_open,
             queued_grpc_messages,
+            grpc_deadline_input,
         } = props;
         let background = cx.theme().background;
         let border = cx.theme().border;
@@ -411,6 +412,27 @@ impl Workspace {
                                         false,
                                         cx,
                                     )),
+                            );
+                        }
+                        if let Some(deadline_input) = &grpc_deadline_input {
+                            content = content.child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap_2()
+                                    .px_3()
+                                    .py_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted_foreground)
+                                            .child(ui_text(&ui_language, "Deadline (seconds)")),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(110.))
+                                            .child(Input::new(deadline_input).small()),
+                                    ),
                             );
                         }
                         if grpc_client_streaming {

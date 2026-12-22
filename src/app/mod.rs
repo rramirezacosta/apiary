@@ -601,6 +601,8 @@ struct GrpcTabState {
     received_messages: usize,
     /// Messages staged for the next batch on an open client/bidi stream.
     queued_messages: Vec<String>,
+    /// Per-tab deadline; empty uses the configured request timeout.
+    deadline_input: Entity<InputState>,
 }
 
 struct RequestTab {

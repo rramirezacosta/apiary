@@ -711,5 +711,6 @@
   "Extra directories for resolving imports in .proto files. Separate with commas; press Enter to apply.": "Directorios adicionales para resolver importaciones en archivos .proto. Sepáralos con comas; pulsa Intro para aplicarlos.",
   "Comma-separated include directories": "Directorios de inclusión separados por comas",
   "Proto include paths saved · {paths}": "Rutas de inclusión de Proto guardadas · {paths}",
-  "Proto include paths cleared": "Rutas de inclusión de Proto borradas"
+  "Proto include paths cleared": "Rutas de inclusión de Proto borradas",
+  "Deadline (seconds)": "Plazo (segundos)"
 }

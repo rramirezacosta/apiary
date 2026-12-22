@@ -95,6 +95,11 @@ impl Workspace {
             cx,
             &mut subscriptions,
         );
+        let deadline_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(self.settings.request_timeout_seconds.to_string())
+        });
+        observe_request_input(&deadline_input, cx, &mut subscriptions);
         let grpc = operation.grpc.as_ref().map(|grpc| GrpcTabState {
             method_path: grpc.method_path.clone(),
             input_type: grpc.input_type.clone(),
@@ -104,6 +109,7 @@ impl Workspace {
             sent_messages: 0,
             received_messages: 0,
             queued_messages: Vec::new(),
+            deadline_input,
         });
         let body_example = if let Some(grpc) = &grpc {
             self.documents[document_position]
@@ -1825,6 +1831,24 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Deadline for a gRPC call: the tab's override or the configured timeout.
+    fn grpc_deadline(&self, tab_position: usize, cx: &Context<Self>) -> Duration {
+        let seconds = self.request_tabs[tab_position]
+            .grpc
+            .as_ref()
+            .and_then(|grpc| {
+                grpc.deadline_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            })
+            .filter(|seconds| *seconds > 0)
+            .unwrap_or(self.settings.request_timeout_seconds);
+        Duration::from_secs(seconds)
+    }
+
     /// Records a completed gRPC call in the request history.
     fn record_grpc_history(
         &mut self,
@@ -2070,7 +2094,7 @@ impl Workspace {
             );
             return;
         }
-        let deadline = Duration::from_secs(self.settings.request_timeout_seconds);
+        let deadline = self.grpc_deadline(tab_position, cx);
         let history_method_path = grpc_meta.method_path.clone();
         let history_target = authority.clone();
         let history_metadata = metadata.clone();
@@ -2196,7 +2220,7 @@ impl Workspace {
                 grpc.sent_messages = 1;
             }
         }
-        let deadline = Duration::from_secs(self.settings.request_timeout_seconds);
+        let deadline = self.grpc_deadline(tab_position, cx);
         let request_task = self.runtime.spawn(async move {
             let started = Instant::now();
             let channel = match grpc::connect(&target).await {

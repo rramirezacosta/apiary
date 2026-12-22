@@ -1548,6 +1548,7 @@ impl Workspace {
 
     /// Connects to a gRPC server and opens its reflected services as a browsable document.
     pub(super) fn connect_grpc_target(&mut self, input: String, cx: &mut Context<Self>) {
+        let input = api::substitute_env_vars(&input, &self.active_env_variables());
         let target = match grpc::parse_target(&input) {
             Ok(target) => target,
             Err(error) => {
