@@ -1107,6 +1107,7 @@ impl Workspace {
         } else {
             operation.clone()
         };
+        let is_graphql_subscription = crate::graphql::is_subscription_operation(&operation);
         let env_vars = self.active_env_variables();
         let schemas = api_info
             .as_ref()
@@ -1123,7 +1124,7 @@ impl Workspace {
             auth_mode,
             auth_name,
             bearer_value,
-            extra_headers,
+            mut extra_headers,
         ) = {
             let tab = &mut self.request_tabs[tab_position];
             tab.operation_index = operation_index;
@@ -1251,6 +1252,16 @@ impl Workspace {
                 extra_headers,
             )
         };
+
+        // GraphQL subscriptions are delivered as Server-Sent Events when the
+        // endpoint supports the stream; the response path already handles SSE.
+        if is_graphql_subscription
+            && !extra_headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
+        {
+            extra_headers.push(("Accept".to_string(), "text/event-stream".to_string()));
+        }
 
         let is_multipart = content_type.eq_ignore_ascii_case("multipart/form-data");
         let is_urlencoded = content_type.eq_ignore_ascii_case("application/x-www-form-urlencoded");
@@ -2755,6 +2766,13 @@ impl Workspace {
             if !name.is_empty() {
                 custom_headers.push((name, value));
             }
+        }
+        if crate::graphql::is_subscription_operation(operation)
+            && !custom_headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
+        {
+            custom_headers.push(("Accept".to_string(), "text/event-stream".to_string()));
         }
         let body = api::substitute_env_vars(&tab.body_input.read(cx).value(), &env_vars);
         let auth_name = api::substitute_env_vars(&tab.auth_name_input.read(cx).value(), &env_vars);

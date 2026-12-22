@@ -72,6 +72,14 @@ Edit the query or the variable values, then send. Apiary POSTs the body as
 synthetic preview path. Responses are shown with headers, timing, pretty and raw
 views, and can be copied as cURL or saved to history.
 
+Subscription operations additionally send `Accept: text/event-stream`. When the
+endpoint answers with Server-Sent Events, the response streams into the event
+log and can be canceled like any other SSE request.
+
+When a GraphQL document declares an endpoint, the preview header shows
+**Fetch schema**: it runs the standard introspection query against that endpoint
+and opens the result as a new SDL document.
+
 Response checks understand GraphQL: a response containing `errors` is reported
 with each error message, and a response with neither `data` nor `errors` is
 flagged as invalid.
@@ -86,7 +94,7 @@ instead of being dropped.
 
 ## Current limitations
 
-- Subscriptions are executed over plain HTTP POST; there is no WebSocket
-  transport.
-- Arguments are edited through the generated query and `variables` JSON rather
-  than dedicated form fields.
+- Subscriptions stream over Server-Sent Events when the endpoint supports it;
+  there is no WebSocket (`graphql-transport-ws`) transport.
+- Arguments and variables are edited through the generated query and
+  `variables` JSON rather than dedicated form fields.

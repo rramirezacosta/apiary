@@ -598,6 +598,13 @@ pub fn is_graphql_operation(operation: &crate::api::Operation) -> bool {
             || operation.path.starts_with("/subscription/"))
 }
 
+/// True for operations generated from a GraphQL subscription, which can be
+/// streamed over Server-Sent Events when the endpoint supports it.
+pub fn is_subscription_operation(operation: &crate::api::Operation) -> bool {
+    operation.method.eq_ignore_ascii_case("post")
+        && (operation.path.starts_with("/subscription/") || operation.tag == "Subscription")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -669,6 +676,22 @@ mod tests {
         assert!(query.contains("__typename"));
         assert!(query.contains("... on User"));
         assert!(query.contains("... on Post"));
+    }
+
+    #[test]
+    fn detects_subscription_operations() {
+        let schema = schema("type Query { now: Int } type Subscription { ticks: Int }");
+        let operations = crate::api::operations(&schema.to_openapi());
+        let subscription = operations
+            .iter()
+            .find(|operation| operation.tag == "Subscription")
+            .expect("subscription operation");
+        assert!(is_subscription_operation(subscription));
+        let query = operations
+            .iter()
+            .find(|operation| operation.tag == "Query")
+            .expect("query operation");
+        assert!(!is_subscription_operation(query));
     }
 
     #[test]

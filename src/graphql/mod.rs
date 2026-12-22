@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::spec::{Analysis, Format, Severity};
 
-pub(crate) use openapi::is_graphql_operation;
+pub(crate) use openapi::{is_graphql_operation, is_subscription_operation};
 pub(crate) use parser::Pos;
 
 /// Editor language identifier used for GraphQL SDL documents.
