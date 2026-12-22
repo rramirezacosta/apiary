@@ -537,6 +537,14 @@ pub(crate) fn collect_uploads(
     extract_uploads(variables)
 }
 
+/// Converts a GraphQL schema into an introspection result serialized as JSON
+/// or YAML.
+pub(crate) fn export_schema(source: &str, target: &str) -> Option<String> {
+    let document = parser::parse_sdl(source).ok()?;
+    let (schema, _) = schema::Schema::from_doc(document);
+    crate::formats::serialize_document(&schema.to_introspection(), target)
+}
+
 /// Converts an introspection result (JSON or YAML) to SDL.
 pub(crate) fn introspection_to_sdl(source: &str) -> Option<String> {
     let value = crate::formats::parse_document_value(source)?;
@@ -1141,6 +1149,15 @@ type User {
             assert!(sdl.contains("hello: String"));
         });
         server.join().expect("server");
+    }
+
+    #[test]
+    fn exports_schemas_as_introspection() {
+        let exported = export_schema(SDL, "json").expect("exports");
+        let value: Value = serde_json::from_str(&exported).unwrap();
+        assert!(value["data"]["__schema"]["types"].is_array());
+        assert!(exported.contains("\"User\""));
+        assert!(export_schema(SDL, "yaml").is_some());
     }
 
     #[test]

@@ -602,6 +602,210 @@ impl Schema {
         output.trim_end().to_string() + "\n"
     }
 
+    /// Serializes the schema as a standard introspection result
+    /// (`{ "data": { "__schema": … } }`).
+    pub fn to_introspection(&self) -> Value {
+        let mut types = BUILTIN_SCALARS
+            .iter()
+            .map(|scalar| {
+                serde_json::json!({
+                    "kind": "SCALAR",
+                    "name": scalar,
+                    "description": null,
+                    "fields": null,
+                    "inputFields": null,
+                    "interfaces": null,
+                    "enumValues": null,
+                    "possibleTypes": null,
+                })
+            })
+            .collect::<Vec<_>>();
+        types.extend(
+            self.types
+                .values()
+                .map(|named| self.introspection_type(named)),
+        );
+        serde_json::json!({
+            "data": {
+                "__schema": {
+                    "description": self.description,
+                    "queryType": self.query.as_ref().map(|name| serde_json::json!({ "name": name })),
+                    "mutationType": self.mutation.as_ref().map(|name| serde_json::json!({ "name": name })),
+                    "subscriptionType": self.subscription.as_ref().map(|name| serde_json::json!({ "name": name })),
+                    "types": types,
+                    "directives": self
+                        .directives
+                        .iter()
+                        .map(|directive| {
+                            serde_json::json!({
+                                "name": directive.name,
+                                "description": directive.description,
+                                "locations": directive.locations,
+                                "args": directive
+                                    .args
+                                    .iter()
+                                    .map(|argument| self.input_value_json(argument))
+                                    .collect::<Vec<_>>(),
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                }
+            }
+        })
+    }
+
+    fn introspection_type(&self, named: &NamedType) -> Value {
+        let mut value = serde_json::json!({
+            "kind": "SCALAR",
+            "name": named.name,
+            "description": named.description,
+            "fields": null,
+            "inputFields": null,
+            "interfaces": null,
+            "enumValues": null,
+            "possibleTypes": null,
+        });
+        match &named.kind {
+            NamedKind::Scalar => {}
+            NamedKind::Object { interfaces, fields } => {
+                value["kind"] = serde_json::json!("OBJECT");
+                value["fields"] =
+                    Value::Array(fields.iter().map(|field| self.field_json(field)).collect());
+                value["interfaces"] = Value::Array(
+                    interfaces
+                        .iter()
+                        .map(|name| serde_json::json!({ "kind": "INTERFACE", "name": name }))
+                        .collect(),
+                );
+            }
+            NamedKind::Interface { interfaces, fields } => {
+                value["kind"] = serde_json::json!("INTERFACE");
+                value["fields"] =
+                    Value::Array(fields.iter().map(|field| self.field_json(field)).collect());
+                value["interfaces"] = Value::Array(
+                    interfaces
+                        .iter()
+                        .map(|name| serde_json::json!({ "kind": "INTERFACE", "name": name }))
+                        .collect(),
+                );
+                let implementors = possible_object_types(self, &named.name);
+                if !implementors.is_empty() {
+                    value["possibleTypes"] = Value::Array(
+                        implementors
+                            .into_iter()
+                            .map(|name| serde_json::json!({ "kind": "OBJECT", "name": name }))
+                            .collect(),
+                    );
+                }
+            }
+            NamedKind::Union { members } => {
+                value["kind"] = serde_json::json!("UNION");
+                value["possibleTypes"] = Value::Array(
+                    members
+                        .iter()
+                        .map(|name| serde_json::json!({ "kind": "OBJECT", "name": name }))
+                        .collect(),
+                );
+            }
+            NamedKind::Enum { values } => {
+                value["kind"] = serde_json::json!("ENUM");
+                value["enumValues"] = Value::Array(
+                    values
+                        .iter()
+                        .map(|entry| {
+                            serde_json::json!({
+                                "name": entry.name,
+                                "description": entry.description,
+                                "isDeprecated": false,
+                                "deprecationReason": null,
+                            })
+                        })
+                        .collect(),
+                );
+            }
+            NamedKind::InputObject { fields } => {
+                value["kind"] = serde_json::json!("INPUT_OBJECT");
+                value["inputFields"] = Value::Array(
+                    fields
+                        .iter()
+                        .map(|field| self.input_value_json(field))
+                        .collect(),
+                );
+            }
+        }
+        value
+    }
+
+    fn field_json(&self, field: &FieldDef) -> Value {
+        let deprecated = field
+            .directives
+            .iter()
+            .find(|directive| directive.name == "deprecated");
+        serde_json::json!({
+            "name": field.name,
+            "description": field.description,
+            "args": field
+                .args
+                .iter()
+                .map(|argument| self.input_value_json(argument))
+                .collect::<Vec<_>>(),
+            "type": self.type_ref_json(&field.ty),
+            "isDeprecated": deprecated.is_some(),
+            "deprecationReason": deprecated
+                .and_then(|directive| {
+                    directive
+                        .args
+                        .iter()
+                        .find(|(name, _)| name == "reason")
+                        .map(|(_, value)| value.trim_matches('"').to_string())
+                }),
+        })
+    }
+
+    fn input_value_json(&self, value: &InputValueDef) -> Value {
+        serde_json::json!({
+            "name": value.name,
+            "description": value.description,
+            "type": self.type_ref_json(&value.ty),
+            "defaultValue": value.default,
+        })
+    }
+
+    fn type_ref_json(&self, ty: &TypeRef) -> Value {
+        match ty {
+            TypeRef::NonNull(inner) => serde_json::json!({
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": self.type_ref_json(inner),
+            }),
+            TypeRef::List(inner) => serde_json::json!({
+                "kind": "LIST",
+                "name": null,
+                "ofType": self.type_ref_json(inner),
+            }),
+            TypeRef::Named(name) => serde_json::json!({
+                "kind": self.kind_label(name),
+                "name": name,
+                "ofType": null,
+            }),
+        }
+    }
+
+    fn kind_label(&self, name: &str) -> &'static str {
+        if is_builtin_scalar(name) {
+            return "SCALAR";
+        }
+        match self.types.get(name).map(|named| &named.kind) {
+            Some(NamedKind::Scalar) => "SCALAR",
+            Some(NamedKind::Object { .. }) => "OBJECT",
+            Some(NamedKind::Interface { .. }) => "INTERFACE",
+            Some(NamedKind::Union { .. }) => "UNION",
+            Some(NamedKind::Enum { .. }) => "ENUM",
+            Some(NamedKind::InputObject { .. }) => "INPUT_OBJECT",
+            None => "SCALAR",
+        }
+    }
+
     pub fn locations(&self) -> std::collections::HashMap<String, SourceRange> {
         let mut locations = std::collections::HashMap::new();
         for named in self.types.values() {
@@ -1943,6 +2147,25 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["User"]
         );
+    }
+
+    #[test]
+    fn exports_introspection_results() {
+        let original = schema(
+            "type Query { user(id: ID!): User } type User implements Node { id: ID! name: String } interface Node { id: ID! } enum Role { ADMIN } input Filter { name: String } union Search = User type Mutation { create(input: Filter!): User }",
+        );
+        let introspection = original.to_introspection();
+        let (round_tripped, diagnostics) =
+            Schema::from_introspection(&introspection).expect("round trips");
+        assert!(diagnostics.is_empty());
+        assert_eq!(round_tripped.query, original.query);
+        assert_eq!(round_tripped.mutation, original.mutation);
+        assert!(round_tripped.types.contains_key("User"));
+        assert!(round_tripped.types.contains_key("Role"));
+        assert_eq!(round_tripped.interface_implementors["Node"], vec!["User"]);
+        let sdl = round_tripped.to_sdl();
+        assert!(sdl.contains("type User"));
+        assert!(sdl.contains("name: String"));
     }
 
     #[test]

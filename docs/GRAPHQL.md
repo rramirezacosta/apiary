@@ -125,6 +125,9 @@ replaced by the equivalent SDL schema. Formatting an SDL document normalizes it
 through the same printer; comments are collected at the top of the document
 instead of being dropped.
 
+Exporting an SDL document as JSON or YAML writes a standard introspection
+result (`data.__schema`), which other GraphQL tooling can consume.
+
 ## Current limitations
 
 - List arguments expand into indexed item rows (with add, remove and reorder

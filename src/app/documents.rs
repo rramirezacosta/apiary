@@ -1441,7 +1441,12 @@ impl Workspace {
             return;
         };
         let source = document.editor.read(cx).value().to_string();
-        let Some(contents) = convert_document(&source, target) else {
+        let contents = if document.language == crate::graphql::LANGUAGE {
+            crate::graphql::export_schema(&source, target)
+        } else {
+            convert_document(&source, target)
+        };
+        let Some(contents) = contents else {
             self.status = ui_text_with(
                 &self.settings.ui_language,
                 "Cannot export invalid {language} as {target}",
