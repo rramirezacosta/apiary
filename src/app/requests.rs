@@ -101,6 +101,9 @@ impl Workspace {
             output_type: grpc.output_type.clone(),
             streaming_label: grpc.streaming_label.clone(),
             outcome: None,
+            outgoing: None,
+            sent_messages: 0,
+            received_messages: 0,
         });
         let body_example = if let Some(grpc) = &grpc {
             self.documents[document_position]
@@ -1902,6 +1905,26 @@ impl Workspace {
             }
         };
 
+        // A client/bidi stream that is already open accepts more messages.
+        if let Some(sender) = self.request_tabs[tab_position]
+            .grpc
+            .as_ref()
+            .and_then(|grpc| grpc.outgoing.clone())
+        {
+            let tab = &mut self.request_tabs[tab_position];
+            if sender.send(message).is_ok() {
+                if let Some(grpc) = tab.grpc.as_mut() {
+                    grpc.sent_messages += 1;
+                    let count = grpc.sent_messages;
+                    tab.request_result.push_str(&format!("\n\n→ sent message {count}"));
+                }
+            } else if let Some(grpc) = tab.grpc.as_mut() {
+                grpc.outgoing = None;
+            }
+            cx.notify();
+            return;
+        }
+
         let target = match grpc::parse_target(&server_text) {
             Ok(target) => target,
             Err(error) => {
@@ -1939,10 +1962,20 @@ impl Workspace {
             _ => {}
         }
 
+        let client_streaming = method.is_client_streaming();
+        let server_streaming = method.is_server_streaming();
+        let method_is_streaming = client_streaming || server_streaming;
         let generation = {
             let tab = &mut self.request_tabs[tab_position];
             tab.request_validation_message.clear();
-            tab.request_result = ui_text(&self.settings.ui_language, "Waiting for server response…");
+            tab.request_result = ui_text(
+                &self.settings.ui_language,
+                if method_is_streaming {
+                    "Starting gRPC stream…"
+                } else {
+                    "Waiting for server response…"
+                },
+            );
             tab.raw_response_body.clear();
             tab.json_tree_state.clear();
             tab.contract_report = None;
@@ -1950,6 +1983,11 @@ impl Workspace {
             tab.request_generation += 1;
             if let Some(old_task) = tab.active_request.take() {
                 old_task.abort();
+            }
+            if let Some(grpc) = tab.grpc.as_mut() {
+                grpc.outgoing = None;
+                grpc.received_messages = 0;
+                grpc.outcome = None;
             }
             tab.request_generation
         };
@@ -1959,6 +1997,21 @@ impl Workspace {
             "Sending gRPC request to {target}…",
             &[("{target}", &authority)],
         );
+        if method_is_streaming {
+            self.start_grpc_stream(
+                tab_id,
+                tab_position,
+                method,
+                message,
+                target,
+                metadata,
+                generation,
+                client_streaming,
+                server_streaming,
+                cx,
+            );
+            return;
+        }
         let deadline = Duration::from_secs(self.settings.request_timeout_seconds);
         let (tx, mut rx) =
             tokio::sync::mpsc::unbounded_channel::<Result<grpc::GrpcOutcome, String>>();
@@ -2039,12 +2092,200 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Starts a streaming gRPC call and forwards messages into the request tab.
+    #[allow(clippy::too_many_arguments)]
+    fn start_grpc_stream(
+        &mut self,
+        tab_id: u64,
+        tab_position: usize,
+        method: prost_reflect::MethodDescriptor,
+        message: prost_reflect::DynamicMessage,
+        target: grpc::GrpcTarget,
+        metadata: Vec<(String, String)>,
+        generation: u64,
+        client_streaming: bool,
+        server_streaming: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<GrpcStreamUpdate>();
+        let (out_tx, out_rx) =
+            tokio::sync::mpsc::unbounded_channel::<prost_reflect::DynamicMessage>();
+        if client_streaming {
+            let _ = out_tx.send(message.clone());
+            if let Some(grpc) = self.request_tabs[tab_position].grpc.as_mut() {
+                grpc.outgoing = Some(out_tx);
+                grpc.sent_messages = 1;
+            }
+        }
+        let deadline = Duration::from_secs(self.settings.request_timeout_seconds);
+        let request_task = self.runtime.spawn(async move {
+            let started = Instant::now();
+            let channel = match grpc::connect(&target).await {
+                Ok(channel) => channel,
+                Err(error) => {
+                    let _ = tx.send(GrpcStreamUpdate::Finished {
+                        error: Some(error),
+                        elapsed: started.elapsed(),
+                    });
+                    return;
+                }
+            };
+            if client_streaming {
+                let outgoing = tokio_stream::wrappers::UnboundedReceiverStream::new(out_rx);
+                if server_streaming {
+                    match grpc::call_streaming(
+                        channel,
+                        method,
+                        outgoing,
+                        metadata,
+                        Some(deadline),
+                    )
+                    .await
+                    {
+                        Ok(stream) => forward_grpc_stream(stream, tx, started).await,
+                        Err(error) => {
+                            let _ = tx.send(GrpcStreamUpdate::Finished {
+                                error: Some(error),
+                                elapsed: started.elapsed(),
+                            });
+                        }
+                    }
+                } else {
+                    match grpc::call_client_streaming(
+                        channel,
+                        method,
+                        outgoing,
+                        metadata,
+                        Some(deadline),
+                    )
+                    .await
+                    {
+                        Ok(message) => {
+                            let _ = tx.send(GrpcStreamUpdate::Message(message));
+                            let _ = tx.send(GrpcStreamUpdate::Finished {
+                                error: None,
+                                elapsed: started.elapsed(),
+                            });
+                        }
+                        Err(error) => {
+                            let _ = tx.send(GrpcStreamUpdate::Finished {
+                                error: Some(error),
+                                elapsed: started.elapsed(),
+                            });
+                        }
+                    }
+                }
+            } else {
+                match grpc::call_server_streaming(
+                    channel,
+                    method,
+                    message,
+                    metadata,
+                    Some(deadline),
+                )
+                .await
+                {
+                    Ok(stream) => forward_grpc_stream(stream, tx, started).await,
+                    Err(error) => {
+                        let _ = tx.send(GrpcStreamUpdate::Finished {
+                            error: Some(error),
+                            elapsed: started.elapsed(),
+                        });
+                    }
+                }
+            }
+        });
+        self.request_tabs[tab_position].active_request = Some(request_task);
+
+        let workspace = cx.entity();
+        cx.spawn(async move |_, cx| {
+            while let Some(update) = rx.recv().await {
+                let updated = workspace.update(cx, |workspace, cx| {
+                    let Some(tab) = workspace.request_tabs.iter_mut().find(|tab| {
+                        tab.id == tab_id && tab.request_generation == generation
+                    }) else {
+                        return false;
+                    };
+                    match update {
+                        GrpcStreamUpdate::Message(message) => {
+                            let json = proto::message_to_json(&message).unwrap_or_else(|error| {
+                                format!("<could not render message: {error}>")
+                            });
+                            tab.raw_response_body.push_str(&json);
+                            tab.raw_response_body.push_str("\n\n");
+                            let received = if let Some(grpc) = tab.grpc.as_mut() {
+                                grpc.received_messages += 1;
+                                grpc.received_messages
+                            } else {
+                                0
+                            };
+                            tab.request_result = format!(
+                                "GRPC stream · {received} message(s) received\n\n{}",
+                                tab.raw_response_body.trim_end()
+                            );
+                        }
+                        GrpcStreamUpdate::Finished { error, elapsed } => {
+                            tab.active_request = None;
+                            if let Some(grpc) = tab.grpc.as_mut() {
+                                grpc.outgoing = None;
+                            }
+                            match error {
+                                Some(error) => {
+                                    tab.request_result.push_str(&format!(
+                                        "\n\nStream ended after {} ms: {error}",
+                                        elapsed.as_millis()
+                                    ));
+                                    workspace.status = ui_text_with(
+                                        &workspace.settings.ui_language,
+                                        "gRPC stream ended: {error}",
+                                        &[("{error}", &error)],
+                                    );
+                                }
+                                None => {
+                                    tab.request_result.push_str(&format!(
+                                        "\n\nStream completed in {} ms",
+                                        elapsed.as_millis()
+                                    ));
+                                    workspace.status = ui_text(
+                                        &workspace.settings.ui_language,
+                                        "gRPC stream completed",
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    cx.notify();
+                    true
+                });
+                if !updated {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Ends the request side of an open client/bidi stream so the server can finish.
+    pub(super) fn complete_grpc_stream(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+            if let Some(grpc) = tab.grpc.as_mut() {
+                grpc.outgoing = None;
+            }
+            tab.request_result.push_str("\n\n→ stream input completed");
+        }
+        cx.notify();
+    }
+
     pub(super) fn cancel_request_tab(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
             && let Some(task) = tab.active_request.take()
         {
             task.abort();
             tab.request_generation += 1;
+            if let Some(grpc) = tab.grpc.as_mut() {
+                grpc.outgoing = None;
+            }
             if tab.sse_streaming {
                 tab.sse_streaming = false;
                 let count = tab.sse_events.len();
@@ -2541,6 +2782,46 @@ impl Workspace {
             self.request_result = "Request canceled".to_string();
             self.status = "Request canceled".to_string();
             cx.notify();
+        }
+    }
+}
+
+/// Updates forwarded from a streaming gRPC call to the request tab.
+enum GrpcStreamUpdate {
+    Message(prost_reflect::DynamicMessage),
+    Finished {
+        error: Option<String>,
+        elapsed: Duration,
+    },
+}
+
+/// Drains a decoded response stream into the tab's update channel.
+async fn forward_grpc_stream(
+    mut stream: tonic::Streaming<prost_reflect::DynamicMessage>,
+    tx: tokio::sync::mpsc::UnboundedSender<GrpcStreamUpdate>,
+    started: Instant,
+) {
+    loop {
+        match stream.message().await {
+            Ok(Some(message)) => {
+                if tx.send(GrpcStreamUpdate::Message(message)).is_err() {
+                    return;
+                }
+            }
+            Ok(None) => {
+                let _ = tx.send(GrpcStreamUpdate::Finished {
+                    error: None,
+                    elapsed: started.elapsed(),
+                });
+                return;
+            }
+            Err(status) => {
+                let _ = tx.send(GrpcStreamUpdate::Finished {
+                    error: Some(format!("{:?}: {}", status.code(), status.message())),
+                    elapsed: started.elapsed(),
+                });
+                return;
+            }
         }
     }
 }

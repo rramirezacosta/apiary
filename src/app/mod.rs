@@ -593,6 +593,10 @@ struct GrpcTabState {
     output_type: String,
     streaming_label: String,
     outcome: Option<crate::grpc::GrpcOutcome>,
+    /// Outgoing sender while a client/bidi stream is open.
+    outgoing: Option<tokio::sync::mpsc::UnboundedSender<prost_reflect::DynamicMessage>>,
+    sent_messages: usize,
+    received_messages: usize,
 }
 
 struct RequestTab {

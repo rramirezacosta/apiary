@@ -238,6 +238,7 @@ impl Workspace {
                 tab_snippets,
                 param_views,
                 header_rows,
+                stream_open,
             ) = {
                 let tab = self
                     .request_tabs
@@ -359,6 +360,9 @@ impl Workspace {
                     tab.request_snippets.clone(),
                     param_views,
                     header_rows,
+                    tab.grpc
+                        .as_ref()
+                        .is_some_and(|grpc| grpc.outgoing.is_some()),
                 )
             };
             let (tab_raw_body, editing_server_url, allow_adhoc_body, is_sse, sse_streaming, sse_events, sse_truncated, form_rows) = self
@@ -406,10 +410,12 @@ impl Workspace {
             let accent = cx.theme().blue;
             let faint = cx.theme().muted_foreground;
             let mono_font = cx.theme().mono_font_family.clone();
-            let pending = tab_pending
+            let in_flight = tab_pending
                 || (self.active_request.is_some()
                     && self.active_request_document == Some(document_id)
                     && self.active_request_operation == Some(operation_index));
+            // An open client/bidi stream keeps accepting messages, so Send stays enabled.
+            let pending = in_flight && !stream_open;
             let result_for_tab = self.request_result_document == Some(document_id)
                 && self.request_result_operation == Some(operation_index);
             let result_text = if !tab_result_text.is_empty() {
@@ -914,7 +920,16 @@ impl Workspace {
                             this.send_request_tab(tab_id, window, cx);
                         })),
                 )
-                .when(pending, |this| {
+                .when(stream_open, |this| {
+                    this.child(
+                        Button::new(format!("request-tab-complete-stream-{tab_id}"))
+                            .label(ui_text(&ui_language, "Complete stream"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.complete_grpc_stream(tab_id, cx);
+                            })),
+                    )
+                })
+                .when(in_flight, |this| {
                     this.child(
                         Button::new(format!("request-tab-cancel-{tab_id}"))
                             .label(ui_text(&ui_language, "Cancel Request"))
