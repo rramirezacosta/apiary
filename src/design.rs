@@ -34,13 +34,33 @@ pub(crate) mod text {
 /// Window chrome sizes, in logical pixels.
 pub(crate) mod chrome {
     /// Tab / title strip at the top of the window.
+    ///
+    /// Windows uses its native caption height; other platforms keep the
+    /// roomier strip that fits the rounded tab pills.
+    #[cfg(target_os = "windows")]
+    pub const TAB_BAR: f32 = 32.;
+    /// Tab / title strip at the top of the window.
+    #[cfg(not(target_os = "windows"))]
     pub const TAB_BAR: f32 = 38.;
     /// Height of an individual tab pill inside the tab strip.
     pub const TAB: f32 = 28.;
     /// Status bar at the bottom of the window.
     pub const STATUS_BAR: f32 = 26.;
-    /// Square icon buttons in the title bar (window controls).
-    pub const WINDOW_CONTROL: f32 = 28.;
+    /// Width of a window control button (minimize / maximize / close).
+    ///
+    /// Matches the Windows caption button width on Windows and stays square
+    /// elsewhere.
+    #[cfg(target_os = "windows")]
+    pub const WINDOW_CONTROL_WIDTH: f32 = 46.;
+    /// Width of a window control button (minimize / maximize / close).
+    #[cfg(not(target_os = "windows"))]
+    pub const WINDOW_CONTROL_WIDTH: f32 = 28.;
+    /// Height of a window control button (minimize / maximize / close).
+    #[cfg(target_os = "windows")]
+    pub const WINDOW_CONTROL_HEIGHT: f32 = 32.;
+    /// Height of a window control button (minimize / maximize / close).
+    #[cfg(not(target_os = "windows"))]
+    pub const WINDOW_CONTROL_HEIGHT: f32 = 28.;
     /// Height of compact toolbar buttons and inputs.
     pub const CONTROL: f32 = 26.;
     /// Width of the drag region between tabs and window controls.
@@ -51,7 +71,13 @@ pub(crate) mod chrome {
 pub(crate) mod radius {
     /// Floating chips and the preview toggle.
     pub const FLOATING: f32 = 8.;
-    /// Half of `chrome::WINDOW_CONTROL`, for circular window buttons.
+    /// Corner radius of window control buttons: square like the native
+    /// Windows caption buttons, circular elsewhere.
+    #[cfg(target_os = "windows")]
+    pub const WINDOW_CONTROL: f32 = 0.;
+    /// Corner radius of window control buttons: half of
+    /// `chrome::WINDOW_CONTROL_HEIGHT`, for circular window buttons.
+    #[cfg(not(target_os = "windows"))]
     pub const WINDOW_CONTROL: f32 = 14.;
 }
 

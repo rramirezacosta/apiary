@@ -55,6 +55,8 @@ impl Workspace {
         let window_controls = h_flex()
             .items_center()
             .gap_1()
+            // Native Windows caption buttons sit edge to edge.
+            .when(cfg!(target_os = "windows"), |this| this.gap_0())
             .children(
                 effective_window_controls
                     .order
@@ -67,8 +69,8 @@ impl Workspace {
                                     .icon(assets::IconName::WindowMinimize)
                                     .ghost()
                                     .small()
-                                    .w(px(chrome::WINDOW_CONTROL))
-                                    .h(px(chrome::WINDOW_CONTROL))
+                                    .w(px(chrome::WINDOW_CONTROL_WIDTH))
+                                    .h(px(chrome::WINDOW_CONTROL_HEIGHT))
                                     .rounded(px(crate::design::radius::WINDOW_CONTROL))
                                     .accessibility_label(ui_text(&ui_language, "Minimize window"))
                                     .tooltip(ui_text(&ui_language, "Minimize"))
@@ -86,8 +88,8 @@ impl Workspace {
                                     })
                                     .ghost()
                                     .small()
-                                    .w(px(chrome::WINDOW_CONTROL))
-                                    .h(px(chrome::WINDOW_CONTROL))
+                                    .w(px(chrome::WINDOW_CONTROL_WIDTH))
+                                    .h(px(chrome::WINDOW_CONTROL_HEIGHT))
                                     .rounded(px(crate::design::radius::WINDOW_CONTROL))
                                     .accessibility_label(if is_maximized {
                                         ui_text(&ui_language, "Restore window")
@@ -106,8 +108,8 @@ impl Workspace {
                             .icon(assets::IconName::WindowClose)
                             .ghost()
                             .small()
-                            .w(px(chrome::WINDOW_CONTROL))
-                            .h(px(chrome::WINDOW_CONTROL))
+                            .w(px(chrome::WINDOW_CONTROL_WIDTH))
+                            .h(px(chrome::WINDOW_CONTROL_HEIGHT))
                             .rounded(px(crate::design::radius::WINDOW_CONTROL))
                             .accessibility_label(ui_text(&ui_language, "Close window"))
                             .tooltip(ui_text(&ui_language, "Close window"))
@@ -635,6 +637,14 @@ impl Workspace {
             .justify_between()
             .gap_0()
             .px_2()
+            // Native Windows caption buttons sit flush against the window edge.
+            .when(cfg!(target_os = "windows"), |this| {
+                if controls_on_left {
+                    this.pl_0()
+                } else {
+                    this.pr_0()
+                }
+            })
             .border_b_1()
             .border_color(tab_border)
             .bg(cx.theme().tab_bar)
