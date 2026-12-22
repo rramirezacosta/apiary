@@ -20,6 +20,7 @@ impl Workspace {
             server_var_inputs,
             body_input,
             variables_input,
+            graphql_method,
             auth_name_input,
             bearer_input,
             oauth_token_url_input,
@@ -308,6 +309,52 @@ impl Workspace {
                             );
                     if operation.grpc.is_none() {
                         content = content.child(div().w_full().px_3().child(content_selector));
+                    }
+                    if variables_input.is_some() {
+                        let post_selected = graphql_method.eq_ignore_ascii_case("post");
+                        let get_selected = graphql_method.eq_ignore_ascii_case("get");
+                        let post_workspace = workspace.clone();
+                        let get_workspace = workspace.clone();
+                        content = content.child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_1()
+                                .px_3()
+                                .child(pane_tab(
+                                    format!("graphql-method-post-{tab_id}"),
+                                    "POST".to_string(),
+                                    post_selected,
+                                    cx.theme(),
+                                    move |_, cx| {
+                                        post_workspace.update(cx, |this, cx| {
+                                            this.set_graphql_method(tab_id, "POST", cx)
+                                        });
+                                    },
+                                ))
+                                .child(pane_tab(
+                                    format!("graphql-method-get-{tab_id}"),
+                                    "GET".to_string(),
+                                    get_selected,
+                                    cx.theme(),
+                                    move |_, cx| {
+                                        get_workspace.update(cx, |this, cx| {
+                                            this.set_graphql_method(tab_id, "GET", cx)
+                                        });
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(muted_foreground)
+                                        .child(ui_text(
+                                            &ui_language,
+                                            "GET moves the query, variables, operation name and extensions into the URL",
+                                        )),
+                                ),
+                        );
                     }
 
                     if is_multipart || is_urlencoded {

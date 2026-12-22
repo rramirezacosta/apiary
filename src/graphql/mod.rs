@@ -234,6 +234,35 @@ pub(crate) fn merge_argument_values(body: &str, parameter_values: &str) -> Strin
     }
 }
 
+/// Converts a GraphQL JSON envelope into a GET URL: `query`, `operationName`,
+/// `variables` and `extensions` (used by persisted queries) become query
+/// parameters.
+pub(crate) fn get_request_url(server: &str, body: &str) -> Result<String, String> {
+    let envelope = serde_json::from_str::<Value>(body)
+        .map_err(|error| format!("The request body must be a JSON object: {error}"))?;
+    let object = envelope
+        .as_object()
+        .ok_or_else(|| "The request body must be a JSON object".to_string())?;
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    for key in ["query", "operationName", "variables", "extensions"] {
+        let Some(value) = object.get(key) else {
+            continue;
+        };
+        let text = match value {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        serializer.append_pair(key, &text);
+    }
+    let query = serializer.finish();
+    if query.is_empty() {
+        return Err("The request body has no GraphQL fields to send".to_string());
+    }
+    let base = server.trim_end_matches(['?', '&']);
+    let separator = if base.contains('?') { '&' } else { '?' };
+    Ok(format!("{base}{separator}{query}"))
+}
+
 /// Converts an introspection result (JSON or YAML) to SDL.
 pub(crate) fn introspection_to_sdl(source: &str) -> Option<String> {
     let value = crate::formats::parse_document_value(source)?;
@@ -560,6 +589,30 @@ type User {
         assert_eq!(
             merge_argument_values("not json", r#"{"argument.id":1}"#),
             "not json"
+        );
+    }
+
+    #[test]
+    fn builds_get_urls_from_the_envelope() {
+        let url = get_request_url(
+            "https://api.test/graphql",
+            r#"{"query":"{ hello }","operationName":"Hello","variables":{"id":1},"extensions":{"persistedQuery":{"version":1,"sha256Hash":"abc"}}}"#,
+        )
+        .expect("url");
+        assert!(url.starts_with("https://api.test/graphql?query="));
+        assert!(url.contains("operationName=Hello"));
+        assert!(url.contains("variables="));
+        assert!(url.contains("extensions="));
+        let with_query =
+            get_request_url("https://api.test/graphql?key=1", r#"{"query":"{ x }"}"#).expect("url");
+        assert!(with_query.starts_with("https://api.test/graphql?key=1&query="));
+        assert!(get_request_url("https://api.test/graphql", "{}").is_err());
+        assert!(
+            get_request_url(
+                "https://api.test/graphql",
+                r#"{"extensions":{"persistedQuery":{"version":1,"sha256Hash":"abc"}}}"#
+            )
+            .is_ok()
         );
     }
 

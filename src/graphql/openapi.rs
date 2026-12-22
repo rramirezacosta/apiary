@@ -69,7 +69,7 @@ impl Schema {
     }
 
     fn operation_json(&self, keyword: &str, tag: &str, field: &FieldDef) -> Value {
-        let (query, variables) = self.operation_template(keyword, field);
+        let (operation_name, query, variables) = self.operation_template(keyword, field);
         let summary = field
             .description
             .as_deref()
@@ -124,7 +124,7 @@ impl Schema {
                     parameter
                 })
                 .collect::<Vec<_>>(),
-            "requestBody": graphql_request_body(query, variables),
+            "requestBody": graphql_request_body(query, Some(operation_name), variables),
             "responses": graphql_responses(),
         })
     }
@@ -184,13 +184,14 @@ impl Schema {
             "operationId": format!("operation_{label}"),
             "requestBody": graphql_request_body(
                 operation.to_query(),
+                operation.name.clone(),
                 Value::Object(variables),
             ),
             "responses": graphql_responses(),
         })
     }
 
-    fn operation_template(&self, keyword: &str, field: &FieldDef) -> (String, Value) {
+    fn operation_template(&self, keyword: &str, field: &FieldDef) -> (String, String, Value) {
         let mut variable_defs = Vec::new();
         let mut variable_values = Map::new();
         let mut arguments = Vec::new();
@@ -205,12 +206,8 @@ impl Schema {
             variable_values.insert(variable.clone(), value);
             arguments.push(format!("{}: ${}", argument.name, variable));
         }
-        let mut query = format!(
-            "{} {}{}",
-            keyword,
-            to_upper_camel(&field.name),
-            capitalize(keyword)
-        );
+        let operation_name = format!("{}{}", to_upper_camel(&field.name), capitalize(keyword));
+        let mut query = format!("{} {}", keyword, operation_name);
         if !variable_defs.is_empty() {
             query.push_str(&format!("({})", variable_defs.join(", ")));
         }
@@ -221,7 +218,7 @@ impl Schema {
         }
         query.push_str(&self.selection_set(&field.ty, 0, &mut HashSet::new()));
         query.push_str(" }");
-        (query, Value::Object(variable_values))
+        (operation_name, query, Value::Object(variable_values))
     }
 
     fn placeholder_for(&self, ty: &TypeRef, depth: usize) -> Value {
@@ -478,7 +475,13 @@ impl Schema {
     }
 }
 
-fn graphql_request_body(query: String, variables: Value) -> Value {
+fn graphql_request_body(query: String, operation_name: Option<String>, variables: Value) -> Value {
+    let mut example = Map::new();
+    example.insert("query".to_string(), json!(query));
+    if let Some(operation_name) = operation_name {
+        example.insert("operationName".to_string(), json!(operation_name));
+    }
+    example.insert("variables".to_string(), variables);
     json!({
         "required": true,
         "content": {
@@ -501,10 +504,7 @@ fn graphql_request_body(query: String, variables: Value) -> Value {
                         }
                     }
                 },
-                "example": {
-                    "query": query,
-                    "variables": variables,
-                }
+                "example": Value::Object(example)
             }
         }
     })
@@ -688,6 +688,10 @@ mod tests {
         assert!(query.starts_with("query UserQuery($id: ID!)"));
         assert!(query.contains("user(id: $id)"));
         assert!(query.contains("id"));
+        assert_eq!(
+            user["requestBody"]["content"]["application/json"]["example"]["operationName"],
+            "UserQuery"
+        );
         assert!(
             user["requestBody"]["content"]["application/json"]["example"]["variables"]["id"]
                 .is_string()

@@ -293,6 +293,7 @@ impl Workspace {
             form_rows,
             body_input,
             variables_input,
+            graphql_method: "POST".to_string(),
             response_input,
             content_type,
             auth_mode,
@@ -322,6 +323,13 @@ impl Workspace {
             sse_truncated: false,
             grpc,
             _subscriptions: subscriptions,
+        }
+    }
+
+    pub(super) fn set_graphql_method(&mut self, tab_id: u64, method: &str, cx: &mut Context<Self>) {
+        if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+            tab.graphql_method = method.to_string();
+            cx.notify();
         }
     }
 
@@ -1139,10 +1147,10 @@ impl Workspace {
             .unwrap_or_default();
 
         let (
-            server,
+            mut server,
             parameter_values,
             extra_query,
-            raw_body_text,
+            mut raw_body_text,
             form_fields,
             content_type,
             auth_mode,
@@ -1487,6 +1495,26 @@ impl Workspace {
             })
             .detach();
             return;
+        }
+
+        // GraphQL over GET moves the envelope into the URL query string.
+        let graphql_get = crate::graphql::is_graphql_operation(&operation)
+            && self.request_tabs[tab_position]
+                .graphql_method
+                .eq_ignore_ascii_case("get");
+        if graphql_get {
+            match crate::graphql::get_request_url(&server, &raw_body_text) {
+                Ok(url) => {
+                    server = url;
+                    raw_body_text.clear();
+                }
+                Err(error) => {
+                    self.request_tabs[tab_position].request_validation_message = error.clone();
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            }
         }
 
         let is_multipart = content_type.eq_ignore_ascii_case("multipart/form-data");
@@ -3009,6 +3037,12 @@ impl Workspace {
         }
         if crate::graphql::is_graphql_operation(operation) {
             body = crate::graphql::merge_argument_values(&body, &parameter_values);
+            if tab.graphql_method.eq_ignore_ascii_case("get")
+                && let Ok(url) = crate::graphql::get_request_url(&base_server, &body)
+            {
+                base_server = url;
+                body.clear();
+            }
         }
         let auth_name = api::substitute_env_vars(&tab.auth_name_input.read(cx).value(), &env_vars);
         let secret = api::substitute_env_vars(&tab.bearer_input.read(cx).value(), &env_vars);

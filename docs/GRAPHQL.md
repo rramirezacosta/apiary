@@ -84,6 +84,12 @@ endpoint, the subscription runs over WebSocket using the
 `graphql-transport-ws` protocol instead, and the message stream is shown in the
 same event log.
 
+The request tab's **POST / GET** switch controls the transport. GET moves
+`query`, `operationName`, `variables` and `extensions` into the URL query
+string, which also covers persisted-query extensions. Generated envelopes
+include `operationName` whenever the operation is named, keeping
+multi-operation documents unambiguous.
+
 When a GraphQL document declares an endpoint, the preview header shows
 **Fetch schema**: it runs the standard introspection query against that
 endpoint. If the document contains executable operations, the fetched schema is
@@ -106,5 +112,6 @@ instead of being dropped.
 ## Current limitations
 
 - Input objects and list arguments are edited as JSON text in the argument rows.
-- An attached schema participates in validation and preview; editor completions
-  still only consider the document text, and the attachment is not persisted.
+- An attached schema participates in validation, preview and editor completions,
+  but it is not written back to the document.
+- Multipart file uploads (the GraphQL multipart request spec) are not supported.

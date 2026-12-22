@@ -622,6 +622,8 @@ struct RequestTab {
     body_input: Entity<EditorState>,
     /// GraphQL variables editor; only present for GraphQL operations.
     variables_input: Option<Entity<EditorState>>,
+    /// HTTP method used to send GraphQL operations (`POST` or `GET`).
+    graphql_method: String,
     response_input: Entity<EditorState>,
     content_type: String,
     auth_mode: String,
