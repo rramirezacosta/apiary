@@ -70,7 +70,7 @@ pub(crate) fn analyze(source: &str, format: Format) -> Analysis {
                 diagnostics.push(schema::diagnostic(
                     Severity::Info,
                     format!(
-                        "Found {executable_count} executable GraphQL definition(s); the preview shows the type system."
+                        "Found {executable_count} executable GraphQL definition(s); they are listed as operations in the preview."
                     ),
                     Pos::default(),
                     Pos::default(),
@@ -360,6 +360,62 @@ type User {
         );
         let value = analysis.value.expect("value");
         assert!(value["paths"]["/query/hello"]["post"].is_object());
+    }
+
+    #[test]
+    fn analyzes_executable_operations() {
+        let source = "query Hello($name: String = \"world\") { greeting(name: $name) }";
+        let analysis = analyze(source, Format::Yaml);
+        assert!(
+            !analysis
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.severity != Severity::Info),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let value = analysis.value.expect("value");
+        assert!(value["paths"]["/operation/Hello"]["post"].is_object());
+        let example = &value["paths"]["/operation/Hello"]["post"]["requestBody"]["content"]["application/json"]
+            ["example"];
+        assert!(
+            example["query"]
+                .as_str()
+                .unwrap()
+                .contains("query Hello($name: String = \"world\")")
+        );
+        assert_eq!(example["variables"]["name"], "world");
+        assert!(
+            analysis
+                .locations
+                .contains_key("/paths/~1operation~1Hello/post")
+        );
+    }
+
+    #[test]
+    fn validates_operations_against_the_schema() {
+        let source = "type Query { user(id: ID!): User }\ntype User { id: ID! name: String }\nquery Bad { user(nope: 1) { missing } }";
+        let analysis = analyze(source, Format::Yaml);
+        let messages = analysis
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>();
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("Unknown argument `nope`"))
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("Missing required argument `id`"))
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("Unknown field `missing`"))
+        );
     }
 
     #[test]

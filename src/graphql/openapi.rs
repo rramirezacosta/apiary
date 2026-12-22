@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
 
-use super::parser::{FieldDef, InputValueDef, TypeRef};
+use super::parser::{ExecutableOperation, FieldDef, InputValueDef, TypeRef};
 use super::schema::{NamedKind, NamedType, Schema, is_builtin_scalar};
 
 impl Schema {
@@ -30,6 +30,19 @@ impl Schema {
                     json!({ "post": self.operation_json(keyword, tag, field) }),
                 );
             }
+        }
+        for (path, label, operation) in self.executable_operation_paths() {
+            let tag = capitalize(&operation.kind);
+            if !tags.iter().any(|entry| entry["name"] == tag) {
+                tags.push(json!({
+                    "name": tag,
+                    "description": format!("Executable GraphQL {} operations.", operation.kind),
+                }));
+            }
+            paths.insert(
+                path,
+                json!({ "post": self.executable_operation_json(operation, &label) }),
+            );
         }
         let description = self.description.clone().unwrap_or_else(|| {
             format!(
@@ -92,65 +105,37 @@ impl Schema {
             "summary": summary,
             "description": description,
             "operationId": format!("{}_{}", keyword, field.name),
-            "requestBody": {
-                "required": true,
-                "content": {
-                    "application/json": {
-                        "schema": {
-                            "type": "object",
-                            "required": ["query"],
-                            "properties": {
-                                "query": {
-                                    "type": "string",
-                                    "description": "GraphQL operation text."
-                                },
-                                "variables": {
-                                    "type": "object",
-                                    "description": "Values for the operation's variables."
-                                },
-                                "operationName": {
-                                    "type": "string",
-                                    "description": "Required only when the document contains several operations."
-                                }
-                            }
-                        },
-                        "example": {
-                            "query": query,
-                            "variables": variables,
-                        }
-                    }
-                }
-            },
-            "responses": {
-                "200": {
-                    "description": "GraphQL response. Failures are reported under `errors`.",
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "data": {
-                                        "type": "object",
-                                        "description": "Result data for the requested fields."
-                                    },
-                                    "errors": {
-                                        "type": "array",
-                                        "description": "GraphQL errors, when the operation failed partially or fully.",
-                                        "items": {
-                                            "type": "object",
-                                            "properties": {
-                                                "message": { "type": "string" },
-                                                "path": { "type": "array", "items": { "type": "string" } },
-                                                "locations": { "type": "array", "items": { "type": "object" } }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            "requestBody": graphql_request_body(query, variables),
+            "responses": graphql_responses(),
+        })
+    }
+
+    fn executable_operation_json(&self, operation: &ExecutableOperation, label: &str) -> Value {
+        let variables = operation
+            .variables
+            .iter()
+            .map(|variable| {
+                let value = variable
+                    .default
+                    .as_deref()
+                    .map(literal_to_json)
+                    .unwrap_or_else(|| self.placeholder_for(&variable.ty, 0));
+                (variable.name.clone(), value)
+            })
+            .collect::<Map<String, Value>>();
+        json!({
+            "tags": [capitalize(&operation.kind)],
+            "summary": operation
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("Anonymous {}", operation.kind)),
+            "description": format!("Executable GraphQL {} operation.", operation.kind),
+            "operationId": format!("operation_{label}"),
+            "requestBody": graphql_request_body(
+                operation.to_query(),
+                Value::Object(variables),
+            ),
+            "responses": graphql_responses(),
         })
     }
 
@@ -440,6 +425,71 @@ impl Schema {
             },
         }
     }
+}
+
+fn graphql_request_body(query: String, variables: Value) -> Value {
+    json!({
+        "required": true,
+        "content": {
+            "application/json": {
+                "schema": {
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "GraphQL operation text."
+                        },
+                        "variables": {
+                            "type": "object",
+                            "description": "Values for the operation's variables."
+                        },
+                        "operationName": {
+                            "type": "string",
+                            "description": "Required only when the document contains several operations."
+                        }
+                    }
+                },
+                "example": {
+                    "query": query,
+                    "variables": variables,
+                }
+            }
+        }
+    })
+}
+
+fn graphql_responses() -> Value {
+    json!({
+        "200": {
+            "description": "GraphQL response. Failures are reported under `errors`.",
+            "content": {
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "data": {
+                                "type": "object",
+                                "description": "Result data for the requested fields."
+                            },
+                            "errors": {
+                                "type": "array",
+                                "description": "GraphQL errors, when the operation failed partially or fully.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "message": { "type": "string" },
+                                        "path": { "type": "array", "items": { "type": "string" } },
+                                        "locations": { "type": "array", "items": { "type": "object" } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
 }
 
 fn field_description(field: &FieldDef) -> Option<String> {

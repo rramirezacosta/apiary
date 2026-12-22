@@ -1,13 +1,13 @@
 //! Resolved GraphQL schema model: built from SDL or introspection results,
 //! printed back to SDL, and validated.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde_json::Value;
 
 use super::parser::{
-    Comment, DirectiveDef, DirectiveUse, EnumValueDef, FieldDef, InputValueDef, Pos, SchemaDoc,
-    TypeKind as AstTypeKind, TypeRef,
+    Comment, DirectiveDef, DirectiveUse, EnumValueDef, ExecutableOperation, FieldDef, FragmentDef,
+    InputValueDef, Pos, SchemaDoc, Selection, TypeKind as AstTypeKind, TypeRef,
 };
 use crate::spec::{Diagnostic, Severity, SourceRange};
 
@@ -26,6 +26,10 @@ pub struct Schema {
     pub types: BTreeMap<String, NamedType>,
     pub directives: Vec<DirectiveDef>,
     pub servers: Vec<String>,
+    /// Executable operations found in the document, if any.
+    pub operations: Vec<ExecutableOperation>,
+    /// Fragment definitions found in the document, if any.
+    pub fragments: Vec<FragmentDef>,
 }
 
 #[derive(Clone, Debug)]
@@ -297,6 +301,8 @@ impl Schema {
             types,
             directives: document.directives,
             servers: servers_from_comments(&document.comments),
+            operations: document.operations,
+            fragments: document.fragments,
         };
         (schema, diagnostics)
     }
@@ -382,6 +388,8 @@ impl Schema {
             types,
             directives: Vec::new(),
             servers: servers_from_value(value),
+            operations: Vec::new(),
+            fragments: Vec::new(),
         };
         Ok((schema, Vec::new()))
     }
@@ -399,6 +407,25 @@ impl Schema {
             Some((keyword, tag, ty))
         })
         .collect()
+    }
+
+    /// `(preview path, operation label, operation)` for every executable
+    /// operation, keeping paths unique when names repeat.
+    pub fn executable_operation_paths(&self) -> Vec<(String, String, &ExecutableOperation)> {
+        let mut entries: Vec<(String, String, &ExecutableOperation)> = Vec::new();
+        for (index, operation) in self.operations.iter().enumerate() {
+            let mut label = operation
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("anonymous_{}", index + 1));
+            let mut path = format!("/operation/{label}");
+            while entries.iter().any(|(candidate, _, _)| candidate == &path) {
+                label.push('_');
+                path = format!("/operation/{label}");
+            }
+            entries.push((path, label, operation));
+        }
+        entries
     }
 
     pub fn title(&self) -> String {
@@ -534,6 +561,12 @@ impl Schema {
                     range(field.pos, field.end),
                 );
             }
+        }
+        for (path, _, operation) in self.executable_operation_paths() {
+            locations.insert(
+                format!("/paths/{}/post", escape_pointer(&path)),
+                range(operation.pos, operation.end),
+            );
         }
         locations
     }
@@ -738,7 +771,7 @@ pub fn validate(schema: &Schema) -> Vec<Diagnostic> {
             })
     };
 
-    if schema.query.is_none() {
+    if schema.query.is_none() && !schema.types.is_empty() {
         diagnostics.push(diagnostic(
             Severity::Warning,
             "No Query root type defined; GraphQL schemas must expose at least one query field"
@@ -949,7 +982,269 @@ pub fn validate(schema: &Schema) -> Vec<Diagnostic> {
             NamedKind::Scalar => {}
         }
     }
+    validate_operations(schema, &mut diagnostics);
     diagnostics
+}
+
+/// Checks executable operations against the type system: unknown fields,
+/// arguments, variables, fragments and type conditions.
+fn validate_operations(schema: &Schema, diagnostics: &mut Vec<Diagnostic>) {
+    let fragments = schema
+        .fragments
+        .iter()
+        .map(|fragment| (fragment.name.clone(), fragment))
+        .collect::<BTreeMap<_, _>>();
+    let mut operation_names = BTreeSet::new();
+    for operation in &schema.operations {
+        let label = operation
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("anonymous {}", operation.kind));
+        if let Some(name) = &operation.name {
+            if !operation_names.insert(name.clone()) {
+                diagnostics.push(diagnostic(
+                    Severity::Error,
+                    format!("Duplicate operation name `{name}`"),
+                    operation.pos,
+                    operation.end,
+                ));
+            }
+        }
+        let mut variable_names = BTreeSet::new();
+        for variable in &operation.variables {
+            if !variable_names.insert(variable.name.clone()) {
+                diagnostics.push(diagnostic(
+                    Severity::Error,
+                    format!("Duplicate variable `${}`", variable.name),
+                    variable.pos,
+                    variable.pos,
+                ));
+            }
+            let named = variable.ty.named_type();
+            let is_input = is_builtin_scalar(named)
+                || schema.types.get(named).is_some_and(|ty| {
+                    matches!(
+                        ty.kind,
+                        NamedKind::Scalar | NamedKind::Enum { .. } | NamedKind::InputObject { .. }
+                    )
+                });
+            if !schema.types.contains_key(named) && !is_builtin_scalar(named) {
+                diagnostics.push(diagnostic(
+                    Severity::Error,
+                    format!("Unknown type `{named}` for variable `${}`", variable.name),
+                    variable.pos,
+                    variable.pos,
+                ));
+            } else if !is_input {
+                diagnostics.push(diagnostic(
+                    Severity::Error,
+                    format!(
+                        "Variable `${}` must use an input type, found `{named}`",
+                        variable.name
+                    ),
+                    variable.pos,
+                    variable.pos,
+                ));
+            }
+        }
+        let root = match operation.kind.as_str() {
+            "query" => schema.query.as_deref(),
+            "mutation" => schema.mutation.as_deref(),
+            "subscription" => schema.subscription.as_deref(),
+            _ => None,
+        };
+        let Some(root) = root else {
+            // A bare executable document has no schema to check against; it is
+            // still valid on its own.
+            if !schema.types.is_empty() {
+                diagnostics.push(diagnostic(
+                    Severity::Warning,
+                    format!(
+                        "Operation `{label}` cannot be checked: no {} root type is defined",
+                        capitalize(&operation.kind)
+                    ),
+                    operation.pos,
+                    operation.end,
+                ));
+            }
+            continue;
+        };
+        walk_selections(
+            schema,
+            &operation.selections,
+            Some(root),
+            &fragments,
+            &variable_names,
+            &mut HashSet::new(),
+            diagnostics,
+        );
+    }
+}
+
+fn walk_selections(
+    schema: &Schema,
+    selections: &[Selection],
+    parent: Option<&str>,
+    fragments: &BTreeMap<String, &FragmentDef>,
+    variable_names: &BTreeSet<String>,
+    visited_fragments: &mut HashSet<String>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for selection in selections {
+        match selection {
+            Selection::Field(field) => {
+                if field.name == "__typename" {
+                    continue;
+                }
+                let Some(parent_name) = parent else {
+                    continue;
+                };
+                let Some(parent_type) = schema.types.get(parent_name) else {
+                    continue;
+                };
+                let Some(definition) = parent_type
+                    .kind
+                    .fields()
+                    .iter()
+                    .find(|candidate| candidate.name == field.name)
+                else {
+                    diagnostics.push(diagnostic(
+                        Severity::Error,
+                        format!("Unknown field `{}` on type `{parent_name}`", field.name),
+                        field.pos,
+                        field.end,
+                    ));
+                    continue;
+                };
+                for (argument_name, value) in &field.args {
+                    if let Some(argument) = definition
+                        .args
+                        .iter()
+                        .find(|argument| &argument.name == argument_name)
+                    {
+                        if let Some(variable) = value.strip_prefix('$') {
+                            if !variable_names.contains(variable) {
+                                diagnostics.push(diagnostic(
+                                    Severity::Error,
+                                    format!(
+                                        "Unknown variable `${variable}` used by argument `{argument_name}`"
+                                    ),
+                                    field.pos,
+                                    field.end,
+                                ));
+                            }
+                        }
+                        let _ = argument;
+                    } else {
+                        diagnostics.push(diagnostic(
+                            Severity::Warning,
+                            format!(
+                                "Unknown argument `{argument_name}` on field `{parent_name}.{}`",
+                                field.name
+                            ),
+                            field.pos,
+                            field.end,
+                        ));
+                    }
+                }
+                for argument in &definition.args {
+                    if argument.ty.is_non_null()
+                        && argument.default.is_none()
+                        && !field.args.iter().any(|(name, _)| name == &argument.name)
+                    {
+                        diagnostics.push(diagnostic(
+                            Severity::Warning,
+                            format!(
+                                "Missing required argument `{}` on field `{parent_name}.{}`",
+                                argument.name, field.name
+                            ),
+                            field.pos,
+                            field.end,
+                        ));
+                    }
+                }
+                walk_selections(
+                    schema,
+                    &field.selections,
+                    Some(definition.ty.named_type()),
+                    fragments,
+                    variable_names,
+                    visited_fragments,
+                    diagnostics,
+                );
+            }
+            Selection::InlineFragment {
+                type_condition,
+                selections,
+                pos,
+            } => {
+                if let Some(condition) = type_condition {
+                    if !schema.types.contains_key(condition) {
+                        diagnostics.push(diagnostic(
+                            Severity::Error,
+                            format!("Unknown type condition `{condition}`"),
+                            *pos,
+                            *pos,
+                        ));
+                        continue;
+                    }
+                    walk_selections(
+                        schema,
+                        selections,
+                        Some(condition),
+                        fragments,
+                        variable_names,
+                        visited_fragments,
+                        diagnostics,
+                    );
+                } else {
+                    walk_selections(
+                        schema,
+                        selections,
+                        parent,
+                        fragments,
+                        variable_names,
+                        visited_fragments,
+                        diagnostics,
+                    );
+                }
+            }
+            Selection::FragmentSpread { name, pos } => {
+                let Some(fragment) = fragments.get(name) else {
+                    diagnostics.push(diagnostic(
+                        Severity::Error,
+                        format!("Unknown fragment `{name}`"),
+                        *pos,
+                        *pos,
+                    ));
+                    continue;
+                };
+                if !visited_fragments.insert(name.clone()) {
+                    continue;
+                }
+                if schema.types.contains_key(&fragment.type_condition) {
+                    walk_selections(
+                        schema,
+                        &fragment.selections,
+                        Some(&fragment.type_condition),
+                        fragments,
+                        variable_names,
+                        visited_fragments,
+                        diagnostics,
+                    );
+                }
+                visited_fragments.remove(name);
+            }
+        }
+    }
+}
+
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
 }
 
 fn check_field_types(

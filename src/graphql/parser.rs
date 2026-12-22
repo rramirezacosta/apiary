@@ -77,8 +77,159 @@ pub struct SchemaDoc {
     pub schema: Option<SchemaDef>,
     pub types: Vec<TypeDef>,
     pub directives: Vec<DirectiveDef>,
-    pub operations: Vec<ExecutableDef>,
+    pub operations: Vec<ExecutableOperation>,
+    pub fragments: Vec<FragmentDef>,
     pub comments: Vec<Comment>,
+}
+
+/// A `query`, `mutation` or `subscription` with its selections.
+#[derive(Clone, Debug)]
+pub struct ExecutableOperation {
+    pub kind: String,
+    pub name: Option<String>,
+    pub variables: Vec<VariableDef>,
+    pub selections: Vec<Selection>,
+    pub pos: Pos,
+    pub end: Pos,
+}
+
+#[derive(Clone, Debug)]
+pub struct VariableDef {
+    pub name: String,
+    pub ty: TypeRef,
+    pub default: Option<String>,
+    pub pos: Pos,
+}
+
+#[derive(Clone, Debug)]
+pub struct FragmentDef {
+    pub name: String,
+    pub type_condition: String,
+    pub selections: Vec<Selection>,
+    pub pos: Pos,
+    pub end: Pos,
+}
+
+#[derive(Clone, Debug)]
+pub enum Selection {
+    Field(FieldSelection),
+    FragmentSpread {
+        name: String,
+        pos: Pos,
+    },
+    InlineFragment {
+        type_condition: Option<String>,
+        selections: Vec<Selection>,
+        pos: Pos,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct FieldSelection {
+    pub alias: Option<String>,
+    pub name: String,
+    pub args: Vec<(String, String)>,
+    pub directives: Vec<DirectiveUse>,
+    pub selections: Vec<Selection>,
+    pub pos: Pos,
+    pub end: Pos,
+}
+
+impl Selection {
+    pub fn pos(&self) -> Pos {
+        match self {
+            Self::Field(field) => field.pos,
+            Self::FragmentSpread { pos, .. } | Self::InlineFragment { pos, .. } => *pos,
+        }
+    }
+}
+
+impl ExecutableOperation {
+    /// Renders the operation back as GraphQL source, used to seed request tabs.
+    pub fn to_query(&self) -> String {
+        let mut output = self.kind.clone();
+        if let Some(name) = &self.name {
+            output.push(' ');
+            output.push_str(name);
+        }
+        if !self.variables.is_empty() {
+            output.push('(');
+            output.push_str(
+                &self
+                    .variables
+                    .iter()
+                    .map(|variable| {
+                        let mut rendered = format!("${}: {}", variable.name, variable.ty);
+                        if let Some(default) = &variable.default {
+                            rendered.push_str(&format!(" = {default}"));
+                        }
+                        rendered
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            output.push(')');
+        }
+        output.push(' ');
+        write_selections(&self.selections, 1, &mut output);
+        output
+    }
+}
+
+fn write_selections(selections: &[Selection], indent: usize, output: &mut String) {
+    let pad = "  ".repeat(indent);
+    output.push('{');
+    for selection in selections {
+        output.push('\n');
+        output.push_str(&pad);
+        match selection {
+            Selection::Field(field) => {
+                if let Some(alias) = &field.alias {
+                    output.push_str(alias);
+                    output.push_str(": ");
+                }
+                output.push_str(&field.name);
+                if !field.args.is_empty() {
+                    output.push('(');
+                    output.push_str(
+                        &field
+                            .args
+                            .iter()
+                            .map(|(name, value)| format!("{name}: {value}"))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    );
+                    output.push(')');
+                }
+                for directive in &field.directives {
+                    output.push_str(&format!(" @{}", directive.name));
+                }
+                if !field.selections.is_empty() {
+                    output.push(' ');
+                    write_selections(&field.selections, indent + 1, output);
+                }
+            }
+            Selection::FragmentSpread { name, .. } => {
+                output.push_str(&format!("...{name}"));
+            }
+            Selection::InlineFragment {
+                type_condition,
+                selections,
+                ..
+            } => {
+                output.push_str("...");
+                if let Some(condition) = type_condition {
+                    output.push_str(&format!(" on {condition} "));
+                } else {
+                    output.push(' ');
+                }
+                write_selections(selections, indent + 1, output);
+            }
+        }
+    }
+    output.push('\n');
+    output.push_str(&"  ".repeat(indent.saturating_sub(1)));
+    output.push('}');
 }
 
 #[derive(Clone, Debug, Default)]
@@ -180,14 +331,6 @@ pub struct DirectiveUse {
     pub name: String,
     pub args: Vec<(String, String)>,
     pub pos: Pos,
-}
-
-#[derive(Clone, Debug)]
-pub struct ExecutableDef {
-    pub kind: String,
-    pub name: Option<String>,
-    pub pos: Pos,
-    pub end: Pos,
 }
 
 #[derive(Clone, Debug)]
@@ -973,80 +1116,163 @@ impl Parser {
         })
     }
 
-    fn skip_executable(&mut self) -> Result<ExecutableDef, ParseError> {
+    fn parse_variable_defs(&mut self) -> Result<Vec<VariableDef>, ParseError> {
+        let mut variables = Vec::new();
+        self.expect_punct('(')?;
+        while !self.check_punct(')') {
+            let pos = self.peek().pos;
+            self.expect_punct('$')?;
+            let name = self.expect_name()?;
+            self.expect_punct(':')?;
+            let ty = self.parse_type_ref()?;
+            let default = if self.eat_punct('=') {
+                Some(self.parse_value()?)
+            } else {
+                None
+            };
+            let _directives = self.parse_directives()?;
+            variables.push(VariableDef {
+                name,
+                ty,
+                default,
+                pos,
+            });
+        }
+        self.expect_punct(')')?;
+        Ok(variables)
+    }
+
+    fn parse_selection_set(&mut self) -> Result<Vec<Selection>, ParseError> {
+        self.expect_punct('{')?;
+        let mut selections = Vec::new();
+        while !self.check_punct('}') {
+            if self.at_eof() {
+                return Err(self.error("Unterminated selection set".to_string()));
+            }
+            selections.push(self.parse_selection()?);
+        }
+        self.expect_punct('}')?;
+        Ok(selections)
+    }
+
+    fn parse_selection(&mut self) -> Result<Selection, ParseError> {
         let pos = self.peek().pos;
-        let kind = if self.check_punct('{') {
-            "query".to_string()
+        if self.peek_kind() == &TokenKind::Spread {
+            self.bump();
+            if self.eat_name("on") {
+                let type_condition = Some(self.expect_name()?);
+                let _directives = self.parse_directives()?;
+                let selections = self.parse_selection_set()?;
+                return Ok(Selection::InlineFragment {
+                    type_condition,
+                    selections,
+                    pos,
+                });
+            }
+            let name = self.expect_name()?;
+            let _directives = self.parse_directives()?;
+            return Ok(Selection::FragmentSpread { name, pos });
+        }
+        let first = self.expect_name()?;
+        let (alias, name) = if self.eat_punct(':') {
+            (Some(first), self.expect_name()?)
         } else {
-            self.bump().text
+            (None, first)
         };
-        let mut name = None;
-        if matches!(kind.as_str(), "query" | "mutation" | "subscription") {
-            if matches!(self.peek_kind(), TokenKind::Name) {
-                name = Some(self.bump().text);
+        let mut args = Vec::new();
+        if self.eat_punct('(') {
+            while !self.check_punct(')') {
+                let arg_name = self.expect_name()?;
+                self.expect_punct(':')?;
+                args.push((arg_name, self.parse_value()?));
             }
-        } else if kind == "fragment" {
-            name = Some(self.expect_name()?);
+            self.expect_punct(')')?;
         }
-        let mut paren_depth = 0usize;
-        let mut saw_selection = false;
-        while !self.at_eof() {
-            match self.peek_kind().clone() {
-                TokenKind::Punct('(') => {
-                    paren_depth += 1;
-                    self.bump();
-                }
-                TokenKind::Punct(')') => {
-                    paren_depth = paren_depth.saturating_sub(1);
-                    self.bump();
-                }
-                TokenKind::Punct('{') if paren_depth == 0 => {
-                    self.skip_selection_set()?;
-                    saw_selection = true;
-                    break;
-                }
-                _ => {
-                    self.bump();
-                }
-            }
+        let directives = self.parse_directives()?;
+        let selections = if self.check_punct('{') {
+            self.parse_selection_set()?
+        } else {
+            Vec::new()
+        };
+        Ok(Selection::Field(FieldSelection {
+            alias,
+            name,
+            args,
+            directives,
+            selections,
+            pos,
+            end: self.prev_end,
+        }))
+    }
+
+    /// Parses one executable definition. Exactly one side of the returned
+    /// pair is set.
+    fn parse_executable_definition(
+        &mut self,
+    ) -> Result<(Option<ExecutableOperation>, Option<FragmentDef>), ParseError> {
+        let pos = self.peek().pos;
+        if self.check_punct('{') {
+            let selections = self.parse_selection_set()?;
+            return Ok((
+                Some(ExecutableOperation {
+                    kind: "query".to_string(),
+                    name: None,
+                    variables: Vec::new(),
+                    selections,
+                    pos,
+                    end: self.prev_end,
+                }),
+                None,
+            ));
         }
-        if !saw_selection {
+        let keyword = self.expect_name()?;
+        if keyword == "fragment" {
+            let name = self.expect_name()?;
+            self.expect_name_is("on")?;
+            let type_condition = self.expect_name()?;
+            let _directives = self.parse_directives()?;
+            let selections = self.parse_selection_set()?;
+            return Ok((
+                None,
+                Some(FragmentDef {
+                    name,
+                    type_condition,
+                    selections,
+                    pos,
+                    end: self.prev_end,
+                }),
+            ));
+        }
+        if !matches!(keyword.as_str(), "query" | "mutation" | "subscription") {
             return Err(ParseError {
-                message: "Expected a selection set".to_string(),
+                message: format!("Unexpected definition keyword `{keyword}`"),
                 pos,
                 end: self.prev_end,
             });
         }
-        Ok(ExecutableDef {
-            kind,
-            name,
-            pos,
-            end: self.prev_end,
-        })
-    }
-
-    fn skip_selection_set(&mut self) -> Result<(), ParseError> {
-        self.expect_punct('{')?;
-        let mut depth = 1usize;
-        while depth > 0 {
-            match self.peek_kind().clone() {
-                TokenKind::Eof => {
-                    return Err(self.error("Unterminated selection set".to_string()));
-                }
-                TokenKind::Punct('{') => {
-                    depth += 1;
-                    self.bump();
-                }
-                TokenKind::Punct('}') => {
-                    depth -= 1;
-                    self.bump();
-                }
-                _ => {
-                    self.bump();
-                }
-            }
-        }
-        Ok(())
+        let name = if matches!(self.peek_kind(), TokenKind::Name) {
+            Some(self.bump().text)
+        } else {
+            None
+        };
+        let variables = if self.check_punct('(') {
+            self.parse_variable_defs()?
+        } else {
+            Vec::new()
+        };
+        let _directives = self.parse_directives()?;
+        let selections = self.parse_selection_set()?;
+        Ok((
+            Some(ExecutableOperation {
+                kind: keyword,
+                name,
+                variables,
+                selections,
+                pos,
+                end: self.prev_end,
+            }),
+            None,
+        ))
     }
 
     pub fn parse_document(&mut self) -> Result<SchemaDoc, ParseError> {
@@ -1062,7 +1288,13 @@ impl Parser {
                 || self.check_name("subscription")
                 || self.check_name("fragment")
             {
-                document.operations.push(self.skip_executable()?);
+                let (operation, fragment) = self.parse_executable_definition()?;
+                if let Some(operation) = operation {
+                    document.operations.push(operation);
+                }
+                if let Some(fragment) = fragment {
+                    document.fragments.push(fragment);
+                }
                 continue;
             }
             if self.check_name("extend") {
@@ -1175,16 +1407,25 @@ directive @tag(name: String) repeatable on OBJECT | FIELD_DEFINITION
     }
 
     #[test]
-    fn skips_executable_definitions() {
+    fn parses_executable_definitions() {
         let document = parse_sdl(
-            "type Query { hello: String }\nquery Hello($name: String = \"x\") { hello }\nfragment F on Query { hello }",
+            "type Query { hello: String }\nquery Hello($name: String = \"x\") { hello user(id: 1) { id } }\nfragment F on Query { hello }",
         )
         .expect("parses");
         assert_eq!(document.types.len(), 1);
-        assert_eq!(document.operations.len(), 2);
-        assert_eq!(document.operations[0].kind, "query");
-        assert_eq!(document.operations[0].name.as_deref(), Some("Hello"));
-        assert_eq!(document.operations[1].kind, "fragment");
+        assert_eq!(document.operations.len(), 1);
+        assert_eq!(document.fragments.len(), 1);
+        let operation = &document.operations[0];
+        assert_eq!(operation.kind, "query");
+        assert_eq!(operation.name.as_deref(), Some("Hello"));
+        assert_eq!(operation.variables.len(), 1);
+        assert_eq!(operation.variables[0].name, "name");
+        assert_eq!(operation.selections.len(), 2);
+        let rendered = operation.to_query();
+        assert!(rendered.starts_with("query Hello($name: String = \"x\")"));
+        assert!(rendered.contains("user(id: 1)"));
+        assert!(rendered.contains("id"));
+        assert_eq!(document.fragments[0].type_condition, "Query");
     }
 
     #[test]
