@@ -1,6 +1,8 @@
 //! Schema-aware editor intelligence: completions, hover and go-to-definition
 //! for GraphQL documents. Pure text helpers so they are easy to test.
 
+use std::collections::BTreeSet;
+
 use super::{
     parser::{self, FieldDef, FieldSelection, Pos, Selection},
     schema::{NamedKind, NamedType, Schema},
@@ -49,6 +51,28 @@ fn parse(source: &str) -> (Option<Schema>, Option<parser::SchemaDoc>) {
     };
     let (schema, _) = Schema::from_doc(document.clone());
     (Some(schema), Some(document))
+}
+
+/// Parses the document and merges an attached schema over it. Returns the
+/// names of types that only exist in the attached schema, so callers don't map
+/// their positions into this document.
+fn parse_with_schema(
+    source: &str,
+    attached_schema: Option<&str>,
+) -> (Option<Schema>, Option<parser::SchemaDoc>, BTreeSet<String>) {
+    let (schema, document) = parse(source);
+    let mut attached_names = BTreeSet::new();
+    let Some(mut schema) = schema else {
+        return (None, document, attached_names);
+    };
+    if let Some(attached) = attached_schema.filter(|attached| !attached.trim().is_empty())
+        && let Ok(attached_document) = parser::parse_sdl(attached)
+    {
+        let (attached_schema, _) = Schema::from_doc(attached_document);
+        attached_names.extend(attached_schema.types.keys().cloned());
+        schema.merge(attached_schema);
+    }
+    (Some(schema), document, attached_names)
 }
 
 /// 0-based line/column of a byte offset.
@@ -355,13 +379,17 @@ fn argument_value_completions(
 
 /// Completions for the cursor position. Falls back to keyword/type/directive
 /// suggestions while the document does not parse yet.
-pub fn completions(source: &str, offset: usize) -> Vec<GraphqlCompletion> {
+pub fn completions(
+    source: &str,
+    offset: usize,
+    attached_schema: Option<&str>,
+) -> Vec<GraphqlCompletion> {
     let offset = offset.min(source.len());
     let before = &source[..offset];
     let prefix = word_at(source, offset)
         .map(|(word, _, _)| word)
         .unwrap_or_default();
-    let (schema, document) = parse(source);
+    let (schema, document, _) = parse_with_schema(source, attached_schema);
     let Some(schema) = schema else {
         return fallback_completions(source, before, &prefix);
     };
@@ -550,8 +578,8 @@ impl Schema {
 }
 
 /// Hover documentation for the word under the cursor.
-pub fn hover(source: &str, offset: usize) -> Option<GraphqlHover> {
-    let (schema, document) = parse(source);
+pub fn hover(source: &str, offset: usize, attached_schema: Option<&str>) -> Option<GraphqlHover> {
+    let (schema, document, _) = parse_with_schema(source, attached_schema);
     let schema = schema?;
     let document = document?;
     let (word, start, end) = word_at(source, offset)?;
@@ -743,8 +771,12 @@ fn field_markdown(owner: &str, field: &FieldDef) -> String {
 }
 
 /// Byte range of the definition the word under the cursor refers to.
-pub fn definition(source: &str, offset: usize) -> Option<(usize, usize)> {
-    let (schema, document) = parse(source);
+pub fn definition(
+    source: &str,
+    offset: usize,
+    attached_schema: Option<&str>,
+) -> Option<(usize, usize)> {
+    let (schema, document, attached_names) = parse_with_schema(source, attached_schema);
     let schema = schema?;
     let document = document?;
     let (word, start, _) = word_at(source, offset)?;
@@ -781,6 +813,12 @@ pub fn definition(source: &str, offset: usize) -> Option<(usize, usize)> {
     {
         let target = definition.ty.named_type();
         if let Some(named) = schema.types.get(target) {
+            if attached_names.contains(target) {
+                return Some((
+                    pos_to_offset(source, definition.pos),
+                    pos_to_offset(source, definition.end),
+                ));
+            }
             return Some((
                 pos_to_offset(source, named.pos),
                 pos_to_offset(source, named.end),
@@ -793,6 +831,9 @@ pub fn definition(source: &str, offset: usize) -> Option<(usize, usize)> {
     }
 
     if let Some(named) = schema.types.get(&word) {
+        if attached_names.contains(&word) {
+            return None;
+        }
         return Some((
             pos_to_offset(source, named.pos),
             pos_to_offset(source, named.end),
@@ -802,6 +843,12 @@ pub fn definition(source: &str, offset: usize) -> Option<(usize, usize)> {
         if let Some(field) = named.kind.fields().iter().find(|field| field.name == word) {
             let target = field.ty.named_type();
             if let Some(named) = schema.types.get(target) {
+                if attached_names.contains(target) {
+                    return Some((
+                        pos_to_offset(source, field.pos),
+                        pos_to_offset(source, field.end),
+                    ));
+                }
                 return Some((
                     pos_to_offset(source, named.pos),
                     pos_to_offset(source, named.end),
@@ -815,6 +862,9 @@ pub fn definition(source: &str, offset: usize) -> Option<(usize, usize)> {
         if let NamedKind::Enum { values } = &named.kind
             && values.iter().any(|value| value.name == word)
         {
+            if attached_names.contains(&named.name) {
+                return None;
+            }
             return Some((
                 pos_to_offset(source, named.pos),
                 pos_to_offset(source, named.end),
@@ -859,7 +909,7 @@ input Filter { name: String }
     fn completes_fields_of_the_enclosing_type() {
         let source = format!("{SCHEMA}\nquery {{ user(id: 1) {{ name }} }}");
         let offset = source.find("{ name }").unwrap() + 1;
-        let items = completions(&source, offset);
+        let items = completions(&source, offset, None);
         assert!(items.iter().any(|item| item.label == "name"));
         assert!(items.iter().any(|item| item.label == "role"));
         assert!(!items.iter().any(|item| item.label == "search"));
@@ -869,19 +919,19 @@ input Filter { name: String }
     fn completes_arguments_enum_values_and_variables() {
         let argument_source = format!("{SCHEMA}\nquery {{ user(id: 1) {{ id }} }}");
         let open = argument_source.rfind("user(").unwrap() + "user(".len();
-        let items = completions(&argument_source, open);
+        let items = completions(&argument_source, open, None);
         assert!(items.iter().any(|item| item.label == "id"));
 
         let variable_source = format!("{SCHEMA}\nquery Q($id: ID!) {{ user(id: $id) {{ id }} }}");
         let value_offset = variable_source.find("$id)").unwrap();
-        let value_items = completions(&variable_source, value_offset);
+        let value_items = completions(&variable_source, value_offset, None);
         assert!(value_items.iter().any(|item| item.label == "$id"));
 
         let enum_source = format!(
             "{SCHEMA}\ntype Mutation {{ setRole(role: Role!): User }}\nmutation {{ setRole(role: ADMIN) {{ id }} }}"
         );
         let enum_offset = enum_source.rfind("ADMIN").unwrap();
-        let enum_items = completions(&enum_source, enum_offset);
+        let enum_items = completions(&enum_source, enum_offset, None);
         assert!(enum_items.iter().any(|item| item.label == "ADMIN"));
     }
 
@@ -889,11 +939,11 @@ input Filter { name: String }
     fn hovers_types_and_fields() {
         let source = format!("{SCHEMA}\nquery {{ user(id: 1) {{ name }} }}");
         let type_offset = source.find("User").unwrap() + 1;
-        let type_hover = hover(&source, type_offset).expect("type hover");
+        let type_hover = hover(&source, type_offset, None).expect("type hover");
         assert!(type_hover.markdown.contains("### `User`"));
         assert!(type_hover.markdown.contains("id: ID!"));
         let field_offset = source.rfind("name").unwrap();
-        let field_hover = hover(&source, field_offset).expect("field hover");
+        let field_hover = hover(&source, field_offset, None).expect("field hover");
         assert!(field_hover.markdown.contains("name: String"));
     }
 
@@ -901,7 +951,7 @@ input Filter { name: String }
     fn jumps_from_field_to_its_type() {
         let source = format!("{SCHEMA}\nquery {{ user(id: 1) {{ name }} }}");
         let field_offset = source.find("user(").unwrap();
-        let (start, end) = definition(&source, field_offset).expect("definition");
+        let (start, end) = definition(&source, field_offset, None).expect("definition");
         assert!(source[start..end].starts_with("type User"));
     }
 
@@ -919,24 +969,35 @@ input Filter { name: String }
         let schema = "type Query { a: A }\ntype A { thing: B }\ntype B { thing: C }\ntype C { value: String }";
         let source = format!("{schema}\nquery {{ a {{ thing {{ thing {{ value }} }} }} }}");
         let innermost = source.rfind("thing").unwrap();
-        let (start, end) = definition(&source, innermost).expect("definition");
+        let (start, end) = definition(&source, innermost, None).expect("definition");
         assert!(source[start..end].starts_with("type C"));
-        let hover = hover(&source, innermost).expect("hover");
+        let hover = hover(&source, innermost, None).expect("hover");
         assert!(hover.markdown.contains("thing: C"));
         assert!(hover.markdown.contains("On `B`"));
+    }
+
+    #[test]
+    fn completes_from_an_attached_schema() {
+        let source = "query { user(id: 1) { na } }";
+        let attached = "type Query { user(id: ID!): User } type User { id: ID! name: String }";
+        let offset = source.find("{ na }").unwrap() + 1;
+        let without = completions(source, offset, None);
+        assert!(!without.iter().any(|item| item.label == "name"));
+        let with = completions(source, offset, Some(attached));
+        assert!(with.iter().any(|item| item.label == "name"));
     }
 
     #[test]
     fn jumps_to_variables_and_fragments() {
         let source = "type Query { user(id: ID!): User }\ntype User { id: ID! name: String }\nquery Q($id: ID!) { user(id: $id) { ...F } }\nfragment F on User { name }";
         let variable_use = source.rfind("$id").unwrap() + 1;
-        let (start, end) = definition(source, variable_use).expect("variable definition");
+        let (start, end) = definition(source, variable_use, None).expect("variable definition");
         assert_eq!(&source[start..end], "id");
-        let variable_hover = hover(source, variable_use).expect("variable hover");
+        let variable_hover = hover(source, variable_use, None).expect("variable hover");
         assert!(variable_hover.markdown.contains("$id: ID!"));
 
         let spread = source.rfind("...F").unwrap() + 3;
-        let (start, end) = definition(source, spread).expect("fragment definition");
+        let (start, end) = definition(source, spread, None).expect("fragment definition");
         assert!(source[start..end].starts_with("fragment F"));
     }
 }

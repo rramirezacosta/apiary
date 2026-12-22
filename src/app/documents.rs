@@ -63,6 +63,7 @@ impl Workspace {
             language,
             title: ui_text(&self.settings.ui_language, "Format API document"),
         });
+        let attached_schema = Rc::new(RefCell::new(None));
         let editor = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .language(language)
@@ -79,11 +80,17 @@ impl Workspace {
                 state.lsp_mut().hover_provider = Some(Rc::new(ProtoHoverProvider));
             } else if language == crate::graphql::LANGUAGE {
                 state.lsp_mut().definition_provider =
-                    Some(Rc::new(crate::openapi_lsp::GraphqlDefinitionProvider));
+                    Some(Rc::new(crate::openapi_lsp::GraphqlDefinitionProvider {
+                        attached_schema: attached_schema.clone(),
+                    }));
                 state.lsp_mut().completion_provider =
-                    Some(Rc::new(crate::openapi_lsp::GraphqlCompletionProvider));
+                    Some(Rc::new(crate::openapi_lsp::GraphqlCompletionProvider {
+                        attached_schema: attached_schema.clone(),
+                    }));
                 state.lsp_mut().hover_provider =
-                    Some(Rc::new(crate::openapi_lsp::GraphqlHoverProvider));
+                    Some(Rc::new(crate::openapi_lsp::GraphqlHoverProvider {
+                        attached_schema: attached_schema.clone(),
+                    }));
             } else {
                 state.lsp_mut().definition_provider = Some(Rc::new(OpenApiDefinitionProvider));
                 state.lsp_mut().completion_provider = Some(Rc::new(OpenApiCompletionProvider));
@@ -145,7 +152,7 @@ impl Workspace {
             spec_locations: HashMap::new(),
             is_swagger2: false,
             is_graphql: false,
-            attached_schema: None,
+            attached_schema: Rc::new(RefCell::new(None)),
             attached_schema_source: None,
             spec_document: None,
             api_info: None,
@@ -212,7 +219,11 @@ impl Workspace {
 
     pub(super) fn persist_drafts(&mut self, cx: &mut Context<Self>) {
         self.draft_save_generation += 1;
-        if !self.documents.iter().any(|document| document.dirty) {
+        if !self
+            .documents
+            .iter()
+            .any(|document| document.dirty || document.attached_schema.borrow().is_some())
+        {
             save_drafts(&[]);
             return;
         }
@@ -235,12 +246,14 @@ impl Workspace {
         let drafts = self
             .documents
             .iter()
-            .filter(|document| document.dirty)
+            .filter(|document| document.dirty || document.attached_schema.borrow().is_some())
             .map(|document| DocumentDraft {
                 path: document.path.clone(),
                 title: document.title.clone(),
                 language: document.language.to_string(),
                 contents: document.editor.read(cx).value().to_string(),
+                attached_schema: document.attached_schema.borrow().clone(),
+                attached_schema_source: document.attached_schema_source.clone(),
             })
             .collect::<Vec<_>>();
         save_drafts(&drafts);
@@ -448,7 +461,7 @@ impl Workspace {
         let workspace = cx.entity();
         let graphql_document = crate::graphql::should_analyze(&source, format, document.language);
         document.is_graphql = graphql_document;
-        let attached_schema = document.attached_schema.clone();
+        let attached_schema = document.attached_schema.borrow().clone();
         cx.spawn(async move |_, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(350))
@@ -1822,10 +1835,11 @@ impl Workspace {
                                     .iter_mut()
                                     .find(|document| document.id == document_id)
                                 {
-                                    document.attached_schema = Some(sdl);
+                                    *document.attached_schema.borrow_mut() = Some(sdl);
                                     document.attached_schema_source = Some(server.clone());
                                 }
                                 workspace.schedule_validation(document_id, false, cx);
+                                workspace.persist_drafts(cx);
                                 workspace.status = ui_text_with(
                                     &workspace.settings.ui_language,
                                     "Attached GraphQL schema from {url}",

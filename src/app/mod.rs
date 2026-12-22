@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     fs,
     io::Write,
@@ -441,7 +442,8 @@ struct Document {
     /// The active document is a GraphQL schema (SDL or introspection result).
     is_graphql: bool,
     /// SDL schema fetched from an endpoint and attached to this document.
-    attached_schema: Option<String>,
+    /// Shared with the editor providers so completions see it immediately.
+    attached_schema: Rc<RefCell<Option<String>>>,
     /// Endpoint the attached schema was fetched from.
     attached_schema_source: Option<String>,
     spec_document: Option<SpecDocument>,
@@ -481,6 +483,10 @@ struct DocumentDraft {
     title: String,
     language: String,
     contents: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attached_schema: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attached_schema_source: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1607,12 +1613,22 @@ impl Workspace {
                     window,
                     cx,
                 );
-                if let Some(document) = workspace
-                    .documents
-                    .iter_mut()
-                    .find(|document| document.path.as_ref() == Some(&path))
-                {
-                    document.dirty = true;
+                let restored_id = {
+                    if let Some(document) = workspace
+                        .documents
+                        .iter_mut()
+                        .find(|document| document.path.as_ref() == Some(&path))
+                    {
+                        document.dirty = true;
+                        *document.attached_schema.borrow_mut() = draft.attached_schema.clone();
+                        document.attached_schema_source = draft.attached_schema_source.clone();
+                        draft.attached_schema.is_some().then_some(document.id)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(document_id) = restored_id {
+                    workspace.schedule_validation(document_id, false, cx);
                 }
             } else if path.is_file() {
                 workspace.open_path(&path, window, cx);
@@ -1627,8 +1643,18 @@ impl Workspace {
                 window,
                 cx,
             );
-            if let Some(document) = workspace.documents.last_mut() {
-                document.dirty = true;
+            let restored_id = {
+                if let Some(document) = workspace.documents.last_mut() {
+                    document.dirty = true;
+                    *document.attached_schema.borrow_mut() = draft.attached_schema.clone();
+                    document.attached_schema_source = draft.attached_schema_source.clone();
+                    draft.attached_schema.is_some().then_some(document.id)
+                } else {
+                    None
+                }
+            };
+            if let Some(document_id) = restored_id {
+                workspace.schedule_validation(document_id, false, cx);
             }
         }
         if workspace.documents.is_empty() {

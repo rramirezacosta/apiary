@@ -217,7 +217,9 @@ impl CompletionProvider for OpenApiCompletionProvider {
     }
 }
 
-pub(crate) struct GraphqlCompletionProvider;
+pub(crate) struct GraphqlCompletionProvider {
+    pub(crate) attached_schema: std::rc::Rc<std::cell::RefCell<Option<String>>>,
+}
 
 impl CompletionProvider for GraphqlCompletionProvider {
     fn completions(
@@ -228,8 +230,9 @@ impl CompletionProvider for GraphqlCompletionProvider {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Task<anyhow::Result<lsp_types::CompletionResponse>> {
+        let attached = self.attached_schema.borrow().clone();
         Task::ready(Ok(lsp_types::CompletionResponse::Array(
-            compute_graphql_completions(text, offset),
+            compute_graphql_completions(text, offset, attached.as_deref()),
         )))
     }
 
@@ -245,9 +248,10 @@ impl CompletionProvider for GraphqlCompletionProvider {
 pub(crate) fn compute_graphql_completions(
     text: &Rope,
     offset: usize,
+    attached_schema: Option<&str>,
 ) -> Vec<lsp_types::CompletionItem> {
     let document = text.to_string();
-    crate::graphql::lsp::completions(&document, offset.min(document.len()))
+    crate::graphql::lsp::completions(&document, offset.min(document.len()), attached_schema)
         .into_iter()
         .map(|completion| lsp_types::CompletionItem {
             label: completion.label,
@@ -274,7 +278,9 @@ fn graphql_completion_kind(
     }
 }
 
-pub(crate) struct GraphqlHoverProvider;
+pub(crate) struct GraphqlHoverProvider {
+    pub(crate) attached_schema: std::rc::Rc<std::cell::RefCell<Option<String>>>,
+}
 
 impl HoverProvider for GraphqlHoverProvider {
     fn hover(
@@ -285,7 +291,9 @@ impl HoverProvider for GraphqlHoverProvider {
         _cx: &mut App,
     ) -> Task<anyhow::Result<Option<lsp_types::Hover>>> {
         let document = text.to_string();
-        let hover = crate::graphql::lsp::hover(&document, offset.min(document.len()));
+        let attached = self.attached_schema.borrow().clone();
+        let hover =
+            crate::graphql::lsp::hover(&document, offset.min(document.len()), attached.as_deref());
         Task::ready(Ok(hover.map(|hover| lsp_types::Hover {
             contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
                 kind: lsp_types::MarkupKind::Markdown,
@@ -299,7 +307,9 @@ impl HoverProvider for GraphqlHoverProvider {
     }
 }
 
-pub(crate) struct GraphqlDefinitionProvider;
+pub(crate) struct GraphqlDefinitionProvider {
+    pub(crate) attached_schema: std::rc::Rc<std::cell::RefCell<Option<String>>>,
+}
 
 impl gpui_kit::base::input::DefinitionProvider for GraphqlDefinitionProvider {
     fn definitions(
@@ -311,7 +321,8 @@ impl gpui_kit::base::input::DefinitionProvider for GraphqlDefinitionProvider {
     ) -> Task<Result<Vec<lsp_types::LocationLink>>> {
         let document = text.to_string();
         let clamped = offset.min(document.len());
-        let definition = crate::graphql::lsp::definition(&document, clamped);
+        let attached = self.attached_schema.borrow().clone();
+        let definition = crate::graphql::lsp::definition(&document, clamped, attached.as_deref());
         let origin = crate::graphql::lsp::word_at(&document, clamped);
         Task::ready(Ok(definition
             .map(|(start, end)| lsp_types::LocationLink {
@@ -1686,13 +1697,13 @@ components:
     fn completes_graphql_types_directives_and_keywords() {
         let doc = "type User { id: ID }\ntype Query { user: Us";
         let rope = super::Rope::from(doc);
-        let items = super::compute_graphql_completions(&rope, doc.len());
+        let items = super::compute_graphql_completions(&rope, doc.len(), None);
         assert!(items.iter().any(|item| item.label == "User"));
 
         let directive_doc = "type Query { user: User @dep";
         let directive_rope = super::Rope::from(directive_doc);
         let directive_items =
-            super::compute_graphql_completions(&directive_rope, directive_doc.len());
+            super::compute_graphql_completions(&directive_rope, directive_doc.len(), None);
         assert!(
             directive_items
                 .iter()
@@ -1701,7 +1712,8 @@ components:
 
         let keyword_doc = "typ";
         let keyword_rope = super::Rope::from(keyword_doc);
-        let keyword_items = super::compute_graphql_completions(&keyword_rope, keyword_doc.len());
+        let keyword_items =
+            super::compute_graphql_completions(&keyword_rope, keyword_doc.len(), None);
         assert!(keyword_items.iter().any(|item| item.label == "type"));
     }
 
