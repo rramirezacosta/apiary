@@ -217,6 +217,7 @@ impl Workspace {
                     .into_any_element();
             }
             let (operation_index, operation, api_info) = resolved.expect("checked above");
+            let is_grpc = operation.grpc.is_some();
 
             let (
                 server_input,
@@ -441,7 +442,8 @@ impl Workspace {
             let summary = parsed.summary.clone();
             let headers_text = parsed.headers.clone();
             let body_text = parsed.body.clone();
-            let failed = summary.is_none() && !result_text.is_empty();
+            // gRPC transcripts have no HTTP summary line; their status is shown as chips.
+            let failed = summary.is_none() && !result_text.is_empty() && !is_grpc;
             let canceled = result_text.starts_with("Request canceled");
 
             if !result_text.is_empty() {
@@ -557,12 +559,35 @@ impl Workspace {
                     })
                 })
                 .collect::<Vec<_>>();
-            let status_label = if parsed.status.is_empty() {
-                None
+            let (status_label, status_metrics) = if is_grpc {
+                let grpc = self
+                    .request_tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id)
+                    .and_then(|tab| tab.grpc.as_ref());
+                match grpc.and_then(|grpc| grpc.outcome.as_ref()) {
+                    Some(outcome) => (
+                        Some(format!(
+                            "{} {}",
+                            outcome.status_code, outcome.status_name
+                        )),
+                        vec![format!("{} ms", outcome.elapsed.as_millis())],
+                    ),
+                    None if result_text.starts_with("GRPC stream") => {
+                        (Some("STREAM".to_string()), Vec::new())
+                    }
+                    None => (None, Vec::new()),
+                }
             } else {
-                Some(parsed.status.clone())
+                (
+                    if parsed.status.is_empty() {
+                        None
+                    } else {
+                        Some(parsed.status.clone())
+                    },
+                    parsed.metrics.clone(),
+                )
             };
-            let status_metrics = parsed.metrics.clone();
 
             let mut top_bar_servers: Vec<(String, String)> = Vec::new();
             for info in operation
@@ -948,7 +973,6 @@ impl Workspace {
                 });
 
 
-            let is_grpc = operation.grpc.is_some();
             let endpoint_panel = self.render_endpoint_panel(document_id, operation_index, cx);
             let left_panel = self.render_request_left_pane(
                 RequestLeftPaneProps {
