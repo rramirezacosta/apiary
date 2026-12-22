@@ -600,7 +600,27 @@ impl Workspace {
                 .retain(|index| *index < document.operations.len());
             document.spec_document = None;
             document.spec_diagnostics.clear();
-            document.spec_locations.clear();
+            document.spec_locations = document
+                .proto_model
+                .as_ref()
+                .map(|model| {
+                    model
+                        .locations
+                        .iter()
+                        .map(|(name, (line, column))| {
+                            (
+                                format!("grpc:{name}"),
+                                spec::SourceRange {
+                                    start_line: *line,
+                                    start_column: *column,
+                                    end_line: *line,
+                                    end_column: column + 1,
+                                },
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             document.is_swagger2 = false;
             let diagnostics = analysis
                 .diagnostics
@@ -812,13 +832,23 @@ impl Workspace {
         };
         let editor = self.documents[document_index].editor.clone();
         let locations = self.documents[document_index].spec_locations.clone();
+        let is_proto = self.documents[document_index].language == "proto";
         let source = editor.read(cx).value().to_string();
         let method_lower = method.to_ascii_lowercase();
-        let location = find_line_for_pointer_with_locations(
-            &source,
-            &["paths", path, &method_lower],
-            &locations,
-        )
+        let location = if is_proto {
+            locations
+                .get(&format!("grpc:{path}"))
+                .map(|range| (range.start_line, range.start_column))
+        } else {
+            None
+        }
+        .or_else(|| {
+            find_line_for_pointer_with_locations(
+                &source,
+                &["paths", path, &method_lower],
+                &locations,
+            )
+        })
         .or_else(|| {
             find_line_for_pointer_with_locations(
                 &source,
@@ -879,12 +909,19 @@ impl Workspace {
         };
         let editor = self.documents[document_index].editor.clone();
         let locations = self.documents[document_index].spec_locations.clone();
+        let is_proto = self.documents[document_index].language == "proto";
         let source = editor.read(cx).value().to_string();
-        if let Some((line, column)) = find_line_for_pointer_with_locations(
-            &source,
-            &["components", "schemas", schema_name],
-            &locations,
-        ) {
+        let proto_location = is_proto
+            .then(|| locations.get(&format!("grpc:{schema_name}")))
+            .flatten()
+            .map(|range| (range.start_line, range.start_column));
+        if let Some((line, column)) = proto_location.or_else(|| {
+            find_line_for_pointer_with_locations(
+                &source,
+                &["components", "schemas", schema_name],
+                &locations,
+            )
+        }) {
             let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
             if self.pane_layout == PaneLayout::Preview {
                 self.pane_layout = if narrow_window {

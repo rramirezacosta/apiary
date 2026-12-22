@@ -81,9 +81,13 @@ impl Workspace {
         let spec_normalized = document
             .and_then(|document| document.spec_document.as_ref())
             .is_some_and(|spec| spec.is_normalized());
+        let is_proto = document.is_some_and(|document| document.language == "proto");
         let spec_version = document
             .and_then(|document| document.spec_document.as_ref())
             .map(|spec| spec.version_label().to_string())
+            .or_else(|| {
+                is_proto.then(|| ui_text(&self.settings.ui_language, "Protobuf"))
+            })
             .unwrap_or_else(|| ui_text(&self.settings.ui_language, "Not recognized as OpenAPI"));
         let api_title = api_info
             .as_ref()
@@ -201,7 +205,13 @@ impl Workspace {
                                             .border_color(border)
                                             .text_xs()
                                             .text_color(muted_foreground)
-                                            .child(format!("v{}", info.version)),
+                                            .child(if info.version.starts_with('v')
+                                                || info.version.starts_with("proto")
+                                            {
+                                                info.version.clone()
+                                            } else {
+                                                format!("v{}", info.version)
+                                            }),
                                     )
                                 },
                             )

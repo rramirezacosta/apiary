@@ -38,6 +38,13 @@ impl Workspace {
                 && self.active_request_operation == Some(index);
             let request_result_visible = self.request_result_document == Some(document_id)
                 && self.request_result_operation == Some(index);
+            // Reflected documents have no editor source to jump to.
+            let can_jump = self
+                .documents
+                .iter()
+                .find(|document| document.id == document_id)
+                .map(|document| !document.reflected)
+                .unwrap_or(false);
 
             let method_badge = method_badge(&operation.method, cx.theme())
                 .min_w(px(58.))
@@ -204,23 +211,25 @@ impl Workspace {
                             .items_center()
                             .gap_0p5()
                             .opacity(if operation_hovered || selected { 1.0 } else { 0.45 })
-                            .child(
-                                Button::new(format!("jump-source-header-{document_id}-{index}"))
-                                    .icon(assets::IconName::FileCode)
-                                    .ghost()
-                                    .small()
-                                    .tooltip(ui_text(&self.settings.ui_language, "Jump to source"))
-                                    .accessibility_label(ui_text(&self.settings.ui_language, "Jump to source"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.jump_to_operation_source(
-                                            document_id,
-                                            &jump_method,
-                                            &jump_path,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
+                            .when(can_jump, |this| {
+                                this.child(
+                                    Button::new(format!("jump-source-header-{document_id}-{index}"))
+                                        .icon(assets::IconName::FileCode)
+                                        .ghost()
+                                        .small()
+                                        .tooltip(ui_text(&self.settings.ui_language, "Jump to source"))
+                                        .accessibility_label(ui_text(&self.settings.ui_language, "Jump to source"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.jump_to_operation_source(
+                                                document_id,
+                                                &jump_method,
+                                                &jump_path,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new(format!("try-it-header-{document_id}-{index}"))
                                     .icon(assets::IconName::Play)
@@ -322,24 +331,26 @@ impl Workspace {
                                     .label(ui_text(&self.settings.ui_language, "Copy path"))
                                     .value(copy_path_value),
                             )
-                            .child(
-                                Button::new(format!("jump-op-source-{document_id}-{index}"))
-                                    .icon(assets::IconName::FileCode)
-                                    .label(ui_text(&self.settings.ui_language, "Source"))
-                                    .ghost()
-                                    .small()
-                                    .tooltip(ui_text(&self.settings.ui_language, "Jump to source"))
-                                    .accessibility_label(ui_text(&self.settings.ui_language, "Jump to source"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.jump_to_operation_source(
-                                            document_id,
-                                            &jump_method,
-                                            &jump_path,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
+                            .when(can_jump, |this| {
+                                this.child(
+                                    Button::new(format!("jump-op-source-{document_id}-{index}"))
+                                        .icon(assets::IconName::FileCode)
+                                        .label(ui_text(&self.settings.ui_language, "Source"))
+                                        .ghost()
+                                        .small()
+                                        .tooltip(ui_text(&self.settings.ui_language, "Jump to source"))
+                                        .accessibility_label(ui_text(&self.settings.ui_language, "Jump to source"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.jump_to_operation_source(
+                                                document_id,
+                                                &jump_method,
+                                                &jump_path,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new(format!("try-it-{index}"))
                                     .label(ui_text(&self.settings.ui_language, "Try it out"))

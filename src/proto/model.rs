@@ -22,6 +22,9 @@ pub struct ProtoModel {
     pub services: Vec<ProtoService>,
     pub messages: Vec<ProtoMessage>,
     pub enums: Vec<ProtoEnum>,
+    /// Zero-based (line, column) of each declaration, keyed by full name
+    /// (`demo.Greeter`, `demo.Greeter/SayHello`, `demo.HelloRequest`, …).
+    pub locations: HashMap<String, (usize, usize)>,
     /// All message/enum descriptors from the document and its imports.
     pub pool: DescriptorPool,
 }
@@ -102,6 +105,8 @@ impl ProtoModel {
             .find(|file| file.name.as_deref() == Some(primary_file))
             .or_else(|| descriptor_set.file.last())?;
         let comments = comment_map(file);
+        let spans = span_map(file);
+        let mut locations = HashMap::new();
         let package = file.package.clone().unwrap_or_default();
 
         let services = file
@@ -112,6 +117,9 @@ impl ProtoModel {
                 let path = vec![6, index as i32];
                 let name = service.name.clone().unwrap_or_default();
                 let full_name = qualify(&package, &name);
+                if let Some(position) = spans.get(&path) {
+                    locations.insert(full_name.clone(), *position);
+                }
                 let methods = service
                     .method
                     .iter()
@@ -120,8 +128,12 @@ impl ProtoModel {
                         let mut method_path = path.clone();
                         method_path.extend([2, method_index as i32]);
                         let method_name = method.name.clone().unwrap_or_default();
+                        let method_full_name = format!("{full_name}/{method_name}");
+                        if let Some(position) = spans.get(&method_path) {
+                            locations.insert(method_full_name.clone(), *position);
+                        }
                         ProtoMethod {
-                            full_name: format!("{full_name}/{method_name}"),
+                            full_name: method_full_name,
                             input_type: method
                                 .input_type
                                 .as_deref()
@@ -160,6 +172,8 @@ impl ProtoModel {
                     &package,
                     vec![4, index as i32],
                     &comments,
+                    &spans,
+                    &mut locations,
                     &pool,
                 )
             })
@@ -169,7 +183,16 @@ impl ProtoModel {
             .enum_type
             .iter()
             .enumerate()
-            .map(|(index, value)| collect_enum(value, &package, vec![5, index as i32], &comments))
+            .map(|(index, value)| {
+                collect_enum(
+                    value,
+                    &package,
+                    vec![5, index as i32],
+                    &comments,
+                    &spans,
+                    &mut locations,
+                )
+            })
             .collect();
 
         Some(Self {
@@ -179,6 +202,7 @@ impl ProtoModel {
             services,
             messages,
             enums,
+            locations,
             pool,
         })
     }
@@ -235,6 +259,7 @@ impl ProtoModel {
             services,
             messages,
             enums,
+            locations: HashMap::new(),
             pool,
         }
     }
@@ -322,15 +347,40 @@ fn comment(map: &HashMap<Vec<i32>, String>, path: &[i32]) -> String {
     map.get(path).cloned().unwrap_or_default()
 }
 
+/// Zero-based (line, column) of each declaration path in the source.
+fn span_map(file: &FileDescriptorProto) -> HashMap<Vec<i32>, (usize, usize)> {
+    let mut map = HashMap::new();
+    if let Some(info) = &file.source_code_info {
+        for location in &info.location {
+            if let Some(line) = location.span.first() {
+                map.insert(
+                    location.path.clone(),
+                    (
+                        *line as usize,
+                        location.span.get(1).copied().unwrap_or(0) as usize,
+                    ),
+                );
+            }
+        }
+    }
+    map
+}
+
+#[allow(clippy::too_many_arguments)]
 fn collect_message(
     message: &DescriptorProto,
     parent: &str,
     path: Vec<i32>,
     comments: &HashMap<Vec<i32>, String>,
+    spans: &HashMap<Vec<i32>, (usize, usize)>,
+    locations: &mut HashMap<String, (usize, usize)>,
     pool: &DescriptorPool,
 ) -> ProtoMessage {
     let name = message.name.clone().unwrap_or_default();
     let full_name = qualify(parent, &name);
+    if let Some(position) = spans.get(&path) {
+        locations.insert(full_name.clone(), *position);
+    }
     let fields = message
         .field
         .iter()
@@ -361,7 +411,15 @@ fn collect_message(
         .map(|(index, nested)| {
             let mut nested_path = path.clone();
             nested_path.extend([3, index as i32]);
-            collect_message(nested, &full_name, nested_path, comments, pool)
+            collect_message(
+                nested,
+                &full_name,
+                nested_path,
+                comments,
+                spans,
+                locations,
+                pool,
+            )
         })
         .collect();
     let enums = message
@@ -371,7 +429,7 @@ fn collect_message(
         .map(|(index, value)| {
             let mut enum_path = path.clone();
             enum_path.extend([4, index as i32]);
-            collect_enum(value, &full_name, enum_path, comments)
+            collect_enum(value, &full_name, enum_path, comments, spans, locations)
         })
         .collect();
     ProtoMessage {
@@ -389,10 +447,16 @@ fn collect_enum(
     parent: &str,
     path: Vec<i32>,
     comments: &HashMap<Vec<i32>, String>,
+    spans: &HashMap<Vec<i32>, (usize, usize)>,
+    locations: &mut HashMap<String, (usize, usize)>,
 ) -> ProtoEnum {
     let name = value.name.clone().unwrap_or_default();
+    let full_name = qualify(parent, &name);
+    if let Some(position) = spans.get(&path) {
+        locations.insert(full_name.clone(), *position);
+    }
     ProtoEnum {
-        full_name: qualify(parent, &name),
+        full_name,
         description: comment(comments, &path),
         values: value
             .value

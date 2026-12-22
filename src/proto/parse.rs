@@ -214,6 +214,12 @@ message HelloReply { string message = 1; }
         assert_eq!(method.output_type, "demo.v1.HelloReply");
         assert_eq!(method.description, "Says hello.");
         assert!(!method.client_streaming && !method.server_streaming);
+        assert_eq!(model.locations.get("demo.v1.Greeter"), Some(&(5, 0)));
+        assert_eq!(
+            model.locations.get("demo.v1.Greeter/SayHello"),
+            Some(&(7, 2))
+        );
+        assert_eq!(model.locations.get("demo.v1.HelloRequest"), Some(&(10, 0)));
     }
 
     #[test]

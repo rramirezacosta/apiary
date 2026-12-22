@@ -83,8 +83,6 @@ impl Decoder for DynamicDecoder {
 
 #[cfg(test)]
 mod tests {
-    use tonic::codec::Codec as _;
-
     use super::*;
 
     fn descriptor() -> MessageDescriptor {

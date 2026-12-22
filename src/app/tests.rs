@@ -1474,6 +1474,40 @@ fn renders_workspace_snapshots_inner() {
         workspace.apply_analysis(document_id, generation, analysis, cx);
     }
 
+    fn load_proto_sample(
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let source = r#"
+syntax = "proto3";
+package demo.v1;
+
+// Greets callers.
+service Greeter {
+  // Says hello.
+  rpc SayHello(HelloRequest) returns (HelloReply);
+}
+
+message HelloRequest { string name = 1; }
+message HelloReply { string message = 1; }
+"#;
+        workspace.add_document(
+            "demo.proto".to_string(),
+            None,
+            source.to_string(),
+            "proto",
+            window,
+            cx,
+        );
+        let (document_id, generation) = {
+            let document = &workspace.documents[workspace.active_document];
+            (document.id, document.validation_generation)
+        };
+        let analysis = crate::proto::analyze(source, None, &[]);
+        workspace.apply_proto_analysis(document_id, generation, analysis, cx);
+    }
+
     fn parse_rgb_hex(value: &str) -> Option<(u8, u8, u8)> {
         let hex = value.strip_prefix('#')?;
         if hex.len() < 6 {
@@ -1779,6 +1813,30 @@ fn renders_workspace_snapshots_inner() {
         &client,
         |workspace, window, cx| {
             load_sample(workspace, window, cx);
+            let document_id = workspace.documents[workspace.active_document].id;
+            workspace.open_request_tab(document_id, 0, window, cx);
+        },
+    );
+    capture(
+        &mut cx,
+        "preview-grpc-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_proto_sample(workspace, window, cx);
+        },
+    );
+    capture(
+        &mut cx,
+        "request-tab-grpc-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_proto_sample(workspace, window, cx);
             let document_id = workspace.documents[workspace.active_document].id;
             workspace.open_request_tab(document_id, 0, window, cx);
         },
