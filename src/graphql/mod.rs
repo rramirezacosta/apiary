@@ -285,6 +285,92 @@ pub(crate) fn declared_directive_names(source: &str) -> Vec<String> {
     names
 }
 
+/// Standard introspection query used to discover a schema from an endpoint.
+pub(crate) const INTROSPECTION_QUERY: &str = r#"query IntrospectionQuery {
+  __schema {
+    description
+    queryType { name }
+    mutationType { name }
+    subscriptionType { name }
+    types {
+      kind
+      name
+      description
+      fields(includeDeprecated: true) {
+        name
+        description
+        args {
+          name
+          description
+          type { ...TypeRef }
+          defaultValue
+        }
+        type { ...TypeRef }
+        isDeprecated
+        deprecationReason
+      }
+      inputFields {
+        name
+        description
+        type { ...TypeRef }
+        defaultValue
+      }
+      interfaces { kind name }
+      enumValues(includeDeprecated: true) {
+        name
+        description
+        isDeprecated
+        deprecationReason
+      }
+      possibleTypes { kind name }
+    }
+    directives {
+      name
+      description
+      locations
+      args {
+        name
+        description
+        type { ...TypeRef }
+        defaultValue
+      }
+    }
+  }
+}
+
+fragment TypeRef on __Type {
+  kind
+  name
+  ofType {
+    kind
+    name
+    ofType {
+      kind
+      name
+      ofType {
+        kind
+        name
+        ofType {
+          kind
+          name
+          ofType {
+            kind
+            name
+            ofType {
+              kind
+              name
+              ofType {
+                kind
+                name
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,6 +447,14 @@ type User {
         );
         let value = analysis.value.expect("value");
         assert!(value["paths"]["/query/hello"]["post"].is_object());
+    }
+
+    #[test]
+    fn introspection_query_parses() {
+        let document = parser::parse_sdl(INTROSPECTION_QUERY).expect("introspection query parses");
+        assert_eq!(document.operations.len(), 1);
+        assert_eq!(document.fragments.len(), 1);
+        assert_eq!(document.operations[0].kind, "query");
     }
 
     #[test]

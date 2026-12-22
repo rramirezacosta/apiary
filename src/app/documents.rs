@@ -1735,6 +1735,114 @@ impl Workspace {
         .detach();
     }
 
+    /// Fetches a schema from the document's GraphQL endpoint with an
+    /// introspection query and opens the result as a new SDL document.
+    pub(super) fn fetch_graphql_schema(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = self.active() else {
+            return;
+        };
+        let server = document
+            .api_info
+            .as_ref()
+            .and_then(|info| info.servers.first().cloned());
+        let Some(server) = server else {
+            self.status = ui_text(
+                &self.settings.ui_language,
+                "Add a GraphQL endpoint to the document (for example \"# @server https://api.example.com/graphql\") before fetching the schema",
+            );
+            cx.notify();
+            return;
+        };
+        let safe_url = api::safe_url_for_display(&server);
+        self.status = ui_text_with(
+            &self.settings.ui_language,
+            "Fetching GraphQL schema from {url}…",
+            &[("{url}", &safe_url)],
+        );
+        cx.notify();
+
+        let client = self.http_client.clone();
+        let server_for_request = server.clone();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let result = async {
+                let response = client
+                    .post(&server_for_request)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .header(reqwest::header::ACCEPT, "application/json")
+                    .body(
+                        serde_json::json!({ "query": crate::graphql::INTROSPECTION_QUERY })
+                            .to_string(),
+                    )
+                    .send()
+                    .await
+                    .map_err(format_reqwest_error)?;
+                let status = response.status();
+                let (body, truncated) =
+                    read_bounded_response(response, URL_IMPORT_RESPONSE_LIMIT).await?;
+                if truncated {
+                    return Err("Introspection response exceeds the 5 MiB import limit".to_string());
+                }
+                let body = String::from_utf8_lossy(&body).into_owned();
+                if !status.is_success() {
+                    return Err(format!("HTTP {status}: {}", body.trim()));
+                }
+                Ok::<_, String>(body)
+            }
+            .await;
+            let _ = sender.send(result);
+        });
+
+        let entity = cx.entity();
+        let safe_url_for_task = safe_url.clone();
+        cx.spawn(async move |_, cx| {
+            if let Ok(result) = receiver.await {
+                entity.update(cx, |workspace, cx| match result {
+                    Ok(body) => {
+                        if let Some(sdl) = crate::graphql::introspection_to_sdl(&body) {
+                            let title = url::Url::parse(&server)
+                                .ok()
+                                .and_then(|url| {
+                                    url.host_str().map(|host| format!("{host}.graphql"))
+                                })
+                                .unwrap_or_else(|| "graphql-schema.graphql".to_string());
+                            workspace.pending_documents.push((
+                                title,
+                                None,
+                                sdl,
+                                crate::graphql::LANGUAGE,
+                            ));
+                            workspace.status = ui_text_with(
+                                &workspace.settings.ui_language,
+                                "Fetched GraphQL schema from {url}",
+                                &[("{url}", &safe_url_for_task)],
+                            );
+                        } else {
+                            workspace.status = ui_text_with(
+                                &workspace.settings.ui_language,
+                                "The endpoint did not return a GraphQL introspection result: {error}",
+                                &[(
+                                    "{error}",
+                                    body.lines().next().unwrap_or("empty response"),
+                                )],
+                            );
+                        }
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        workspace.status = ui_text_with(
+                            &workspace.settings.ui_language,
+                            "Could not fetch the GraphQL schema: {error}",
+                            &[("{error}", &error)],
+                        );
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Connects to a gRPC server and opens its reflected services as a browsable document.
     pub(super) fn connect_grpc_target(&mut self, input: String, cx: &mut Context<Self>) {
         let input = api::substitute_env_vars(&input, &self.active_env_variables());

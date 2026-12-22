@@ -100,6 +100,10 @@ impl Workspace {
                     .map(|document| document.title.clone())
                     .unwrap_or_default()
             });
+        let can_fetch_graphql_schema = document.is_some_and(|document| document.is_graphql)
+            && api_info
+                .as_ref()
+                .is_some_and(|info| !info.servers.is_empty());
         let filter_value = self.operation_filter.read(cx).value().to_string();
         let filter = filter_value.trim().to_lowercase();
         let method_filter = self.method_filter.clone();
@@ -275,7 +279,27 @@ impl Workspace {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.on_toggle_follow_cursor(cx);
                                     })),
-                            ),
+                            )
+                            .when(can_fetch_graphql_schema, |this| {
+                                this.child(
+                                    Button::new("fetch-graphql-schema")
+                                        .icon(assets::IconName::Server)
+                                        .label(ui_text(&ui_language, "Fetch schema"))
+                                        .ghost()
+                                        .small()
+                                        .tooltip(ui_text(
+                                            &ui_language,
+                                            "Fetch the schema from the GraphQL endpoint with an introspection query",
+                                        ))
+                                        .accessibility_label(ui_text(
+                                            &ui_language,
+                                            "Fetch GraphQL schema",
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.fetch_graphql_schema(cx);
+                                        })),
+                                )
+                            }),
                     )
                     .child(
                         div()
