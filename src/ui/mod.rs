@@ -45,6 +45,11 @@ pub(crate) fn app_logo_image() -> Arc<Image> {
 /// of borders. Colors come from the theme's tab tokens so presets style the
 /// strip instead of only its background.
 pub(crate) fn tab_shell(active: bool, theme: &Theme) -> Div {
+    let accent_border = if theme.background.l > 0.5 {
+        opacity::ACCENT_BORDER_LIGHT
+    } else {
+        opacity::ACCENT_BORDER
+    };
     h_flex()
         .h(px(chrome::TAB))
         .items_center()
@@ -53,7 +58,7 @@ pub(crate) fn tab_shell(active: bool, theme: &Theme) -> Div {
         .rounded(theme.radius)
         .border_1()
         .when(active, |this| {
-            this.border_color(theme.blue.opacity(opacity::ACCENT_BORDER))
+            this.border_color(theme.blue.opacity(accent_border))
                 .bg(theme.tab_active)
                 .text_color(theme.tab_active_foreground)
                 .shadow_2xs()
