@@ -1,6 +1,6 @@
 //! Application title bar: tabs, menus and window controls.
 
-use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{button::ButtonCustomVariant, spinner::Spinner};
 use unicode_width::UnicodeWidthChar as _;
 
 use super::*;
@@ -95,6 +95,7 @@ impl Workspace {
             .into_any_element();
         let is_maximized = window.is_maximized();
         let window_controls = h_flex()
+            .flex_none()
             .items_center()
             .gap_1()
             // Native Windows caption buttons sit edge to edge.
@@ -147,9 +148,22 @@ impl Workspace {
                             )
                             .into_any_element(),
                         WindowControl::Close => {
-                            let close_button = Button::new("window-close")
-                                .icon(assets::IconName::WindowClose)
-                                .ghost()
+                            let mut close_button = Button::new("window-close")
+                                .icon(assets::IconName::WindowClose);
+                            if cfg!(target_os = "windows") {
+                                close_button = close_button.ghost();
+                            } else {
+                                // Desktop convention: the close control stays
+                                // quiet until hovered, then turns red.
+                                close_button = close_button.custom(
+                                    ButtonCustomVariant::new(cx)
+                                        .foreground(cx.theme().secondary_foreground)
+                                        .hover(cx.theme().red)
+                                        .hover_foreground(cx.theme().danger_foreground)
+                                        .active(cx.theme().danger_active),
+                                );
+                            }
+                            let close_button = close_button
                                 .small()
                                 .w(px(chrome::WINDOW_CONTROL_WIDTH))
                                 .h(px(chrome::WINDOW_CONTROL_HEIGHT))
@@ -683,6 +697,8 @@ impl Workspace {
                     .child(window_controls),
             )
         };
+        // The actions cluster keeps its size; the tabs give up width first.
+        let right_content = right_content.flex_none();
         let title_bar_drag_region = div()
             .id("window-titlebar-drag-region")
             .window_control_area(WindowControlArea::Drag)

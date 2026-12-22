@@ -43,6 +43,12 @@ pub(crate) mod chrome {
     #[cfg(not(target_os = "windows"))]
     pub const TAB_BAR: f32 = 38.;
     /// Height of an individual tab pill inside the tab strip.
+    ///
+    /// On Windows the pill leaves a pixel of the native caption on each side.
+    #[cfg(target_os = "windows")]
+    pub const TAB: f32 = 26.;
+    /// Height of an individual tab pill inside the tab strip.
+    #[cfg(not(target_os = "windows"))]
     pub const TAB: f32 = 28.;
     /// Status bar at the bottom of the window.
     pub const STATUS_BAR: f32 = 26.;
