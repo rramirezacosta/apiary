@@ -2,8 +2,8 @@
 //! for GraphQL documents. Pure text helpers so they are easy to test.
 
 use super::{
-    parser::{self, FieldDef, Pos, Selection},
-    schema::{NamedKind, Schema},
+    parser::{self, FieldDef, FieldSelection, Pos, Selection},
+    schema::{NamedKind, NamedType, Schema},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +148,7 @@ fn open_delimiter(before: &str) -> Option<(char, usize)> {
 
 struct CursorContext<'a> {
     parent_type: Option<String>,
+    field: Option<&'a FieldSelection>,
     field_def: Option<&'a FieldDef>,
 }
 
@@ -180,6 +181,7 @@ fn resolve_context<'a>(
                 }
                 return Some(CursorContext {
                     parent_type: parent.map(str::to_string),
+                    field: Some(field),
                     field_def,
                 });
             }
@@ -549,9 +551,13 @@ impl Schema {
 
 /// Hover documentation for the word under the cursor.
 pub fn hover(source: &str, offset: usize) -> Option<GraphqlHover> {
-    let (schema, _) = parse(source);
+    let (schema, document) = parse(source);
     let schema = schema?;
+    let document = document?;
     let (word, start, end) = word_at(source, offset)?;
+    let before = &source[..start];
+    let cursor = offset_to_pos(source, offset);
+
     if word == "__typename" {
         return Some(GraphqlHover {
             start,
@@ -559,43 +565,18 @@ pub fn hover(source: &str, offset: usize) -> Option<GraphqlHover> {
             markdown: "**`__typename`** — name of the concrete object type at runtime.".to_string(),
         });
     }
-    if let Some(named) = schema.types.get(&word) {
-        let mut markdown = format!("### `{}`\n{}", named.name, capitalize(named.kind.label()));
-        if let Some(description) = &named.description {
-            markdown.push_str(&format!("\n\n{description}"));
-        }
-        match &named.kind {
-            NamedKind::Object { fields, .. } | NamedKind::Interface { fields, .. } => {
-                markdown.push_str("\n\n```graphql\n");
-                for field in fields.iter().take(20) {
-                    markdown.push_str(&format!("{}: {}\n", field.name, field.ty));
-                }
-                markdown.push_str("```");
-            }
-            NamedKind::Enum { values } => {
-                markdown.push_str(&format!(
-                    "\n\nValues: {}",
-                    values
-                        .iter()
-                        .map(|value| value.name.clone())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            }
-            NamedKind::Union { members } => {
-                markdown.push_str(&format!("\n\nMembers: {}", members.join(" | ")));
-            }
-            NamedKind::InputObject { fields } => {
-                markdown.push_str(&format!(
-                    "\n\nInput fields: {}",
-                    fields
-                        .iter()
-                        .map(|field| format!("{}: {}", field.name, field.ty))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            }
-            NamedKind::Scalar => {}
+
+    // A variable use: `$id`.
+    if before.ends_with('$')
+        && let Some(operation) = operation_at(&document, cursor)
+        && let Some(variable) = operation
+            .variables
+            .iter()
+            .find(|variable| variable.name == word)
+    {
+        let mut markdown = format!("```graphql\n${}: {}\n```", variable.name, variable.ty);
+        if let Some(default) = &variable.default {
+            markdown.push_str(&format!("\n\nDefault: `{default}`"));
         }
         return Some(GraphqlHover {
             start,
@@ -603,39 +584,214 @@ pub fn hover(source: &str, offset: usize) -> Option<GraphqlHover> {
             markdown,
         });
     }
-    // Field hover: find the field definition by name in any type.
+
+    // A fragment spread: `...Name`.
+    if before.ends_with("...")
+        && let Some(fragment) = document
+            .fragments
+            .iter()
+            .find(|fragment| fragment.name == word)
+    {
+        return Some(GraphqlHover {
+            start,
+            end,
+            markdown: format!(
+                "```graphql\nfragment {} on {}\n```\n\n{} selection(s)",
+                fragment.name,
+                fragment.type_condition,
+                count_selections(&fragment.selections)
+            ),
+        });
+    }
+
+    // Field hover, resolved against the enclosing selection instead of the
+    // first type that happens to declare the same field name.
+    if let Some((_, root, Some(context))) = context_for(&schema, &document, cursor)
+        && let Some(field) = context.field
+        && (field.name == word || field.alias.as_deref() == Some(word.as_str()))
+        && let Some(definition) = context.field_def
+    {
+        let owner = context.parent_type.as_deref().or(root).unwrap_or("");
+        return Some(GraphqlHover {
+            start,
+            end,
+            markdown: field_markdown(owner, definition),
+        });
+    }
+
+    if let Some(named) = schema.types.get(&word) {
+        return Some(GraphqlHover {
+            start,
+            end,
+            markdown: type_markdown(named),
+        });
+    }
+
     for named in schema.types.values() {
-        if let Some(field) = named.kind.fields().iter().find(|field| field.name == word) {
-            let mut markdown = format!("```graphql\n{}: {}\n```\n", field.name, field.ty);
-            if let Some(description) = &field.description {
-                markdown.push_str(&format!("\n{description}"));
-            }
-            if !field.args.is_empty() {
-                markdown.push_str("\n\nArguments: ");
-                markdown.push_str(
-                    &field
-                        .args
-                        .iter()
-                        .map(|argument| format!("`{}`: `{}`", argument.name, argument.ty))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                );
-            }
+        if let NamedKind::Enum { values } = &named.kind
+            && values.iter().any(|value| value.name == word)
+        {
             return Some(GraphqlHover {
                 start,
                 end,
-                markdown,
+                markdown: format!("`{word}` — value of enum `{}`", named.name),
+            });
+        }
+    }
+
+    // Fallback for type-system positions outside an operation.
+    for named in schema.types.values() {
+        if let Some(field) = named.kind.fields().iter().find(|field| field.name == word) {
+            return Some(GraphqlHover {
+                start,
+                end,
+                markdown: field_markdown(&named.name, field),
             });
         }
     }
     None
 }
 
+fn context_for<'a>(
+    schema: &'a Schema,
+    document: &'a parser::SchemaDoc,
+    cursor: Pos,
+) -> Option<(
+    &'a parser::ExecutableOperation,
+    Option<&'a str>,
+    Option<CursorContext<'a>>,
+)> {
+    let operation = operation_at(document, cursor)?;
+    let root = root_type(schema, &operation.kind);
+    let context = resolve_context(schema, &operation.selections, cursor, root);
+    Some((operation, root, context))
+}
+
+fn count_selections(selections: &[Selection]) -> usize {
+    selections
+        .iter()
+        .map(|selection| match selection {
+            Selection::Field(field) => 1 + count_selections(&field.selections),
+            Selection::InlineFragment { selections, .. } => count_selections(selections),
+            Selection::FragmentSpread { .. } => 1,
+        })
+        .sum()
+}
+
+fn type_markdown(named: &NamedType) -> String {
+    let mut markdown = format!("### `{}`\n{}", named.name, capitalize(named.kind.label()));
+    if let Some(description) = &named.description {
+        markdown.push_str(&format!("\n\n{description}"));
+    }
+    match &named.kind {
+        NamedKind::Object { fields, .. } | NamedKind::Interface { fields, .. } => {
+            markdown.push_str("\n\n```graphql\n");
+            for field in fields.iter().take(20) {
+                markdown.push_str(&format!("{}: {}\n", field.name, field.ty));
+            }
+            markdown.push_str("```");
+        }
+        NamedKind::Enum { values } => {
+            markdown.push_str(&format!(
+                "\n\nValues: {}",
+                values
+                    .iter()
+                    .map(|value| value.name.clone())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        NamedKind::Union { members } => {
+            markdown.push_str(&format!("\n\nMembers: {}", members.join(" | ")));
+        }
+        NamedKind::InputObject { fields } => {
+            markdown.push_str(&format!(
+                "\n\nInput fields: {}",
+                fields
+                    .iter()
+                    .map(|field| format!("{}: {}", field.name, field.ty))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        NamedKind::Scalar => {}
+    }
+    markdown
+}
+
+fn field_markdown(owner: &str, field: &FieldDef) -> String {
+    let signature = if field.args.is_empty() {
+        format!("{}: {}", field.name, field.ty)
+    } else {
+        format!(
+            "{}({}): {}",
+            field.name,
+            field
+                .args
+                .iter()
+                .map(|argument| format!("{}: {}", argument.name, argument.ty))
+                .collect::<Vec<_>>()
+                .join(", "),
+            field.ty
+        )
+    };
+    let mut markdown = format!("```graphql\n{signature}\n```\n\nOn `{owner}`");
+    if let Some(description) = &field.description {
+        markdown.push_str(&format!("\n\n{description}"));
+    }
+    markdown
+}
+
 /// Byte range of the definition the word under the cursor refers to.
 pub fn definition(source: &str, offset: usize) -> Option<(usize, usize)> {
-    let (schema, _) = parse(source);
+    let (schema, document) = parse(source);
     let schema = schema?;
-    let (word, _, _) = word_at(source, offset)?;
+    let document = document?;
+    let (word, start, _) = word_at(source, offset)?;
+    let before = &source[..start];
+    let cursor = offset_to_pos(source, offset);
+
+    if before.ends_with('$')
+        && let Some(operation) = operation_at(&document, cursor)
+        && let Some(variable) = operation
+            .variables
+            .iter()
+            .find(|variable| variable.name == word)
+    {
+        let variable_start = pos_to_offset(source, variable.pos) + 1;
+        return Some((variable_start, variable_start + word.len()));
+    }
+
+    if before.ends_with("...")
+        && let Some(fragment) = document
+            .fragments
+            .iter()
+            .find(|fragment| fragment.name == word)
+    {
+        return Some((
+            pos_to_offset(source, fragment.pos),
+            pos_to_offset(source, fragment.end),
+        ));
+    }
+
+    if let Some((_, _, Some(context))) = context_for(&schema, &document, cursor)
+        && let Some(field) = context.field
+        && (field.name == word || field.alias.as_deref() == Some(word.as_str()))
+        && let Some(definition) = context.field_def
+    {
+        let target = definition.ty.named_type();
+        if let Some(named) = schema.types.get(target) {
+            return Some((
+                pos_to_offset(source, named.pos),
+                pos_to_offset(source, named.end),
+            ));
+        }
+        return Some((
+            pos_to_offset(source, definition.pos),
+            pos_to_offset(source, definition.end),
+        ));
+    }
+
     if let Some(named) = schema.types.get(&word) {
         return Some((
             pos_to_offset(source, named.pos),
@@ -756,5 +912,31 @@ input Filter { name: String }
         let pos = offset_to_pos(source, offset);
         assert_eq!(pos, Pos::new(1, 2));
         assert_eq!(pos_to_offset(source, pos), offset);
+    }
+
+    #[test]
+    fn resolves_repeated_field_names_by_context() {
+        let schema = "type Query { a: A }\ntype A { thing: B }\ntype B { thing: C }\ntype C { value: String }";
+        let source = format!("{schema}\nquery {{ a {{ thing {{ thing {{ value }} }} }} }}");
+        let innermost = source.rfind("thing").unwrap();
+        let (start, end) = definition(&source, innermost).expect("definition");
+        assert!(source[start..end].starts_with("type C"));
+        let hover = hover(&source, innermost).expect("hover");
+        assert!(hover.markdown.contains("thing: C"));
+        assert!(hover.markdown.contains("On `B`"));
+    }
+
+    #[test]
+    fn jumps_to_variables_and_fragments() {
+        let source = "type Query { user(id: ID!): User }\ntype User { id: ID! name: String }\nquery Q($id: ID!) { user(id: $id) { ...F } }\nfragment F on User { name }";
+        let variable_use = source.rfind("$id").unwrap() + 1;
+        let (start, end) = definition(source, variable_use).expect("variable definition");
+        assert_eq!(&source[start..end], "id");
+        let variable_hover = hover(source, variable_use).expect("variable hover");
+        assert!(variable_hover.markdown.contains("$id: ID!"));
+
+        let spread = source.rfind("...F").unwrap() + 3;
+        let (start, end) = definition(source, spread).expect("fragment definition");
+        assert!(source[start..end].starts_with("fragment F"));
     }
 }
