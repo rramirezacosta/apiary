@@ -240,87 +240,99 @@ impl CompletionProvider for GraphqlCompletionProvider {
     }
 }
 
-/// GraphQL completions: type names after `:`/`[`/`implements`, directive names
-/// after `@`, and top-level keywords at the start of a line.
+/// GraphQL completions, backed by the schema-aware helpers in
+/// `graphql::lsp`.
 pub(crate) fn compute_graphql_completions(
     text: &Rope,
     offset: usize,
 ) -> Vec<lsp_types::CompletionItem> {
     let document = text.to_string();
-    let clamped = offset.min(document.len());
-    let position = text.offset_to_position(clamped);
-    let line_start = text.line_start_offset(position.line as usize);
-    if line_start > clamped {
-        return Vec::new();
-    }
-    let before_cursor = &document[line_start..clamped];
-    let trimmed = before_cursor.trim_start();
-    let prefix = trimmed
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-        .next_back()
-        .unwrap_or_default();
-    let mut items = Vec::new();
-    let directive_context = trimmed
-        .rfind('@')
-        .is_some_and(|at| !trimmed[at + 1..].contains(char::is_whitespace));
-    let type_context = trimmed
-        .rsplit(['{', '}'])
-        .next()
-        .is_some_and(|tail| tail.contains(':') || tail.trim_end().ends_with("implements"));
-    if directive_context {
-        for name in crate::graphql::declared_directive_names(&document) {
-            if name.starts_with(prefix) {
-                items.push(completion_item(
-                    &name,
-                    lsp_types::CompletionItemKind::FUNCTION,
-                    "GraphQL directive",
-                ));
-            }
-        }
-    } else if type_context {
-        for name in crate::graphql::declared_type_names(&document) {
-            if name.starts_with(prefix) {
-                items.push(completion_item(
-                    &name,
-                    lsp_types::CompletionItemKind::TYPE_PARAMETER,
-                    "GraphQL type",
-                ));
-            }
-        }
-    } else {
-        for keyword in [
-            "type",
-            "interface",
-            "union",
-            "enum",
-            "input",
-            "scalar",
-            "schema",
-            "directive",
-            "extend",
-        ] {
-            if keyword.starts_with(prefix) {
-                items.push(completion_item(
-                    keyword,
-                    lsp_types::CompletionItemKind::KEYWORD,
-                    "GraphQL keyword",
-                ));
-            }
-        }
-    }
-    items
+    crate::graphql::lsp::completions(&document, offset.min(document.len()))
+        .into_iter()
+        .map(|completion| lsp_types::CompletionItem {
+            label: completion.label,
+            kind: Some(graphql_completion_kind(completion.kind)),
+            detail: Some(completion.detail),
+            ..Default::default()
+        })
+        .collect()
 }
 
-fn completion_item(
-    label: &str,
-    kind: lsp_types::CompletionItemKind,
-    detail: &str,
-) -> lsp_types::CompletionItem {
-    lsp_types::CompletionItem {
-        label: label.to_string(),
-        kind: Some(kind),
-        detail: Some(detail.to_string()),
-        ..Default::default()
+fn graphql_completion_kind(
+    kind: crate::graphql::lsp::CompletionKind,
+) -> lsp_types::CompletionItemKind {
+    use crate::graphql::lsp::CompletionKind as Kind;
+    match kind {
+        Kind::Field => lsp_types::CompletionItemKind::FIELD,
+        Kind::Argument => lsp_types::CompletionItemKind::PROPERTY,
+        Kind::EnumValue => lsp_types::CompletionItemKind::ENUM_MEMBER,
+        Kind::Type => lsp_types::CompletionItemKind::TYPE_PARAMETER,
+        Kind::Directive => lsp_types::CompletionItemKind::FUNCTION,
+        Kind::Keyword => lsp_types::CompletionItemKind::KEYWORD,
+        Kind::Fragment => lsp_types::CompletionItemKind::SNIPPET,
+        Kind::Variable => lsp_types::CompletionItemKind::VARIABLE,
+    }
+}
+
+pub(crate) struct GraphqlHoverProvider;
+
+impl HoverProvider for GraphqlHoverProvider {
+    fn hover(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Task<anyhow::Result<Option<lsp_types::Hover>>> {
+        let document = text.to_string();
+        let hover = crate::graphql::lsp::hover(&document, offset.min(document.len()));
+        Task::ready(Ok(hover.map(|hover| lsp_types::Hover {
+            contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+                kind: lsp_types::MarkupKind::Markdown,
+                value: hover.markdown,
+            }),
+            range: Some(lsp_types::Range::new(
+                text.offset_to_position(hover.start),
+                text.offset_to_position(hover.end),
+            )),
+        })))
+    }
+}
+
+pub(crate) struct GraphqlDefinitionProvider;
+
+impl gpui_kit::base::input::DefinitionProvider for GraphqlDefinitionProvider {
+    fn definitions(
+        &self,
+        text: &gpui_kit::base::input::Rope,
+        offset: usize,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Task<Result<Vec<lsp_types::LocationLink>>> {
+        let document = text.to_string();
+        let clamped = offset.min(document.len());
+        let definition = crate::graphql::lsp::definition(&document, clamped);
+        let origin = crate::graphql::lsp::word_at(&document, clamped);
+        Task::ready(Ok(definition
+            .map(|(start, end)| lsp_types::LocationLink {
+                origin_selection_range: origin.map(|(_, start, end)| {
+                    lsp_types::Range::new(
+                        text.offset_to_position(start),
+                        text.offset_to_position(end),
+                    )
+                }),
+                target_uri: "file:///graphql".parse().expect("valid uri"),
+                target_range: lsp_types::Range::new(
+                    text.offset_to_position(start),
+                    text.offset_to_position(end),
+                ),
+                target_selection_range: lsp_types::Range::new(
+                    text.offset_to_position(start),
+                    text.offset_to_position(end),
+                ),
+            })
+            .into_iter()
+            .collect()))
     }
 }
 

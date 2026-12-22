@@ -7,6 +7,7 @@
 //! - Introspection results (`__schema`) exported as JSON or YAML, which are
 //!   converted to the same in-memory schema before being analyzed.
 
+pub(crate) mod lsp;
 mod openapi;
 mod parser;
 mod schema;

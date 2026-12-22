@@ -78,10 +78,12 @@ impl Workspace {
                 state.lsp_mut().completion_provider = Some(Rc::new(ProtoCompletionProvider));
                 state.lsp_mut().hover_provider = Some(Rc::new(ProtoHoverProvider));
             } else if language == crate::graphql::LANGUAGE {
-                state.lsp_mut().definition_provider = Some(Rc::new(OpenApiDefinitionProvider));
+                state.lsp_mut().definition_provider =
+                    Some(Rc::new(crate::openapi_lsp::GraphqlDefinitionProvider));
                 state.lsp_mut().completion_provider =
                     Some(Rc::new(crate::openapi_lsp::GraphqlCompletionProvider));
-                state.lsp_mut().hover_provider = Some(Rc::new(OpenApiHoverProvider));
+                state.lsp_mut().hover_provider =
+                    Some(Rc::new(crate::openapi_lsp::GraphqlHoverProvider));
             } else {
                 state.lsp_mut().definition_provider = Some(Rc::new(OpenApiDefinitionProvider));
                 state.lsp_mut().completion_provider = Some(Rc::new(OpenApiCompletionProvider));
