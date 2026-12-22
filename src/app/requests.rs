@@ -1640,6 +1640,11 @@ impl Workspace {
                                 tab.request_result = message;
                             }
                             SubscriptionUpdate::Event(event) => {
+                                if let Some(issue) =
+                                    crate::graphql::subscription_event_issue(&event.data)
+                                {
+                                    tab.request_validation_message = issue;
+                                }
                                 tab.raw_response_body.push_str(&event.data);
                                 tab.raw_response_body.push('\n');
                                 tab.sse_bytes = tab.raw_response_body.len();
@@ -2362,6 +2367,13 @@ impl Workspace {
                             headers,
                         } => {
                             let tab = &mut workspace.request_tabs[tab_pos];
+                            if is_graphql_subscription
+                                && let Some(issue) = events.iter().find_map(|event| {
+                                    crate::graphql::subscription_event_issue(&event.data)
+                                })
+                            {
+                                tab.request_validation_message = issue;
+                            }
                             tab.is_sse = true;
                             tab.sse_streaming = true;
                             tab.sse_events.extend(events);

@@ -545,6 +545,27 @@ pub(crate) fn export_schema(source: &str, target: &str) -> Option<String> {
     crate::formats::serialize_document(&schema.to_introspection(), target)
 }
 
+/// Checks one subscription payload (`next`/`data` message) and returns a
+/// human-readable issue when it is not a valid GraphQL response.
+pub(crate) fn subscription_event_issue(data: &str) -> Option<String> {
+    let value = serde_json::from_str::<Value>(data).ok()?;
+    if let Some(errors) = value.get("errors").and_then(Value::as_array) {
+        let messages = errors
+            .iter()
+            .filter_map(|error| error.get("message").and_then(Value::as_str))
+            .collect::<Vec<_>>();
+        return Some(if messages.is_empty() {
+            "GraphQL event contains errors".to_string()
+        } else {
+            format!("GraphQL error: {}", messages.join("; "))
+        });
+    }
+    if value.get("data").is_none() {
+        return Some("GraphQL event has neither `data` nor `errors`".to_string());
+    }
+    None
+}
+
 /// Converts an introspection result (JSON or YAML) to SDL.
 pub(crate) fn introspection_to_sdl(source: &str) -> Option<String> {
     let value = crate::formats::parse_document_value(source)?;
@@ -1149,6 +1170,17 @@ type User {
             assert!(sdl.contains("hello: String"));
         });
         server.join().expect("server");
+    }
+
+    #[test]
+    fn checks_subscription_event_payloads() {
+        assert!(subscription_event_issue(r#"{"data":{"ticks":1}}"#).is_none());
+        assert_eq!(
+            subscription_event_issue(r#"{"errors":[{"message":"boom"}]}"#).as_deref(),
+            Some("GraphQL error: boom")
+        );
+        assert!(subscription_event_issue(r#"{"unexpected":true}"#).is_some());
+        assert!(subscription_event_issue("not json").is_none());
     }
 
     #[test]

@@ -82,7 +82,9 @@ endpoint answers with Server-Sent Events, the response streams into the event
 log and can be canceled like any other SSE request. With a `ws://` or `wss://`
 endpoint, the subscription runs over WebSocket using
 `graphql-transport-ws` (or the legacy `graphql-ws` protocol when the server
-selects it), and the message stream is shown in the same event log.
+selects it), and the message stream is shown in the same event log. Every
+streamed event is checked for GraphQL `errors`, which are surfaced as a request
+warning.
 
 The request tab's **POST / GET** switch controls the transport. GET moves
 `query`, `operationName`, `variables` and `extensions` into the URL query
