@@ -10,6 +10,20 @@ impl Workspace {
     ) -> AnyElement {
         let ui_language = self.settings.ui_language.clone();
         let menu_language = ui_language.clone();
+        // On Windows the window buttons are native hit-test areas, so the OS
+        // posts WM_CLOSE for the close button, Alt+F4 and the taskbar button.
+        // Run the same unsaved-changes flow before letting the window go.
+        if cfg!(target_os = "windows") {
+            let close_workspace = cx.entity();
+            window.on_window_should_close(cx, move |window, cx| {
+                let _ = close_workspace.update(cx, |this, cx| {
+                    this.close_window(window, cx);
+                });
+                // close_window opens the confirmation dialog and calls
+                // remove_window itself once there is nothing left to save.
+                false
+            });
+        }
         let window_corners = window_corner_radii(window, cx);
         let tab_border = cx.theme().border;
         let effective_window_controls = resolve_window_controls_layout(
@@ -104,19 +118,32 @@ impl Workspace {
                                     .on_click(|_, window, _| window.zoom_window()),
                             )
                             .into_any_element(),
-                        WindowControl::Close => Button::new("window-close")
-                            .icon(assets::IconName::WindowClose)
-                            .ghost()
-                            .small()
-                            .w(px(chrome::WINDOW_CONTROL_WIDTH))
-                            .h(px(chrome::WINDOW_CONTROL_HEIGHT))
-                            .rounded(px(crate::design::radius::WINDOW_CONTROL))
-                            .accessibility_label(ui_text(&ui_language, "Close window"))
-                            .tooltip(ui_text(&ui_language, "Close window"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_window(window, cx);
-                            }))
-                            .into_any_element(),
+                        WindowControl::Close => {
+                            let close_button = Button::new("window-close")
+                                .icon(assets::IconName::WindowClose)
+                                .ghost()
+                                .small()
+                                .w(px(chrome::WINDOW_CONTROL_WIDTH))
+                                .h(px(chrome::WINDOW_CONTROL_HEIGHT))
+                                .rounded(px(crate::design::radius::WINDOW_CONTROL))
+                                .accessibility_label(ui_text(&ui_language, "Close window"))
+                                .tooltip(ui_text(&ui_language, "Close window"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    // On Windows the native hit-test path posts
+                                    // WM_CLOSE, handled by on_window_should_close.
+                                    if !cfg!(target_os = "windows") {
+                                        this.close_window(window, cx);
+                                    }
+                                }));
+                            if cfg!(target_os = "windows") {
+                                div()
+                                    .window_control_area(WindowControlArea::Close)
+                                    .child(close_button)
+                                    .into_any_element()
+                            } else {
+                                close_button.into_any_element()
+                            }
+                        }
                     }),
             );
         let workspace_entity = cx.entity();
