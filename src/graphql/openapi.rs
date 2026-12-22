@@ -328,10 +328,10 @@ impl Schema {
         for field in fields {
             let mut is_required = false;
             let mut schema = self.type_schema(&field.ty, &mut is_required);
-            if let Some(description) = field_description(field) {
-                if let Some(object) = schema.as_object_mut() {
-                    object.insert("description".to_string(), Value::String(description));
-                }
+            if let Some(description) = field_description(field)
+                && let Some(object) = schema.as_object_mut()
+            {
+                object.insert("description".to_string(), Value::String(description));
             }
             properties.insert(field.name.clone(), schema);
             if is_required {
@@ -376,13 +376,13 @@ impl Schema {
         for field in fields {
             let mut is_required = false;
             let mut schema = self.type_schema(&field.ty, &mut is_required);
-            if let Some(description) = &field.description {
-                if let Some(object) = schema.as_object_mut() {
-                    object.insert(
-                        "description".to_string(),
-                        Value::String(description.clone()),
-                    );
-                }
+            if let Some(description) = &field.description
+                && let Some(object) = schema.as_object_mut()
+            {
+                object.insert(
+                    "description".to_string(),
+                    Value::String(description.clone()),
+                );
             }
             properties.insert(field.name.clone(), schema);
             if is_required && field.default.is_none() {
@@ -568,7 +568,7 @@ fn sanitize_variable(name: &str) -> String {
 
 fn to_upper_camel(name: &str) -> String {
     let mut output = String::new();
-    for part in name.split(|ch: char| ch == '_' || ch == '-') {
+    for part in name.split(['_', '-']) {
         let mut chars = part.chars();
         if let Some(first) = chars.next() {
             output.extend(first.to_uppercase());

@@ -526,7 +526,7 @@ impl Schema {
                 let args = directive
                     .args
                     .iter()
-                    .map(|arg| render_input_value(arg))
+                    .map(render_input_value)
                     .collect::<Vec<_>>()
                     .join(", ");
                 output.push_str(&args);
@@ -618,12 +618,11 @@ fn servers_from_comments(comments: &[Comment]) -> Vec<String> {
     let mut servers = Vec::new();
     for comment in comments {
         for marker in ["@server", "@endpoint", "@url"] {
-            if let Some(rest) = comment.text.split(marker).nth(1) {
-                if let Some(url) = first_http_url(rest) {
-                    if !servers.contains(&url) {
-                        servers.push(url);
-                    }
-                }
+            if let Some(rest) = comment.text.split(marker).nth(1)
+                && let Some(url) = first_http_url(rest)
+                && !servers.contains(&url)
+            {
+                servers.push(url);
             }
         }
     }
@@ -1000,15 +999,15 @@ fn validate_operations(schema: &Schema, diagnostics: &mut Vec<Diagnostic>) {
             .name
             .clone()
             .unwrap_or_else(|| format!("anonymous {}", operation.kind));
-        if let Some(name) = &operation.name {
-            if !operation_names.insert(name.clone()) {
-                diagnostics.push(diagnostic(
-                    Severity::Error,
-                    format!("Duplicate operation name `{name}`"),
-                    operation.pos,
-                    operation.end,
-                ));
-            }
+        if let Some(name) = &operation.name
+            && !operation_names.insert(name.clone())
+        {
+            diagnostics.push(diagnostic(
+                Severity::Error,
+                format!("Duplicate operation name `{name}`"),
+                operation.pos,
+                operation.end,
+            ));
         }
         let mut variable_names = BTreeSet::new();
         for variable in &operation.variables {
@@ -1122,17 +1121,17 @@ fn walk_selections(
                         .iter()
                         .find(|argument| &argument.name == argument_name)
                     {
-                        if let Some(variable) = value.strip_prefix('$') {
-                            if !variable_names.contains(variable) {
-                                diagnostics.push(diagnostic(
-                                    Severity::Error,
-                                    format!(
-                                        "Unknown variable `${variable}` used by argument `{argument_name}`"
-                                    ),
-                                    field.pos,
-                                    field.end,
-                                ));
-                            }
+                        if let Some(variable) = value.strip_prefix('$')
+                            && !variable_names.contains(variable)
+                        {
+                            diagnostics.push(diagnostic(
+                                Severity::Error,
+                                format!(
+                                    "Unknown variable `${variable}` used by argument `{argument_name}`"
+                                ),
+                                field.pos,
+                                field.end,
+                            ));
                         }
                         let _ = argument;
                     } else {

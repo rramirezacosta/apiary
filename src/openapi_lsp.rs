@@ -378,7 +378,7 @@ impl CodeActionProvider for GraphqlIntrospectionCodeActionProvider {
         if action.data.as_ref().and_then(Value::as_str) == Some(ACTION_GRAPHQL_INTROSPECTION) {
             let source = state.read(cx).text().to_string();
             if let Some(sdl) = crate::graphql::introspection_to_sdl(&source) {
-                let _ = state.update(cx, |state, cx| state.replace_all(sdl, window, cx));
+                state.update(cx, |state, cx| state.replace_all(sdl, window, cx));
             }
         }
         Task::ready(Ok(()))

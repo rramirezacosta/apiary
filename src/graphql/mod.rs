@@ -57,10 +57,10 @@ fn parse_source(source: &str, format: Format) -> Option<Value> {
 /// Analyzes a GraphQL document, producing diagnostics and an OpenAPI-shaped
 /// value that the existing preview and request tabs can consume.
 pub(crate) fn analyze(source: &str, format: Format) -> Analysis {
-    if let Some(value) = parse_source(source, format) {
-        if has_introspection_schema(&value) {
-            return analyze_introspection(&value);
-        }
+    if let Some(value) = parse_source(source, format)
+        && has_introspection_schema(&value)
+    {
+        return analyze_introspection(&value);
     }
     match parser::parse_sdl(source) {
         Ok(document) => {

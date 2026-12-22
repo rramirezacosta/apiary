@@ -646,10 +646,10 @@ impl Lexer {
                                             }
                                         }
                                     }
-                                    if let Ok(code) = u32::from_str_radix(&digits, 16) {
-                                        if let Some(decoded) = char::from_u32(code) {
-                                            text.push(decoded);
-                                        }
+                                    if let Ok(code) = u32::from_str_radix(&digits, 16)
+                                        && let Some(decoded) = char::from_u32(code)
+                                    {
+                                        text.push(decoded);
                                     }
                                 }
                                 other => text.push(other),

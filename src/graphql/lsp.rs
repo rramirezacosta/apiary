@@ -203,10 +203,7 @@ fn resolve_context<'a>(
     None
 }
 
-fn operation_at<'a>(
-    document: &'a parser::SchemaDoc,
-    cursor: Pos,
-) -> Option<&'a parser::ExecutableOperation> {
+fn operation_at(document: &parser::SchemaDoc, cursor: Pos) -> Option<&parser::ExecutableOperation> {
     document
         .operations
         .iter()
@@ -372,20 +369,20 @@ pub fn completions(source: &str, offset: usize) -> Vec<GraphqlCompletion> {
     let cursor = offset_to_pos(source, offset);
 
     // Directives are valid almost everywhere.
-    if let Some(at) = before.rfind('@') {
-        if !before[at + 1..].contains(char::is_whitespace) {
-            let mut items = Vec::new();
-            for directive in schema.directive_names_in_document(&document) {
-                if directive.starts_with(&prefix) {
-                    items.push(GraphqlCompletion::new(
-                        directive,
-                        "GraphQL directive",
-                        CompletionKind::Directive,
-                    ));
-                }
+    if let Some(at) = before.rfind('@')
+        && !before[at + 1..].contains(char::is_whitespace)
+    {
+        let mut items = Vec::new();
+        for directive in schema.directive_names_in_document(&document) {
+            if directive.starts_with(&prefix) {
+                items.push(GraphqlCompletion::new(
+                    directive,
+                    "GraphQL directive",
+                    CompletionKind::Directive,
+                ));
             }
-            return items;
         }
+        return items;
     }
 
     let Some(operation) = operation_at(&document, cursor) else {
@@ -659,13 +656,13 @@ pub fn definition(source: &str, offset: usize) -> Option<(usize, usize)> {
                 pos_to_offset(source, field.end),
             ));
         }
-        if let NamedKind::Enum { values } = &named.kind {
-            if values.iter().any(|value| value.name == word) {
-                return Some((
-                    pos_to_offset(source, named.pos),
-                    pos_to_offset(source, named.end),
-                ));
-            }
+        if let NamedKind::Enum { values } = &named.kind
+            && values.iter().any(|value| value.name == word)
+        {
+            return Some((
+                pos_to_offset(source, named.pos),
+                pos_to_offset(source, named.end),
+            ));
         }
     }
     None
