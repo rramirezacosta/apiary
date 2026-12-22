@@ -1800,14 +1800,50 @@ impl Workspace {
         );
         cx.notify();
 
-        // Introspection uses the workspace auth settings and session cookies,
-        // the same inputs a new request tab starts from.
+        // Introspection reuses the active request tab's auth and headers for
+        // this document, falling back to the workspace defaults, plus session
+        // cookies.
         let env_vars = self.active_env_variables();
         let mut server = api::substitute_env_vars(&server, &env_vars);
-        let auth_mode = self.auth_mode.clone();
-        let auth_name = api::substitute_env_vars(&self.auth_name_input.read(cx).value(), &env_vars);
-        let auth_secret = api::substitute_env_vars(&self.bearer_input.read(cx).value(), &env_vars);
-        let mut request_headers = Vec::new();
+        let tab_auth = self
+            .active_request_tab
+            .and_then(|tab_id| {
+                self.request_tabs
+                    .iter()
+                    .find(|tab| tab.id == tab_id && tab.document_id == document_id)
+            })
+            .map(|tab| {
+                (
+                    tab.auth_mode.clone(),
+                    api::substitute_env_vars(&tab.auth_name_input.read(cx).value(), &env_vars),
+                    api::substitute_env_vars(&tab.bearer_input.read(cx).value(), &env_vars),
+                    tab.headers
+                        .iter()
+                        .filter(|row| row.enabled)
+                        .filter_map(|row| {
+                            let name = row.name_input.read(cx).value().trim().to_string();
+                            (!name.is_empty()).then(|| {
+                                (
+                                    name,
+                                    api::substitute_env_vars(
+                                        &row.value_input.read(cx).value(),
+                                        &env_vars,
+                                    ),
+                                )
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            });
+        let (auth_mode, auth_name, auth_secret, mut request_headers) =
+            tab_auth.unwrap_or_else(|| {
+                (
+                    self.auth_mode.clone(),
+                    api::substitute_env_vars(&self.auth_name_input.read(cx).value(), &env_vars),
+                    api::substitute_env_vars(&self.bearer_input.read(cx).value(), &env_vars),
+                    Vec::new(),
+                )
+            });
         api::apply_auth(
             &auth_mode,
             &auth_name,

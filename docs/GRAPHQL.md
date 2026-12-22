@@ -108,7 +108,9 @@ even when GET is selected.
 
 When a GraphQL document declares an endpoint, the preview header shows
 **Fetch schema**: it runs the standard introspection query against that
-endpoint. If the document contains executable operations, the fetched schema is
+endpoint. The fetch uses the active request tab's authentication and headers
+for this document (falling back to the workspace auth settings), plus session
+cookies. If the document contains executable operations, the fetched schema is
 attached to it (shown as a **Schema attached** chip) so the operations are
 validated and previewed against it without opening a second tab. Otherwise the
 result opens as a new SDL document. The **Merge attached schema into document**
