@@ -1696,6 +1696,51 @@ message HelloReply { string message = 1; }
         workspace.apply_proto_analysis(document_id, generation, analysis, cx);
     }
 
+    fn load_graphql_sample(
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let source = r#"# @server https://api.example.com/graphql
+"""A small bookstore API."""
+type Query {
+  "Look up a book by id."
+  book(id: ID!): Book
+  books(first: Int = 10, filter: BookFilter): [Book!]!
+}
+
+type Mutation {
+  addBook(input: AddBookInput!): Book!
+}
+
+type Book {
+  id: ID!
+  title: String!
+  author: Author
+  genres: [Genre!]!
+}
+
+type Author { name: String! }
+enum Genre { FICTION HISTORY SCIENCE }
+input BookFilter { title: String genre: Genre }
+input AddBookInput { title: String! author: String }
+"#;
+        workspace.add_document(
+            "bookstore.graphql".to_string(),
+            None,
+            source.to_string(),
+            crate::graphql::LANGUAGE,
+            window,
+            cx,
+        );
+        let (document_id, generation) = {
+            let document = &workspace.documents[workspace.active_document];
+            (document.id, document.validation_generation)
+        };
+        let analysis = crate::graphql::analyze(source, Format::Yaml);
+        workspace.apply_analysis(document_id, generation, analysis, cx);
+    }
+
     fn parse_rgb_hex(value: &str) -> Option<(u8, u8, u8)> {
         let hex = value.strip_prefix('#')?;
         if hex.len() < 6 {
@@ -2007,6 +2052,31 @@ message HelloReply { string message = 1; }
             load_sample(workspace, window, cx);
             let document_id = workspace.documents[workspace.active_document].id;
             workspace.open_request_tab(document_id, 0, window, cx);
+        },
+    );
+    capture(
+        &mut cx,
+        "preview-graphql-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        load_graphql_sample,
+    );
+    capture(
+        &mut cx,
+        "request-tab-graphql-vscode-dark",
+        (1440., 900.),
+        ThemePreset::VscodeDark,
+        &runtime,
+        &client,
+        |workspace, window, cx| {
+            load_graphql_sample(workspace, window, cx);
+            let document_id = workspace.documents[workspace.active_document].id;
+            workspace.open_request_tab(document_id, 0, window, cx);
+            if let Some(tab) = workspace.request_tabs.last_mut() {
+                tab.section = super::RequestSection::Body;
+            }
         },
     );
     capture(

@@ -34,6 +34,10 @@ Open `.proto` files with syntax highlighting, live compiler diagnostics, complet
 
 Open a `.graphql`/`.gql` schema or an introspection result (JSON or YAML) and get the same treatment: validation with source positions, root fields browsable as Query/Mutation/Subscription operations, every type in the schema browser, and Try it out posting `{ query, variables }` to your endpoint. See [docs/GRAPHQL.md](docs/GRAPHQL.md) for details.
 
+![Apiary showing a GraphQL schema in the editor and its Query and Mutation fields in the preview](docs/screenshots/graphql-preview.png)
+
+![GraphQL request tab with the query body, a variables editor, and file uploads](docs/screenshots/graphql-request.png)
+
 ### Make it yours
 
 Choose from 35 built-in light and dark themes, switch on Vim mode, and use the interface in English, Spanish, Portuguese (Brazil), French, German, Japanese, Simplified Chinese, Russian, Korean, Esperanto, or Italian.
