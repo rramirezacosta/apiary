@@ -1,6 +1,6 @@
 [package]
 name = "apiary"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Native OpenAPI editor and API explorer"
 license = "GPL-3.0-or-later"
