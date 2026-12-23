@@ -4,11 +4,11 @@
 
 <h1 align="center">Apiary</h1>
 
-<p align="center"><strong>A native desktop editor and API explorer for OpenAPI specifications.</strong></p>
+<p align="center"><strong>A native desktop editor and API explorer for OpenAPI specifications, with experimental GraphQL and gRPC support.</strong></p>
 
 ![Apiary showing an OpenAPI document on the left and the API preview on the right](docs/screenshots/editor.png)
 
-Apiary turns an OpenAPI document into something you can actually work with: edit and validate the spec, browse it as living documentation, and call the API it describes, all from one window.
+Apiary turns an API document into something you can actually work with: edit and validate the spec, browse it as living documentation, and call the API it describes, all from one window. OpenAPI is the primary format; GraphQL and gRPC are supported experimentally.
 
 ## Features
 
@@ -26,17 +26,19 @@ Try any operation from the preview or open a request tab: query and path paramet
 
 ![Apiary request tab with parameters on the left and a JSON response on the right](docs/screenshots/request.png)
 
-### Talk to gRPC services
+### Talk to gRPC services (experimental)
 
 Open `.proto` files with syntax highlighting, live compiler diagnostics, completions and hover docs, then browse services and methods in the preview. Request tabs can call gRPC methods with JSON messages and metadata, covering unary, server-streaming, client-streaming and bidirectional-streaming methods, and they generate matching `grpcurl` commands. Enter a `grpc://host:port` target in the Open URL dialog to discover services through server reflection.
 
-### GraphQL, too
+### GraphQL, too (experimental)
 
 Open a `.graphql`/`.gql` schema or an introspection result (JSON or YAML) and get the same treatment: validation with source positions, root fields browsable as Query/Mutation/Subscription operations, every type in the schema browser, and Try it out posting `{ query, variables }` to your endpoint. See [docs/GRAPHQL.md](docs/GRAPHQL.md) for details.
 
 ![Apiary showing a GraphQL schema in the editor and its Query and Mutation fields in the preview](docs/screenshots/graphql-preview.png)
 
 ![GraphQL request tab with the query body, a variables editor, and file uploads](docs/screenshots/graphql-request.png)
+
+> **Experimental:** GraphQL and gRPC support are newer than the OpenAPI workflow. Document handling, request tabs and generated previews for them may change between releases.
 
 ### Make it yours
 
@@ -54,7 +56,7 @@ Download a build for your platform from [Releases](https://github.com/rramirezac
 
 ## Quick start
 
-1. Open a document: drop in a YAML, JSON, or GraphQL file, open a URL, or start from a blank API.
+1. Open a document: drop in a YAML, JSON, GraphQL, or `.proto` file, open a URL, or start from a blank API.
 2. Browse the endpoints in the API preview and pick an operation.
 3. Hit **Try it out**, fill in the parameters, and send the request.
 
