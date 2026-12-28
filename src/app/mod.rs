@@ -510,12 +510,18 @@ struct Document {
     _blur_subscription: Subscription,
 }
 
+fn default_draft_dirty() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct DocumentDraft {
     path: Option<PathBuf>,
     title: String,
     language: String,
     contents: String,
+    #[serde(default = "default_draft_dirty")]
+    dirty: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attached_schema: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1679,7 +1685,7 @@ impl Workspace {
                         .iter_mut()
                         .find(|document| document.path.as_ref() == Some(&path))
                     {
-                        document.dirty = true;
+                        document.dirty = draft.dirty;
                         *document.attached_schema.borrow_mut() = draft.attached_schema.clone();
                         document.attached_schema_source = draft.attached_schema_source.clone();
                         draft.attached_schema.is_some().then_some(document.id)
@@ -1705,7 +1711,7 @@ impl Workspace {
             );
             let restored_id = {
                 if let Some(document) = workspace.documents.last_mut() {
-                    document.dirty = true;
+                    document.dirty = draft.dirty;
                     *document.attached_schema.borrow_mut() = draft.attached_schema.clone();
                     document.attached_schema_source = draft.attached_schema_source.clone();
                     draft.attached_schema.is_some().then_some(document.id)

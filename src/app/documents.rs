@@ -272,6 +272,7 @@ impl Workspace {
                 title: document.title.clone(),
                 language: document.language.to_string(),
                 contents: document.editor.read(cx).value().to_string(),
+                dirty: document.dirty,
                 attached_schema: document.attached_schema.borrow().clone(),
                 attached_schema_source: document.attached_schema_source.clone(),
             })
@@ -2469,7 +2470,25 @@ impl Workspace {
             .map(|document| (document.id, document.title.clone()));
         let Some((document_id, title)) = next_dirty_document else {
             self.pending_window_close_discards.clear();
-            save_drafts(&[]);
+            let attached_only = self
+                .documents
+                .iter()
+                .filter(|document| {
+                    !document.dirty
+                        && document.path.is_some()
+                        && document.attached_schema.borrow().is_some()
+                })
+                .map(|document| DocumentDraft {
+                    path: document.path.clone(),
+                    title: document.title.clone(),
+                    language: document.language.to_string(),
+                    contents: document.saved_contents.clone(),
+                    dirty: false,
+                    attached_schema: document.attached_schema.borrow().clone(),
+                    attached_schema_source: document.attached_schema_source.clone(),
+                })
+                .collect::<Vec<_>>();
+            save_drafts(&attached_only);
             window.remove_window();
             return;
         };
