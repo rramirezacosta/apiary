@@ -810,6 +810,7 @@ impl Workspace {
             || show_tab_close_row
             || show_preview_row
             || show_follow_row
+            || show_density_row
             || show_all_rows
         {
             if show_lang || show_all_rows {
@@ -2078,6 +2079,12 @@ fn section_matches(section: SettingsSection, query: &str, ui_language: &str) -> 
                 "Follow editor cursor",
                 "Sync the preview pane to the operation or schema under the cursor by default.",
                 "follow cursor sync scroll preview",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Compact rows",
+                "Tighter row heights in endpoint lists, request tables and response headers.",
+                "density compact spacing table list row height",
             )
         }
         SettingsSection::Editor => {
@@ -2138,6 +2145,12 @@ fn section_matches(section: SettingsSection, query: &str, ui_language: &str) -> 
                 "Allow self-signed TLS on localhost",
                 "Skip TLS certificate verification only for https://localhost and 127.0.0.1.",
                 "tls ssl certificate self-signed localhost 127.0.0.1 insecure https",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Proto include paths",
+                "Extra directories used to resolve imports in .proto files.",
+                "grpc protobuf proto import include directory path",
             )
         }
         SettingsSection::Advanced => {

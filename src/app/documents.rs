@@ -265,7 +265,16 @@ impl Workspace {
     }
 
     pub(super) fn mark_external_change(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if path.file_name().is_some_and(|name| name == ".vimcorerc") {
+        let is_home_vimrc = directories::UserDirs::new()
+            .map(|dirs| dirs.home_dir().join(".vimcorerc"))
+            .is_some_and(|vimrc| {
+                vimrc == path
+                    || fs::canonicalize(&vimrc)
+                        .ok()
+                        .zip(fs::canonicalize(path).ok())
+                        .is_some_and(|(a, b)| a == b)
+            });
+        if is_home_vimrc {
             for document in &mut self.documents {
                 document.vim_engine.reload_config();
             }
@@ -273,14 +282,25 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let Some(document) = self
-            .documents
-            .iter_mut()
-            .find(|document| document.path.as_deref() == Some(path))
-        else {
+        let canonical_event = fs::canonicalize(path).ok();
+        let Some(document) = self.documents.iter_mut().find(|document| {
+            document.path.as_deref() == Some(path)
+                || canonical_event.as_ref().is_some_and(|event_canon| {
+                    document
+                        .path
+                        .as_deref()
+                        .and_then(|doc_path| fs::canonicalize(doc_path).ok())
+                        .as_ref()
+                        == Some(event_canon)
+                })
+        }) else {
             return;
         };
-        let disk_contents = fs::read_to_string(path).ok();
+        let disk_contents = match fs::read_to_string(path) {
+            Ok(contents) => Some(contents),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return,
+        };
         if disk_contents.as_deref() == Some(document.saved_contents.as_str()) {
             return;
         }

@@ -1497,8 +1497,6 @@ impl Workspace {
         // request builder, which only accepts http(s) endpoints.
         if is_graphql_subscription && (server.starts_with("ws://") || server.starts_with("wss://"))
         {
-            use base64::Engine as _;
-
             let payload = match serde_json::from_str::<serde_json::Value>(&raw_body_text) {
                 Ok(value) if value.get("query").is_some() => value,
                 _ => {
@@ -1513,22 +1511,21 @@ impl Workspace {
                 }
             };
             let mut handshake_headers = extra_headers.clone();
-            match auth_mode.as_str() {
-                "bearer" if !bearer_value.trim().is_empty() => handshake_headers.push((
-                    "Authorization".to_string(),
-                    format!("Bearer {}", bearer_value.trim()),
-                )),
-                "basic" if !bearer_value.is_empty() => handshake_headers.push((
-                    "Authorization".to_string(),
-                    format!(
-                        "Basic {}",
-                        base64::engine::general_purpose::STANDARD.encode(&bearer_value)
-                    ),
-                )),
-                "header" if !auth_name.is_empty() => {
-                    handshake_headers.push((auth_name.clone(), bearer_value.clone()));
-                }
-                _ => {}
+            api::apply_auth(
+                &auth_mode,
+                &auth_name,
+                &bearer_value,
+                &mut server,
+                &mut handshake_headers,
+            );
+            let now_secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            if let Ok(parsed) = url::Url::parse(&server)
+                && let Some(cookie) = self.cookie_jar.cookie_header_for_url(&parsed, now_secs)
+            {
+                handshake_headers.push(("Cookie".to_string(), cookie));
             }
             let generation = {
                 let tab = &mut self.request_tabs[tab_position];
@@ -1643,15 +1640,24 @@ impl Workspace {
                                 tab.request_result = message;
                             }
                             SubscriptionUpdate::Event(event) => {
+                                const MAX_WS_STREAM_BYTES: usize = 4 * 1024 * 1024;
+                                const MAX_WS_STREAM_EVENTS: usize = 5_000;
                                 if let Some(issue) =
                                     crate::graphql::subscription_event_issue(&event.data)
                                 {
                                     tab.request_validation_message = issue;
                                 }
-                                tab.raw_response_body.push_str(&event.data);
-                                tab.raw_response_body.push('\n');
-                                tab.sse_bytes = tab.raw_response_body.len();
-                                tab.sse_events.push(event);
+                                let next_bytes = tab.raw_response_body.len() + event.data.len() + 1;
+                                if next_bytes <= MAX_WS_STREAM_BYTES
+                                    && tab.sse_events.len() < MAX_WS_STREAM_EVENTS
+                                {
+                                    tab.raw_response_body.push_str(&event.data);
+                                    tab.raw_response_body.push('\n');
+                                    tab.sse_bytes = tab.raw_response_body.len();
+                                    tab.sse_events.push(event);
+                                } else {
+                                    tab.sse_truncated = true;
+                                }
                                 let count = tab.sse_events.len();
                                 tab.request_result = format!(
                                     "{}\n\n{}",
@@ -1956,34 +1962,19 @@ impl Workspace {
         let safe_server_url = api::safe_url_for_display(&server);
         let safe_headers: Vec<(String, String)> = extra_headers
             .iter()
-            .filter(|(k, _)| {
-                let lower = k.to_ascii_lowercase();
-                !lower.contains("auth")
-                    && !lower.contains("token")
-                    && !lower.contains("key")
-                    && !lower.contains("secret")
-                    && !lower.contains("cookie")
-            })
+            .filter(|(k, _)| !api::is_sensitive_name(k))
             .cloned()
             .collect();
         let safe_query: Vec<(String, String)> = extra_query
             .iter()
-            .filter(|(k, _)| {
-                let lower = k.to_ascii_lowercase();
-                !lower.contains("token") && !lower.contains("key") && !lower.contains("secret")
-            })
+            .filter(|(k, _)| !api::is_sensitive_name(k))
             .cloned()
             .collect();
         let history_content_type = content_type.clone();
-        let safe_body_preview = if body.trim().is_empty() {
+        let safe_body_preview = if body.trim().is_empty() || body.len() > 8192 {
             String::new()
-        } else if body.len() <= 8192 {
-            api::curl_snippet(&request)
-                .split_once("--data '")
-                .map(|_| body.clone())
-                .unwrap_or_default()
         } else {
-            String::new()
+            api::redact_json_body(&body).unwrap_or_default()
         };
 
         let generation = {
@@ -2520,16 +2511,25 @@ impl Workspace {
             })
             .cloned()
             .collect();
-        let body_preview = body.trim().chars().take(2048).collect::<String>();
+        let body_preview = api::redact_json_body(body)
+            .unwrap_or_default()
+            .chars()
+            .take(2048)
+            .collect::<String>();
+        let safe_target = if target.contains("://") {
+            api::safe_url_for_display(target)
+        } else {
+            api::safe_url_for_display(&format!("grpc://{target}"))
+        };
         self.request_history.insert(
             0,
             RequestHistoryEntry {
                 method: "GRPC".to_string(),
-                url: format!("{target}/{}", method_path.trim_start_matches('/')),
+                url: format!("{safe_target}/{}", method_path.trim_start_matches('/')),
                 status: status.to_string(),
                 timestamp,
                 operation_path: method_path.to_string(),
-                server_url: target.to_string(),
+                server_url: safe_target,
                 content_type: "application/grpc".to_string(),
                 query_params: Vec::new(),
                 headers: safe_headers,
@@ -2948,11 +2948,19 @@ impl Workspace {
                     };
                     match update {
                         GrpcStreamUpdate::Message(message) => {
+                            const MAX_GRPC_STREAM_BYTES: usize = 4 * 1024 * 1024;
                             let json = proto::message_to_json(&message).unwrap_or_else(|error| {
                                 format!("<could not render message: {error}>")
                             });
-                            tab.raw_response_body.push_str(&json);
-                            tab.raw_response_body.push_str("\n\n");
+                            if tab.raw_response_body.len() + json.len() + 2 <= MAX_GRPC_STREAM_BYTES
+                            {
+                                tab.raw_response_body.push_str(&json);
+                                tab.raw_response_body.push_str("\n\n");
+                            } else if !tab.sse_truncated {
+                                tab.sse_truncated = true;
+                                tab.raw_response_body
+                                    .push_str("… [stream preview truncated at 4 MiB] …\n\n");
+                            }
                             let received = if let Some(grpc) = tab.grpc.as_mut() {
                                 grpc.received_messages += 1;
                                 grpc.received_messages
@@ -3375,6 +3383,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .request_tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .is_none_or(|tab| tab.oauth_fetching)
+        {
+            return;
+        }
         let env_vars = self.active_env_variables();
         let Some((token_url_raw, client_id, client_secret, scope)) = self
             .request_tabs

@@ -756,15 +756,14 @@ impl Workspace {
         }
         self.vim_message = None;
         save_settings(&self.settings);
-        self.status = if self.settings.vim_mode {
-            if self.settings.ui_language == "es" {
-                "Modo Vim activado".to_string()
+        self.status = ui_text(
+            &self.settings.ui_language,
+            if self.settings.vim_mode {
+                "Vim mode enabled"
             } else {
-                "Vim mode enabled".to_string()
-            }
-        } else {
-            ui_text(&self.settings.ui_language, "Vim mode disabled")
-        };
+                "Vim mode disabled"
+            },
+        );
         cx.notify();
         cx.refresh_windows();
     }
@@ -803,6 +802,11 @@ impl Workspace {
             tab.body_input.update(cx, |state, cx| {
                 state.set_line_number(show_line_numbers, window, cx);
             });
+            if let Some(variables_input) = &tab.variables_input {
+                variables_input.update(cx, |state, cx| {
+                    state.set_line_number(show_line_numbers, window, cx);
+                });
+            }
             tab.response_input.update(cx, |state, cx| {
                 state.set_line_number(show_line_numbers, window, cx);
             });
@@ -1226,6 +1230,11 @@ impl Workspace {
             tab.body_input.update(cx, |state, cx| {
                 state.set_soft_wrap(wrap, window, cx);
             });
+            if let Some(variables_input) = &tab.variables_input {
+                variables_input.update(cx, |state, cx| {
+                    state.set_soft_wrap(wrap, window, cx);
+                });
+            }
         }
         save_settings(&self.settings);
         self.status = ui_text(
@@ -1263,6 +1272,9 @@ impl Workspace {
             tab_item
                 .body_input
                 .update(cx, |state, cx| state.set_tab_size(tab, cx));
+            if let Some(variables_input) = &tab_item.variables_input {
+                variables_input.update(cx, |state, cx| state.set_tab_size(tab, cx));
+            }
         }
         save_settings(&self.settings);
         self.status = ui_text_with(
@@ -1343,6 +1355,7 @@ impl Workspace {
                     || self.settings.tab_close_button_position != defaults.tab_close_button_position
                     || self.settings.show_preview != defaults.show_preview
                     || self.settings.follow_cursor != defaults.follow_cursor
+                    || self.settings.compact_rows != defaults.compact_rows
             }
             SettingsSection::Editor => {
                 self.settings.vim_mode != defaults.vim_mode
@@ -1354,6 +1367,8 @@ impl Workspace {
                     || self.settings.editor_font_size != defaults.editor_font_size
                     || self.settings.editor_line_spacing_percent
                         != defaults.editor_line_spacing_percent
+                    || self.settings.ui_font_family != defaults.ui_font_family
+                    || self.settings.editor_font_family != defaults.editor_font_family
             }
             SettingsSection::Requests => {
                 self.settings.validation_limit_mb != defaults.validation_limit_mb
@@ -1361,6 +1376,7 @@ impl Workspace {
                     || self.settings.follow_redirects != defaults.follow_redirects
                     || self.settings.allow_insecure_localhost_tls
                         != defaults.allow_insecure_localhost_tls
+                    || self.settings.proto_include_paths != defaults.proto_include_paths
             }
             SettingsSection::Advanced => false,
         }
@@ -1442,6 +1458,7 @@ impl Workspace {
                 self.settings.tab_close_button_position = defaults.tab_close_button_position;
                 self.settings.show_preview = defaults.show_preview;
                 self.settings.follow_cursor = defaults.follow_cursor;
+                self.settings.compact_rows = defaults.compact_rows;
                 self.follow_cursor = defaults.follow_cursor;
                 self.last_followed_line = None;
             }
@@ -1483,8 +1500,19 @@ impl Workspace {
                 }
                 for tab_item in &mut self.request_tabs {
                     tab_item.body_input.update(cx, |state, cx| {
+                        state.set_line_number(show_line_numbers, window, cx);
                         state.set_soft_wrap(wrap, window, cx);
                         state.set_tab_size(tab, cx);
+                    });
+                    if let Some(variables_input) = &tab_item.variables_input {
+                        variables_input.update(cx, |state, cx| {
+                            state.set_line_number(show_line_numbers, window, cx);
+                            state.set_soft_wrap(wrap, window, cx);
+                            state.set_tab_size(tab, cx);
+                        });
+                    }
+                    tab_item.response_input.update(cx, |state, cx| {
+                        state.set_line_number(show_line_numbers, window, cx);
                     });
                 }
             }
@@ -1493,6 +1521,10 @@ impl Workspace {
                 self.settings.request_timeout_seconds = defaults.request_timeout_seconds;
                 self.settings.follow_redirects = defaults.follow_redirects;
                 self.settings.allow_insecure_localhost_tls = defaults.allow_insecure_localhost_tls;
+                self.settings.proto_include_paths = defaults.proto_include_paths.clone();
+                self.proto_include_input.update(cx, |state, cx| {
+                    state.set_value(String::new(), window, cx);
+                });
                 self.rebuild_http_clients();
             }
             SettingsSection::Advanced => {}
