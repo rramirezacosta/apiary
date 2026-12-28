@@ -2,6 +2,32 @@
 
 use super::request::{BuiltRequest, is_sensitive_name, redact_json_body};
 
+fn redact_snippet_body(request: &BuiltRequest) -> Option<String> {
+    let body = request.body.as_deref()?;
+    if let Some(redacted) = redact_json_body(body) {
+        return Some(redacted);
+    }
+    let is_form = request.headers.iter().any(|(name, value)| {
+        name.as_str().eq_ignore_ascii_case("content-type")
+            && value
+                .to_str()
+                .ok()
+                .is_some_and(|ct| ct.to_ascii_lowercase().contains("x-www-form-urlencoded"))
+    });
+    if is_form {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        for (key, value) in url::form_urlencoded::parse(body.as_bytes()) {
+            if is_sensitive_name(&key) {
+                serializer.append_pair(&key, "<REDACTED>");
+            } else {
+                serializer.append_pair(&key, &value);
+            }
+        }
+        return Some(serializer.finish());
+    }
+    None
+}
+
 pub fn curl_snippet(request: &BuiltRequest) -> String {
     let mut snippet = format!(
         "curl -X {} '{}'",
@@ -33,8 +59,8 @@ pub fn curl_snippet(request: &BuiltRequest) -> String {
                 shell_quote(&format!("{name}={safe_value}"))
             ));
         }
-    } else if let Some(body) = &request.body {
-        let body = redact_json_body(body).unwrap_or_else(|| "<BODY OMITTED>".to_string());
+    } else if request.body.is_some() {
+        let body = redact_snippet_body(request).unwrap_or_else(|| "<BODY OMITTED>".to_string());
         snippet.push_str(&format!(" \\\n  --data '{}'", shell_quote(&body)));
     }
     snippet
@@ -54,7 +80,7 @@ pub fn request_snippets(request: &BuiltRequest) -> Vec<(&'static str, String)> {
             (name.as_str().to_string(), value)
         })
         .collect::<Vec<_>>();
-    let safe_body = request.body.as_deref().and_then(redact_json_body);
+    let safe_body = redact_snippet_body(request);
     let body = safe_body
         .as_deref()
         .map(|body| format!(", data={}", serde_json::to_string(body).unwrap_or_default()))

@@ -1067,4 +1067,31 @@ mod tests {
         );
         assert!(report.issues.is_empty(), "{:?}", report.issues);
     }
+
+    #[test]
+    fn redacts_form_urlencoded_bodies_in_all_snippets() {
+        let req = super::BuiltRequest {
+            method: reqwest::Method::POST,
+            url: url::Url::parse("https://api.example.com/oauth/token").unwrap(),
+            safe_url: "https://api.example.com/oauth/token".to_string(),
+            headers: vec![(
+                reqwest::header::CONTENT_TYPE,
+                reqwest::header::HeaderValue::from_static("application/x-www-form-urlencoded"),
+            )],
+            body: Some("grant_type=client_credentials&client_secret=super-secret".to_string()),
+            raw_body_bytes: None,
+            multipart_fields: Vec::new(),
+        };
+        let snippets = request_snippets(&req);
+        for (lang, code) in &snippets {
+            assert!(
+                code.contains("grant_type=client_credentials"),
+                "{lang} omitted form body: {code}"
+            );
+            assert!(
+                !code.contains("super-secret"),
+                "{lang} leaked client_secret: {code}"
+            );
+        }
+    }
 }

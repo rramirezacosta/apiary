@@ -307,11 +307,11 @@ pub fn format_example_for_media_type(
                     match value {
                         Value::Array(values) => {
                             for value in values {
-                                serializer.append_pair(name, &example_scalar_text(value));
+                                serializer.append_pair(name, &value_label(value));
                             }
                         }
                         _ => {
-                            serializer.append_pair(name, &example_scalar_text(value));
+                            serializer.append_pair(name, &value_label(value));
                         }
                     }
                 }
@@ -384,13 +384,6 @@ fn escape_xml(text: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
-}
-
-fn example_scalar_text(value: &Value) -> String {
-    value
-        .as_str()
-        .map(str::to_string)
-        .unwrap_or_else(|| value.to_string())
 }
 
 fn value_label(value: &Value) -> String {
