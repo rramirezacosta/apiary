@@ -1387,9 +1387,14 @@ impl Workspace {
                                     .items_center()
                                     .gap_1()
                                     .child(
-                                        div()
-                                            .w(px(220.))
-                                            .child(Input::new(&self.ui_font_family_input).small()),
+                                        div().w(px(220.)).child(
+                                            Input::new(&self.ui_font_family_input)
+                                                .small()
+                                                .aria_label(ui_text(
+                                                    &ui_language,
+                                                    "Interface font",
+                                                )),
+                                        ),
                                     )
                                     .child(
                                         Button::new("reset-ui-font")
@@ -1417,9 +1422,11 @@ impl Workspace {
                                     .items_center()
                                     .gap_1()
                                     .child(
-                                        div()
-                                            .w(px(220.))
-                                            .child(Input::new(&self.editor_font_family_input).small()),
+                                        div().w(px(220.)).child(
+                                            Input::new(&self.editor_font_family_input)
+                                                .small()
+                                                .aria_label(ui_text(&ui_language, "Code font")),
+                                        ),
                                     )
                                     .child(
                                         Button::new("reset-editor-font")
@@ -1616,9 +1623,11 @@ impl Workspace {
                     &ui_language,
                     "Extra directories for resolving imports in .proto files. Separate with commas; press Enter to apply.",
                 )),
-                div()
-                    .w(px(320.))
-                    .child(Input::new(&self.proto_include_input).small()),
+                div().w(px(320.)).child(
+                    Input::new(&self.proto_include_input)
+                        .small()
+                        .aria_label(ui_text(&ui_language, "Proto include paths")),
+                ),
             ));
         }
 
@@ -1634,7 +1643,7 @@ impl Workspace {
                 Switch::new("settings-follow-redirects")
                     .checked(follow_redirects)
                     .accessibility_label(ui_text(&ui_language, "Follow HTTP redirects"))
-                    .on_click(move |checked, _, cx| {
+                    .on_change(move |checked, _, cx| {
                         toggle_ws.update(cx, |this, cx| {
                             this.set_follow_redirects(*checked, cx);
                         });
@@ -1657,7 +1666,7 @@ impl Workspace {
                         &ui_language,
                         "Allow self-signed TLS on localhost",
                     ))
-                    .on_click(move |checked, _, cx| {
+                    .on_change(move |checked, _, cx| {
                         toggle_ws.update(cx, |this, cx| {
                             this.set_allow_insecure_localhost_tls(*checked, cx);
                         });
