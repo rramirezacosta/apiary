@@ -162,7 +162,7 @@ impl ThemePreset {
                 return config.clone();
             }
             let config = Rc::new(
-                serde_json::from_str(self.raw_json()).unwrap_or_else(|error| {
+                serde_json::from_str::<ThemeConfig>(self.raw_json()).unwrap_or_else(|error| {
                     panic!("bundled {} theme should be valid: {error}", self.label())
                 }),
             );

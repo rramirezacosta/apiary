@@ -30,6 +30,7 @@ pub use request::{
 pub use schema::{
     format_example_for_media_type, media_type_example, operation_schema_references, schema_lines,
 };
+#[allow(unused_imports)]
 pub use snippets::{curl_snippet, request_snippets};
 #[allow(unused_imports)]
 pub use sse::{SseEvent, SseParser, is_sse_content_type};
@@ -970,7 +971,7 @@ mod tests {
         assert!(!mp_text.contains("\r\nInjected:"));
         assert!(mp_text.contains("name=\"a%0D%0AInjected: 1\""));
 
-        let substituted = substitute_env_vars(
+        let substituted = super::substitute_env_vars(
             "{{a}}-{{b}}",
             &[
                 ("a".to_string(), "{{b}}".to_string()),
@@ -980,8 +981,9 @@ mod tests {
         assert_eq!(substituted, "{{b}}-SECOND");
 
         // Multibyte UTF-8 in Authorization header must not panic when checking prefixes.
-        let parsed = parse_curl("curl -H 'Authorization: 日本語トークン' https://api.example.com")
-            .expect("parses multibyte auth header");
+        let parsed =
+            super::parse_curl("curl -H 'Authorization: 日本語トークン' https://api.example.com")
+                .expect("parses multibyte auth header");
         assert!(
             parsed
                 .headers
@@ -1059,8 +1061,8 @@ mod tests {
         let report = super::validate_response_against_operation(
             &op,
             &[],
-            200,
-            Some("application/json"),
+            "200",
+            &[("content-type".to_string(), "application/json".to_string())],
             "null",
         );
         assert!(report.issues.is_empty(), "{:?}", report.issues);

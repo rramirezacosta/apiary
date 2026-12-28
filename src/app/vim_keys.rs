@@ -955,10 +955,7 @@ impl Workspace {
             / 100.0;
         let (viewport, columns) = {
             let state = editor.read(cx);
-            (
-                self.vim_viewport(state, fallback_line_height),
-                self.vim_columns(state),
-            )
+            (vim_viewport(state), self.vim_columns(state))
         };
         let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
         let buffer_name = self
