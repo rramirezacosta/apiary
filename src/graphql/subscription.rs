@@ -14,9 +14,9 @@ use tokio_tungstenite::{
 
 /// Installs a rustls crypto provider when the process has none. Several
 /// dependencies enable different providers, so rustls cannot choose
-/// automatically; WebSocket TLS would otherwise panic on the first `wss://`.
+/// automatically; TLS handshakes would otherwise panic on the first `wss://` or `grpcs://`.
 #[allow(deprecated)] // The ring provider is still the one enabled for this build.
-fn ensure_tls_provider() {
+pub(crate) fn ensure_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 

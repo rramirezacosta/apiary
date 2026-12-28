@@ -262,6 +262,8 @@ fn insert_variable_path(
     }
 }
 
+const MAX_VARIABLE_ARRAY_INDEX: usize = 1024;
+
 fn insert_array_path(array: &mut Vec<Value>, segments: &[&str], value: Value) {
     let Some((first, rest)) = segments.split_first() else {
         return;
@@ -269,6 +271,9 @@ fn insert_array_path(array: &mut Vec<Value>, segments: &[&str], value: Value) {
     let Ok(index) = first.parse::<usize>() else {
         return;
     };
+    if index > MAX_VARIABLE_ARRAY_INDEX {
+        return;
+    }
     while array.len() <= index {
         array.push(Value::Null);
     }

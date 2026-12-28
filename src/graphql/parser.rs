@@ -678,23 +678,35 @@ impl Lexer {
 /// Implements the block-string indentation algorithm from the GraphQL spec.
 fn dedent_block_string(raw: &str) -> String {
     let lines: Vec<&str> = raw.split('\n').collect();
+    // GraphQL spec §2.9.4 defines block-string indentation as ASCII space/tab only.
+    let leading_indent = |line: &str| {
+        line.bytes()
+            .take_while(|byte| matches!(byte, b' ' | b'\t'))
+            .count()
+    };
     let common_indent = lines
         .iter()
         .skip(1)
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| line.len() - line.trim_start().len())
+        .filter(|line| {
+            !line
+                .trim_matches(|ch: char| matches!(ch, ' ' | '\t' | '\r'))
+                .is_empty()
+        })
+        .map(|line| leading_indent(line))
         .min()
         .unwrap_or(0);
     let mut output = String::new();
     for (index, line) in lines.iter().enumerate() {
         let line = if index == 0 {
             line.trim_end()
-        } else if line.trim().is_empty() {
+        } else if line
+            .trim_matches(|ch: char| matches!(ch, ' ' | '\t' | '\r'))
+            .is_empty()
+        {
             ""
-        } else if line.len() >= common_indent {
-            &line[common_indent..]
         } else {
-            line.trim_start()
+            let strip = common_indent.min(leading_indent(line));
+            &line[strip..]
         };
         if index > 0 {
             output.push('\n');
@@ -1443,5 +1455,13 @@ directive @tag(name: String) repeatable on OBJECT | FIELD_DEFINITION
             document.types[0].description.as_deref(),
             Some("Multi\nline")
         );
+    }
+
+    #[test]
+    fn dedents_block_strings_with_multibyte_utf8_without_panicking() {
+        let document =
+            parse_sdl("\"\"\"\n\u{00A0}\u{00A0}日本語\n  é\n\"\"\"\ntype Query { a: String }")
+                .expect("parses");
+        assert!(document.types[0].description.is_some());
     }
 }
