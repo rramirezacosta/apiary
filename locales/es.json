@@ -733,5 +733,18 @@
   "Schema attached from": "Esquema adjuntado desde",
   "Arguments": "Argumentos",
   "GraphQL variables editor": "Editor de variables GraphQL",
-  "WebSocket subscription · {count} event(s)": "Suscripción WebSocket · {count} evento(s)"
+  "WebSocket subscription · {count} event(s)": "Suscripción WebSocket · {count} evento(s)",
+  "Add file upload": "Añadir carga de archivo",
+  "Add item": "Añadir elemento",
+  "Document is already formatted": "El documento ya está formateado",
+  "Edit base URL": "Editar URL base",
+  "File path": "Ruta de archivo",
+  "File uploads": "Cargas de archivos",
+  "Fix the protobuf errors before formatting": "Corrige los errores de protobuf antes de formatear",
+  "GET moves the query, variables, operation name and extensions into the URL": "GET mueve la consulta, las variables, el nombre de la operación y las extensiones a la URL",
+  "Move item down": "Mover elemento abajo",
+  "Move item up": "Mover elemento arriba",
+  "Persisted": "Persistida",
+  "The gRPC method is no longer in the document. Close this tab and reopen Try it out.": "El método gRPC ya no está en el documento. Cierra esta pestaña y vuelve a abrir Probar.",
+  "Variable path (e.g. avatar)": "Ruta de variable (p. ej., avatar)"
 }

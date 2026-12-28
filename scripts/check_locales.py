@@ -16,6 +16,22 @@ import sys
 from pathlib import Path
 
 PLACEHOLDER_RE = re.compile(r"\{[^{}]+\}")
+UI_TEXT_RE = re.compile(r'ui_text(?:_with)?\(\s*[^,"]+,\s*"((?:[^"\\]|\\.)*)"')
+IGNORED_TEST_KEYS = {"en", "es", "pseudo", "xx"}
+
+
+def collect_source_keys(src_dir: Path) -> set[str]:
+    keys: set[str] = set()
+    if not src_dir.is_dir():
+        return keys
+    for path in sorted(src_dir.rglob("*.rs")):
+        text = path.read_text(encoding="utf-8")
+        for match in UI_TEXT_RE.finditer(text):
+            raw = match.group(1)
+            key = raw.replace('\\"', '"').replace("\\n", "\n")
+            if key not in IGNORED_TEST_KEYS:
+                keys.add(key)
+    return keys
 
 
 def load_unique_pairs(path: Path) -> tuple[dict[str, str], list[str]]:
@@ -88,7 +104,8 @@ def main() -> int:
                 )
                 errors += 1
 
-    all_keys = set().union(*(table.keys() for table in tables.values()))
+    source_keys = collect_source_keys(Path("src"))
+    all_keys = set().union(*(table.keys() for table in tables.values()), source_keys)
     missing_total = 0
     for path, table in tables.items():
         missing = len(all_keys - set(table.keys()))

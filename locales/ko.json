@@ -733,5 +733,18 @@
   "review inputs before sending": "전송 전에 입력값 확인",
   "schema": "스키마",
   "schemas": "스키마",
-  "username:password (memory only)": "사용자이름:비밀번호 (메모리 전용)"
+  "username:password (memory only)": "사용자이름:비밀번호 (메모리 전용)",
+  "Add file upload": "파일 업로드 추가",
+  "Add item": "항목 추가",
+  "Document is already formatted": "문서가 이미 서식 지정되어 있습니다",
+  "Edit base URL": "기본 URL 편집",
+  "File path": "파일 경로",
+  "File uploads": "파일 업로드",
+  "Fix the protobuf errors before formatting": "서식을 지정하기 전에 protobuf 오류를 수정하세요",
+  "GET moves the query, variables, operation name and extensions into the URL": "GET은 쿼리, 변수, 작업 이름 및 확장을 URL로 이동합니다",
+  "Move item down": "항목 아래로 이동",
+  "Move item up": "항목 위로 이동",
+  "Persisted": "영속 쿼리",
+  "The gRPC method is no longer in the document. Close this tab and reopen Try it out.": "gRPC 메서드가 더 이상 문서에 없습니다. 이 탭을 닫고 테스트를 다시 여세요.",
+  "Variable path (e.g. avatar)": "변수 경로 (예: avatar)"
 }

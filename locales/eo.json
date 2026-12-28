@@ -733,5 +733,18 @@
   "review inputs before sending": "kontrolu enigojn antaŭ sendo",
   "schema": "skemo",
   "schemas": "skemoj",
-  "username:password (memory only)": "uzantnomo:pasvorto (nur en memoro)"
+  "username:password (memory only)": "uzantnomo:pasvorto (nur en memoro)",
+  "Add file upload": "Aldoni dosieralŝuton",
+  "Add item": "Aldoni eron",
+  "Document is already formatted": "Dokumento jam estas formatita",
+  "Edit base URL": "Redakti bazan URL-on",
+  "File path": "Dosiervojo",
+  "File uploads": "Dosieralŝutoj",
+  "Fix the protobuf errors before formatting": "Korektu la protobuf-erarojn antaŭ formatado",
+  "GET moves the query, variables, operation name and extensions into the URL": "GET movas la demandon, variablojn, operacinomon kaj etendaĵojn en la URL-on",
+  "Move item down": "Movi eron malsupren",
+  "Move item up": "Movi eron supren",
+  "Persisted": "Konservita",
+  "The gRPC method is no longer in the document. Close this tab and reopen Try it out.": "La gRPC-metodo ne plu estas en la dokumento. Fermu ĉi tiun langeton kaj remalfermu Provi.",
+  "Variable path (e.g. avatar)": "Variablovojo (ekz. avatar)"
 }

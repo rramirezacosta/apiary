@@ -733,5 +733,18 @@
   "WebSocket subscription · {count} event(s)": "WebSocket 订阅 · {count} 个事件",
   "File": "文件",
   "Navigation": "导航",
-  "Request": "请求"
+  "Request": "请求",
+  "Add file upload": "添加文件上传",
+  "Add item": "添加项目",
+  "Document is already formatted": "文档已格式化",
+  "Edit base URL": "编辑基础 URL",
+  "File path": "文件路径",
+  "File uploads": "文件上传",
+  "Fix the protobuf errors before formatting": "请先修复 protobuf 错误再格式化",
+  "GET moves the query, variables, operation name and extensions into the URL": "GET 会将查询、变量、操作名称和扩展移动到 URL 中",
+  "Move item down": "下移项目",
+  "Move item up": "上移项目",
+  "Persisted": "持久化",
+  "The gRPC method is no longer in the document. Close this tab and reopen Try it out.": "文档中已不存在该 gRPC 方法。请关闭此标签页并重新打开“试用”。",
+  "Variable path (e.g. avatar)": "变量路径（例如 avatar）"
 }

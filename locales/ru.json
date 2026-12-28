@@ -733,5 +733,18 @@
   "review inputs before sending": "проверьте данные перед отправкой",
   "schema": "схема",
   "schemas": "схем",
-  "username:password (memory only)": "логин:пароль (только в памяти)"
+  "username:password (memory only)": "логин:пароль (только в памяти)",
+  "Add file upload": "Добавить загрузку файла",
+  "Add item": "Добавить элемент",
+  "Document is already formatted": "Документ уже отформатирован",
+  "Edit base URL": "Изменить базовый URL",
+  "File path": "Путь к файлу",
+  "File uploads": "Загрузки файлов",
+  "Fix the protobuf errors before formatting": "Исправьте ошибки protobuf перед форматированием",
+  "GET moves the query, variables, operation name and extensions into the URL": "GET переносит запрос, переменные, имя операции и расширения в URL",
+  "Move item down": "Переместить элемент вниз",
+  "Move item up": "Переместить элемент вверх",
+  "Persisted": "Постоянный",
+  "The gRPC method is no longer in the document. Close this tab and reopen Try it out.": "Метод gRPC больше не присутствует в документе. Закройте эту вкладку и снова откройте «Попробовать».",
+  "Variable path (e.g. avatar)": "Путь к переменной (например, avatar)"
 }

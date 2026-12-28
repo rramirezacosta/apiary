@@ -733,5 +733,18 @@
   "review inputs before sending": "controlla i campi prima di inviare",
   "schema": "schema",
   "schemas": "schemi",
-  "username:password (memory only)": "utente:password (solo in memoria)"
+  "username:password (memory only)": "utente:password (solo in memoria)",
+  "Add file upload": "Aggiungi caricamento file",
+  "Add item": "Aggiungi elemento",
+  "Document is already formatted": "Il documento è già formattato",
+  "Edit base URL": "Modifica URL di base",
+  "File path": "Percorso file",
+  "File uploads": "Caricamenti file",
+  "Fix the protobuf errors before formatting": "Correggi gli errori protobuf prima di formattare",
+  "GET moves the query, variables, operation name and extensions into the URL": "GET sposta query, variabili, nome dell'operazione ed estensioni nell'URL",
+  "Move item down": "Sposta elemento in basso",
+  "Move item up": "Sposta elemento in alto",
+  "Persisted": "Persistente",
+  "The gRPC method is no longer in the document. Close this tab and reopen Try it out.": "Il metodo gRPC non è più nel documento. Chiudi questa scheda e riapri Prova.",
+  "Variable path (e.g. avatar)": "Percorso variabile (es. avatar)"
 }
