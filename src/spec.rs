@@ -1472,6 +1472,29 @@ pub fn bundle_external_refs(value: &Value, base_path: &Path) -> Result<(Value, u
     let mut imported: HashMap<String, String> = HashMap::new();
     let mut new_components: Vec<(String, String, Value)> = Vec::new();
     let mut visited: HashSet<String> = HashSet::new();
+    let mut reserved_components: HashSet<(String, String)> = HashSet::new();
+
+    // Reserve existing component names that are not pure external `$ref` aliases
+    // so imported external components never silently collide with local definitions.
+    if let Some(comp_obj) = bundled.get("components").and_then(Value::as_object) {
+        for (section, bucket) in comp_obj {
+            if let Some(bucket_obj) = bucket.as_object() {
+                for (name, val) in bucket_obj {
+                    let is_external_alias = val.as_object().is_some_and(|obj| {
+                        obj.len() == 1
+                            && obj.get("$ref").and_then(Value::as_str).is_some_and(|r| {
+                                !r.starts_with('#')
+                                    && !r.starts_with("http://")
+                                    && !r.starts_with("https://")
+                            })
+                    });
+                    if !is_external_alias {
+                        reserved_components.insert((section.clone(), name.clone()));
+                    }
+                }
+            }
+        }
+    }
 
     bundle_node(
         &mut bundled,
@@ -1479,6 +1502,7 @@ pub fn bundle_external_refs(value: &Value, base_path: &Path) -> Result<(Value, u
         &mut imported,
         &mut new_components,
         &mut visited,
+        &reserved_components,
         0,
     );
 
@@ -1516,6 +1540,7 @@ fn bundle_node(
     imported: &mut HashMap<String, String>,
     new_components: &mut Vec<(String, String, Value)>,
     visited: &mut HashSet<String>,
+    reserved_components: &HashSet<(String, String)>,
     depth: usize,
 ) {
     if depth >= 16 {
@@ -1528,26 +1553,34 @@ fn bundle_node(
                 && !reference.starts_with("http://")
                 && !reference.starts_with("https://")
             {
-                if let Some(local_ref) = imported.get(&reference) {
+                let (file_part, fragment) = reference
+                    .split_once('#')
+                    .unwrap_or((reference.as_str(), ""));
+                let target_file = base_path
+                    .parent()
+                    .map(|dir| dir.join(file_part))
+                    .unwrap_or_else(|| base_path.to_path_buf());
+                let canonical_key = format!(
+                    "{}#{}",
+                    std::fs::canonicalize(&target_file)
+                        .unwrap_or_else(|_| target_file.clone())
+                        .display(),
+                    fragment
+                );
+                if let Some(local_ref) = imported.get(&canonical_key) {
                     map.insert("$ref".to_string(), Value::String(local_ref.clone()));
                     return;
                 }
-                if visited.insert(reference.clone())
+                if visited.insert(canonical_key.clone())
                     && let Some(mut resolved) = resolve_external_file_ref(&reference, base_path)
                 {
-                    let (file_part, fragment) = reference
-                        .split_once('#')
-                        .unwrap_or((reference.as_str(), ""));
-                    let target_file = base_path
-                        .parent()
-                        .map(|dir| dir.join(file_part))
-                        .unwrap_or_else(|| base_path.to_path_buf());
                     bundle_node(
                         &mut resolved,
                         &target_file,
                         imported,
                         new_components,
                         visited,
+                        reserved_components,
                         depth + 1,
                     );
                     let section = if fragment.starts_with("/components/parameters/") {
@@ -1569,15 +1602,16 @@ fn bundle_node(
                         .replace("~0", "_");
                     let mut name = raw_name.clone();
                     let mut suffix = 2usize;
-                    while new_components
-                        .iter()
-                        .any(|(sec, existing, _)| sec == section && existing == &name)
+                    while reserved_components.contains(&(section.to_string(), name.clone()))
+                        || new_components
+                            .iter()
+                            .any(|(sec, existing, _)| sec == section && existing == &name)
                     {
                         name = format!("{raw_name}_{suffix}");
                         suffix += 1;
                     }
                     let local_ref = format!("#/components/{section}/{name}");
-                    imported.insert(reference.clone(), local_ref.clone());
+                    imported.insert(canonical_key, local_ref.clone());
                     new_components.push((section.to_string(), name, resolved));
                     map.insert("$ref".to_string(), Value::String(local_ref));
                     return;
@@ -1590,6 +1624,7 @@ fn bundle_node(
                     imported,
                     new_components,
                     visited,
+                    reserved_components,
                     depth + 1,
                 );
             }
@@ -1602,6 +1637,7 @@ fn bundle_node(
                     imported,
                     new_components,
                     visited,
+                    reserved_components,
                     depth + 1,
                 );
             }
