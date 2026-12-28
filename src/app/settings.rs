@@ -45,19 +45,41 @@ fn default_active_environment() -> String {
     "Local".to_string()
 }
 
+fn is_localhost_host(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    h == "localhost" || h.ends_with(".localhost") || h == "127.0.0.1" || h == "::1" || h == "[::1]"
+}
+
+fn redirect_policy(follow_redirects: bool, insecure_tls: bool) -> reqwest::redirect::Policy {
+    if !follow_redirects {
+        return reqwest::redirect::Policy::none();
+    }
+    if !insecure_tls {
+        return reqwest::redirect::Policy::default();
+    }
+    // Never follow redirects from an insecure localhost client to a remote host,
+    // which would otherwise bypass TLS certificate verification for external URLs.
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            attempt.error("too many redirects")
+        } else if attempt.url().host_str().is_some_and(is_localhost_host) {
+            attempt.follow()
+        } else {
+            attempt.error(
+                "refusing to follow redirect from insecure localhost client to non-localhost host",
+            )
+        }
+    })
+}
+
 pub(crate) fn build_http_client(
     settings: &AppSettings,
     insecure_tls: bool,
 ) -> Result<reqwest::Client, reqwest::Error> {
     let build = |native_certs: bool| {
-        let redirect = if settings.follow_redirects {
-            reqwest::redirect::Policy::default()
-        } else {
-            reqwest::redirect::Policy::none()
-        };
         reqwest::Client::builder()
             .timeout(Duration::from_secs(settings.request_timeout_seconds))
-            .redirect(redirect)
+            .redirect(redirect_policy(settings.follow_redirects, insecure_tls))
             .danger_accept_invalid_certs(insecure_tls)
             .tls_built_in_native_certs(native_certs)
             .build()
@@ -70,14 +92,9 @@ pub(crate) fn build_streaming_http_client(
     insecure_tls: bool,
 ) -> Result<reqwest::Client, reqwest::Error> {
     let build = |native_certs: bool| {
-        let redirect = if settings.follow_redirects {
-            reqwest::redirect::Policy::default()
-        } else {
-            reqwest::redirect::Policy::none()
-        };
         reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(settings.request_timeout_seconds))
-            .redirect(redirect)
+            .redirect(redirect_policy(settings.follow_redirects, insecure_tls))
             .danger_accept_invalid_certs(insecure_tls)
             .tls_built_in_native_certs(native_certs)
             .build()
@@ -341,7 +358,7 @@ pub(super) fn save_settings(settings: &AppSettings) {
     };
     if let Err(error) = fs::create_dir_all(parent)
         .and_then(|()| serde_json::to_vec_pretty(settings).map_err(std::io::Error::other))
-        .and_then(|bytes| atomic_write(&path, &bytes))
+        .and_then(|bytes| atomic_write_private(&path, &bytes))
     {
         eprintln!("Could not save workspace settings: {error}");
     }
@@ -1578,14 +1595,7 @@ impl Workspace {
     fn is_insecure_localhost_url(&self, url: &url::Url) -> bool {
         self.settings.allow_insecure_localhost_tls
             && url.scheme() == "https"
-            && url.host_str().is_some_and(|host| {
-                let h = host.trim_end_matches('.').to_ascii_lowercase();
-                h == "localhost"
-                    || h.ends_with(".localhost")
-                    || h == "127.0.0.1"
-                    || h == "::1"
-                    || h == "[::1]"
-            })
+            && url.host_str().is_some_and(is_localhost_host)
     }
 
     pub(super) fn set_follow_redirects(&mut self, enabled: bool, cx: &mut Context<Self>) {

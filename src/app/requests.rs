@@ -1285,7 +1285,7 @@ impl Workspace {
         let document_id = self.request_tabs[tab_position].document_id;
         // GraphQL endpoints are reached at the server URL itself: the synthetic
         // operation path only identifies the root field inside the preview.
-        let request_operation = if crate::graphql::is_graphql_operation(&operation) {
+        let mut request_operation = if crate::graphql::is_graphql_operation(&operation) {
             let mut normalized = operation.clone();
             normalized.path.clear();
             normalized
@@ -1409,6 +1409,7 @@ impl Workspace {
                     Ok(merged) => raw_body_text = merged,
                     Err(error) => {
                         tab.request_validation_message = error;
+                        cx.notify();
                         return;
                     }
                 }
@@ -1428,6 +1429,7 @@ impl Workspace {
                             }
                             Err(error) => {
                                 tab.request_validation_message = error;
+                                cx.notify();
                                 return;
                             }
                         }
@@ -1565,6 +1567,7 @@ impl Workspace {
 
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SubscriptionUpdate>();
             let server_for_task = server.clone();
+            let safe_url_for_task = safe_url.clone();
             let request_task = self.runtime.spawn(async move {
                 let started = Instant::now();
                 let request = match crate::graphql::subscription::handshake_request(
@@ -1596,7 +1599,7 @@ impl Workspace {
                     |event| match event {
                         crate::graphql::subscription::SubscriptionEvent::Started => {
                             let _ = tx.send(SubscriptionUpdate::Started(format!(
-                                "Connected to {server_for_task}"
+                                "Connected to {safe_url_for_task}"
                             )));
                         }
                         crate::graphql::subscription::SubscriptionEvent::Next { id, data } => {
@@ -1662,6 +1665,7 @@ impl Workspace {
                             }
                             SubscriptionUpdate::Completed => {
                                 tab.sse_streaming = false;
+                                tab.active_request = None;
                                 workspace.status = ui_text(
                                     &workspace.settings.ui_language,
                                     "GraphQL subscription completed",
@@ -1669,6 +1673,7 @@ impl Workspace {
                             }
                             SubscriptionUpdate::Failed(error) => {
                                 tab.sse_streaming = false;
+                                tab.active_request = None;
                                 tab.request_result = error.clone();
                                 workspace.status = ui_text_with(
                                     &workspace.settings.ui_language,
@@ -1762,6 +1767,8 @@ impl Workspace {
                 Ok(url) => {
                     server = url;
                     raw_body_text.clear();
+                    request_operation.method = "GET".to_string();
+                    request_operation.request_body = None;
                 }
                 Err(error) => {
                     self.request_tabs[tab_position].request_validation_message = error.clone();
@@ -3308,6 +3315,7 @@ impl Workspace {
         {
             body = merged;
         }
+        let mut graphql_get = false;
         if crate::graphql::is_graphql_operation(operation) {
             body = crate::graphql::merge_argument_values(&body, &parameter_values);
             if tab.persisted_query
@@ -3320,6 +3328,7 @@ impl Workspace {
             {
                 base_server = url;
                 body.clear();
+                graphql_get = true;
             }
         }
         let auth_name = api::substitute_env_vars(&tab.auth_name_input.read(cx).value(), &env_vars);
@@ -3338,6 +3347,10 @@ impl Workspace {
         let mut request_operation = operation.clone();
         if crate::graphql::is_graphql_operation(&request_operation) {
             request_operation.path.clear();
+            if graphql_get {
+                request_operation.method = "GET".to_string();
+                request_operation.request_body = None;
+            }
         }
         match api::build_request_with_extras(
             &request_operation,

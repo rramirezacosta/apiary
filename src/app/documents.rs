@@ -157,7 +157,7 @@ impl Workspace {
             spec_locations: HashMap::new(),
             is_swagger2: false,
             is_graphql: false,
-            attached_schema: Rc::new(RefCell::new(None)),
+            attached_schema,
             attached_schema_source: None,
             spec_document: None,
             api_info: None,
@@ -404,97 +404,152 @@ impl Workspace {
         document.validation_generation += 1;
         document.validation_state = ValidationState::Pending;
         let generation = document.validation_generation;
-        let source = document.editor.read(cx).value().to_string();
-        let format = if document.language == "json" {
-            Format::Json
-        } else {
-            Format::Yaml
-        };
-        let path = document.path.clone();
-        let is_proto = document.language == "proto";
-        let validation_limit = self
-            .settings
-            .validation_limit_mb
-            .saturating_mul(1024 * 1024);
-        if source.len() > validation_limit {
-            document.validation_state = ValidationState::Skipped;
-            document.spec_document = None;
-            document.api_info = None;
-            document.proto_model = None;
-            document.operations.clear();
-            document.spec_diagnostics.clear();
-            document.spec_locations.clear();
-            document.is_swagger2 = false;
-            self.set_document_diagnostics(document_id, Vec::new(), cx);
-            self.status = format!(
-                "Document exceeds {} MiB; automatic validation skipped",
-                self.settings.validation_limit_mb
-            );
-            cx.notify();
-            return;
-        }
-        if is_proto {
-            let include_paths = self.proto_include_paths();
-            let runtime = self.runtime.clone();
-            let workspace = cx.entity();
-            cx.spawn(async move |_, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(350))
-                    .await;
-                let result = runtime
-                    .spawn_blocking(move || {
-                        proto::analyze(&source, path.as_deref(), &include_paths)
-                    })
-                    .await;
-                match result {
-                    Ok(analysis) => {
-                        workspace.update(cx, |workspace, cx| {
-                            workspace.apply_proto_analysis(document_id, generation, analysis, cx);
-                        });
-                    }
-                    Err(_) => {
-                        workspace.update(cx, |workspace, cx| {
-                            workspace.clear_validation_pending(document_id, generation, cx);
-                        });
-                    }
-                }
-            })
-            .detach();
-            return;
-        }
         let runtime = self.runtime.clone();
-        let workspace = cx.entity();
-        let graphql_document = crate::graphql::should_analyze(&source, format, document.language);
-        document.is_graphql = graphql_document;
-        let attached_schema = document.attached_schema.borrow().clone();
+        let workspace = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(350))
                 .await;
-            let result = runtime
-                .spawn_blocking(move || {
-                    if graphql_document {
-                        match attached_schema.as_deref() {
-                            Some(attached) => {
-                                crate::graphql::analyze_with_schema(&source, format, Some(attached))
-                            }
-                            None => crate::graphql::analyze(&source, format),
-                        }
-                    } else {
-                        spec::analyze(&source, format, path.as_deref(), fetch_remote_refs)
-                    }
-                })
-                .await;
-            match result {
-                Ok(analysis) => {
-                    workspace.update(cx, |workspace, cx| {
-                        workspace.apply_analysis(document_id, generation, analysis, cx);
+            let Some(workspace) = workspace.upgrade() else {
+                return;
+            };
+            enum PendingValidation {
+                Proto {
+                    source: String,
+                    path: Option<PathBuf>,
+                    include_paths: Vec<PathBuf>,
+                },
+                Spec {
+                    source: String,
+                    format: Format,
+                    path: Option<PathBuf>,
+                    graphql_document: bool,
+                    attached_schema: Option<String>,
+                },
+            }
+            let pending = workspace.update(cx, |workspace, cx| {
+                let validation_limit = workspace
+                    .settings
+                    .validation_limit_mb
+                    .saturating_mul(1024 * 1024);
+                let include_paths = workspace.proto_include_paths();
+                let document = workspace
+                    .documents
+                    .iter_mut()
+                    .find(|document| document.id == document_id)?;
+                if document.reflected || document.validation_generation != generation {
+                    return None;
+                }
+                let source = document.editor.read(cx).value().to_string();
+                if source.len() > validation_limit {
+                    document.validation_state = ValidationState::Skipped;
+                    document.spec_document = None;
+                    document.api_info = None;
+                    document.proto_model = None;
+                    document.operations.clear();
+                    document.spec_diagnostics.clear();
+                    document.spec_locations.clear();
+                    document.is_swagger2 = false;
+                    workspace.set_document_diagnostics(document_id, Vec::new(), cx);
+                    workspace.status = format!(
+                        "Document exceeds {} MiB; automatic validation skipped",
+                        workspace.settings.validation_limit_mb
+                    );
+                    cx.notify();
+                    return None;
+                }
+                let path = document.path.clone();
+                if document.language == "proto" {
+                    return Some(PendingValidation::Proto {
+                        source,
+                        path,
+                        include_paths,
                     });
                 }
-                Err(_) => {
-                    workspace.update(cx, |workspace, cx| {
-                        workspace.clear_validation_pending(document_id, generation, cx);
-                    });
+                let format = if document.language == "json" {
+                    Format::Json
+                } else {
+                    Format::Yaml
+                };
+                let graphql_document =
+                    crate::graphql::should_analyze(&source, format, document.language);
+                document.is_graphql = graphql_document;
+                let attached_schema = document.attached_schema.borrow().clone();
+                Some(PendingValidation::Spec {
+                    source,
+                    format,
+                    path,
+                    graphql_document,
+                    attached_schema,
+                })
+            });
+            let Some(pending) = pending else {
+                return;
+            };
+            match pending {
+                PendingValidation::Proto {
+                    source,
+                    path,
+                    include_paths,
+                } => {
+                    let result = runtime
+                        .spawn_blocking(move || {
+                            proto::analyze(&source, path.as_deref(), &include_paths)
+                        })
+                        .await;
+                    match result {
+                        Ok(analysis) => {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.apply_proto_analysis(
+                                    document_id,
+                                    generation,
+                                    analysis,
+                                    cx,
+                                );
+                            });
+                        }
+                        Err(_) => {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.clear_validation_pending(document_id, generation, cx);
+                            });
+                        }
+                    }
+                }
+                PendingValidation::Spec {
+                    source,
+                    format,
+                    path,
+                    graphql_document,
+                    attached_schema,
+                } => {
+                    let result = runtime
+                        .spawn_blocking(move || {
+                            if graphql_document {
+                                match attached_schema.as_deref() {
+                                    Some(attached) => crate::graphql::analyze_with_schema(
+                                        &source,
+                                        format,
+                                        Some(attached),
+                                    ),
+                                    None => crate::graphql::analyze(&source, format),
+                                }
+                            } else {
+                                spec::analyze(&source, format, path.as_deref(), fetch_remote_refs)
+                            }
+                        })
+                        .await;
+                    match result {
+                        Ok(analysis) => {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.apply_analysis(document_id, generation, analysis, cx);
+                            });
+                        }
+                        Err(_) => {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.clear_validation_pending(document_id, generation, cx);
+                            });
+                        }
+                    }
                 }
             }
         })
@@ -1886,7 +1941,8 @@ impl Workspace {
                                     .find(|document| document.id == document_id)
                                 {
                                     *document.attached_schema.borrow_mut() = Some(sdl);
-                                    document.attached_schema_source = Some(server.clone());
+                                    document.attached_schema_source =
+                                        Some(safe_url_for_task.clone());
                                 }
                                 workspace.schedule_validation(document_id, false, cx);
                                 workspace.persist_drafts(cx);

@@ -137,16 +137,21 @@ fn append_bounded_chunk(body: &mut Vec<u8>, chunk: &[u8], limit: usize) -> bool 
     copied < chunk.len()
 }
 
-fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+fn atomic_write_with_mode(path: &Path, contents: &[u8], private: bool) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let (temporary_path, mut file) = loop {
         let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let temporary_path = parent.join(format!(".apiary-{}-{sequence}.tmp", std::process::id()));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary_path)
-        {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = private;
+        match options.open(&temporary_path) {
             Ok(file) => break (temporary_path, file),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
@@ -165,6 +170,14 @@ fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
         let _ = fs::remove_file(&temporary_path);
     }
     result
+}
+
+fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    atomic_write_with_mode(path, contents, false)
+}
+
+pub(super) fn atomic_write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    atomic_write_with_mode(path, contents, true)
 }
 
 actions!(
@@ -1077,7 +1090,7 @@ fn save_request_history(history: &[RequestHistoryEntry]) {
     };
     if let Err(error) = fs::create_dir_all(parent)
         .and_then(|()| serde_json::to_vec_pretty(history).map_err(std::io::Error::other))
-        .and_then(|bytes| atomic_write(&path, &bytes))
+        .and_then(|bytes| atomic_write_private(&path, &bytes))
     {
         eprintln!("Could not save request history: {error}");
     }
@@ -1102,7 +1115,7 @@ fn save_drafts(drafts: &[DocumentDraft]) {
     };
     let result = fs::create_dir_all(parent)
         .and_then(|()| serde_json::to_vec(drafts).map_err(std::io::Error::other))
-        .and_then(|bytes| atomic_write(&path, &bytes));
+        .and_then(|bytes| atomic_write_private(&path, &bytes));
     if let Err(error) = result {
         eprintln!("Could not save recovery drafts: {error}");
     }
@@ -1433,7 +1446,14 @@ impl Workspace {
         let (watch_sender, mut watch_receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut file_watcher = notify::RecommendedWatcher::new(
             move |result: notify::Result<notify::Event>| {
-                if let Ok(event) = result {
+                if let Ok(event) = result
+                    && matches!(
+                        event.kind,
+                        notify::EventKind::Create(_)
+                            | notify::EventKind::Modify(_)
+                            | notify::EventKind::Remove(_)
+                    )
+                {
                     for path in event.paths {
                         let _ = watch_sender.send(path);
                     }
@@ -1454,10 +1474,13 @@ impl Workspace {
         {
             watched_directories.insert(home);
         }
-        let workspace_entity = cx.entity();
+        let workspace_entity = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             while let Some(path) = watch_receiver.recv().await {
-                workspace_entity.update(cx, |workspace, cx| {
+                let Some(entity) = workspace_entity.upgrade() else {
+                    break;
+                };
+                entity.update(cx, |workspace, cx| {
                     workspace.mark_external_change(&path, cx);
                 });
             }
@@ -1742,7 +1765,11 @@ impl Workspace {
         self.settings.preview_width = defaults.preview_width;
         self.settings.problems_panel_height = defaults.problems_panel_height;
         self.workspace_main_state = cx.new(|_| ResizableState::default());
+        self._workspace_main_observation =
+            cx.observe(&self.workspace_main_state, |_, _, cx| cx.notify());
         self.request_main_state = cx.new(|_| ResizableState::default());
+        self._request_main_observation =
+            cx.observe(&self.request_main_state, |_, _, cx| cx.notify());
         self.request_sidebar_collapsed = true;
         self.pane_layout = PaneLayout::Split;
         save_settings(&self.settings);
@@ -2207,7 +2234,14 @@ impl Render for Workspace {
         let document_id = document.id;
         let external_change = document.external_change;
         let is_swagger2 = document.is_swagger2;
-        let spec_diagnostics = document.spec_diagnostics.clone();
+        let show_document_workspace =
+            self.active_request_tab.is_none() && !self.settings_tab_active;
+        let show_diagnostics_panel = self.diagnostics_open && show_document_workspace;
+        let spec_diagnostics = if show_diagnostics_panel {
+            document.spec_diagnostics.clone()
+        } else {
+            Vec::new()
+        };
         let tab_border = cx.theme().border;
         let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
         let preview_visible = is_preview_visible(
@@ -2219,15 +2253,31 @@ impl Render for Workspace {
         let ui_language = self.settings.ui_language.clone();
         let window_corners = window_corner_radii(window, cx);
         let tab_bar = self.render_title_bar(window, cx);
-        let preview = self.render_preview_pane(document_id, cx);
+        let preview = if preview_visible && show_document_workspace {
+            self.render_preview_pane(document_id, cx)
+        } else {
+            div().into_any_element()
+        };
 
         let workspace = cx.entity();
-        let diagnostics_panel = self.render_problems_panel(&spec_diagnostics, cx);
+        let diagnostics_panel = if show_diagnostics_panel {
+            Some(self.render_problems_panel(&spec_diagnostics, cx))
+        } else {
+            None
+        };
 
         let editor_visible = self.pane_layout != PaneLayout::Preview;
 
-        let shortcuts_overlay = self.render_shortcuts_overlay(cx);
-        let quick_jump_overlay = self.render_quick_jump_overlay(cx);
+        let shortcuts_overlay = if self.shortcuts_open {
+            Some(self.render_shortcuts_overlay(cx))
+        } else {
+            None
+        };
+        let quick_jump_overlay = if self.quick_jump_open {
+            Some(self.render_quick_jump_overlay(cx))
+        } else {
+            None
+        };
 
         let pane_switcher = h_flex()
             .w_full()
@@ -2578,19 +2628,14 @@ impl Render for Workspace {
                             ),
                     )
                     })
-                    .when(
-                        self.diagnostics_open
-                            && self.active_request_tab.is_none()
-                            && !self.settings_tab_active,
-                        |this| this.child(diagnostics_panel),
-                    ),
+                    .when_some(diagnostics_panel, |this, panel| this.child(panel)),
             )
             .when_some(self.render_vim_command_line(cx), |this, line| {
                 this.child(line)
             })
             .child(self.render_status_bar(window, cx));
 
-        root.when(self.shortcuts_open, |this| {
+        root.when_some(shortcuts_overlay, |this, overlay| {
             this.child(
                 div()
                     .id("shortcuts-backdrop")
@@ -2611,10 +2656,10 @@ impl Render for Workspace {
                             cx.notify();
                         }),
                     )
-                    .child(shortcuts_overlay),
+                    .child(overlay),
             )
         })
-        .when(self.quick_jump_open, |this| {
+        .when_some(quick_jump_overlay, |this, overlay| {
             this.child(
                 div()
                     .id("quick-jump-backdrop")
@@ -2635,7 +2680,7 @@ impl Render for Workspace {
                             cx.notify();
                         }),
                     )
-                    .child(quick_jump_overlay),
+                    .child(overlay),
             )
         })
     }

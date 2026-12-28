@@ -150,15 +150,33 @@ pub(crate) fn ui_text(language: &str, english: &str) -> String {
     english.to_string()
 }
 
-/// Looks up a parameterized template and fills its `{placeholders}`.
+/// Looks up a parameterized template and fills its `{placeholders}` in a single pass.
 /// Templates keep the placeholders in every language, so word order can
 /// differ without changing call sites.
 pub(crate) fn ui_text_with(language: &str, english: &str, replacements: &[(&str, &str)]) -> String {
-    let mut text = ui_text(language, english);
-    for (key, value) in replacements {
-        text = text.replace(key, value);
+    let template = ui_text(language, english);
+    if replacements.is_empty() || !template.contains('{') {
+        return template;
     }
-    text
+    let mut output = String::with_capacity(template.len());
+    let mut rest = template.as_str();
+    while let Some(start) = rest.find('{') {
+        output.push_str(&rest[..start]);
+        let after = &rest[start..];
+        let Some(end) = after.find('}') else {
+            output.push_str(after);
+            return output;
+        };
+        let token = &after[..=end];
+        if let Some((_, value)) = replacements.iter().find(|(key, _)| *key == token) {
+            output.push_str(value);
+        } else {
+            output.push_str(token);
+        }
+        rest = &after[end + 1..];
+    }
+    output.push_str(rest);
+    output
 }
 
 #[cfg(test)]
@@ -266,5 +284,17 @@ mod tests {
         assert_eq!(language("xx").code, "en");
         assert_eq!(ui_text("es", "Settings"), "Configuración");
         assert_eq!(ui_text("pseudo", "Settings"), "⟦Settings⟧");
+    }
+
+    #[test]
+    fn ui_text_with_replaces_placeholders_in_a_single_pass() {
+        assert_eq!(
+            super::ui_text_with(
+                "en",
+                "{first} -> {second}",
+                &[("{first}", "{second}"), ("{second}", "done")],
+            ),
+            "{second} -> done"
+        );
     }
 }

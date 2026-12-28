@@ -137,7 +137,7 @@ impl Workspace {
                             .label(ui_text(&self.settings.ui_language, "Clear schema search"))
                             .outline()
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.operation_filter.update(cx, |state, cx| {
+                                this.schema_filter.update(cx, |state, cx| {
                                     state.set_value(String::new(), window, cx);
                                 });
                                 cx.notify();
