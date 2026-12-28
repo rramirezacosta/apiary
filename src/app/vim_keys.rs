@@ -467,8 +467,8 @@ impl Workspace {
             if visual.kind != VimVisualKind::Block {
                 return None;
             }
-            let first = line_index_in_text(&text, visual.anchor.min(visual.cursor));
-            let last = line_index_in_text(&text, visual.anchor.max(visual.cursor));
+            let first = vim_engine::line_index_of(&text, visual.anchor.min(visual.cursor));
+            let last = vim_engine::line_index_of(&text, visual.anchor.max(visual.cursor));
             Some((first..=last).collect::<Vec<_>>())
         });
         let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
@@ -600,21 +600,21 @@ impl Workspace {
         if undo > 0 || redo > 0 {
             let mut steps: Vec<(bool, usize)> = Vec::new();
             if let Some(document) = self.active_mut() {
-                let mut validated = false;
+                let mut validate = true;
                 for _ in 0..undo {
-                    match document.vim_undo.pop_undo(input_text, validated) {
+                    match document.vim_undo.pop_undo(input_text, validate) {
                         Some(group) => {
                             steps.push((true, group.steps));
-                            validated = true;
+                            validate = false;
                         }
                         None => steps.push((true, 1)),
                     }
                 }
                 for _ in 0..redo {
-                    match document.vim_undo.pop_redo(input_text, validated) {
+                    match document.vim_undo.pop_redo(input_text, validate) {
                         Some(group) => {
                             steps.push((false, group.steps));
-                            validated = true;
+                            validate = false;
                         }
                         None => steps.push((false, 1)),
                     }
@@ -1118,10 +1118,6 @@ enum VimEditorSelection {
     },
 }
 
-fn line_index_in_text(text: &str, offset: usize) -> usize {
-    text[..offset.min(text.len())].matches('\n').count()
-}
-
 fn vim_editor_selection(
     text: &str,
     summary: &VimModeSummary,
@@ -1141,8 +1137,8 @@ fn vim_editor_selection(
             if ranges.is_empty() {
                 return None;
             }
-            let anchor_line = line_index_in_text(text, visual.anchor);
-            let cursor_line = line_index_in_text(text, visual.cursor);
+            let anchor_line = vim_engine::line_index_of(text, visual.anchor);
+            let cursor_line = vim_engine::line_index_of(text, visual.cursor);
             let first_line = anchor_line.min(cursor_line);
             let active = (cursor_line - first_line).min(ranges.len() - 1);
             let reversed =

@@ -476,7 +476,10 @@ pub(super) fn keystroke_to_key(keystroke: &Keystroke) -> Option<Key> {
             };
             return match shifted {
                 Some(c) => Some(Key {
-                    modifiers,
+                    modifiers: VimModifiers {
+                        shift: false,
+                        ..modifiers
+                    },
                     kind: KeyKind::Char(c),
                 }),
                 None => single_char_key(&keystroke.key, modifiers),
@@ -850,7 +853,7 @@ fn offset_at_virtual_column(
     line_end
 }
 
-fn line_index_of(text: &str, offset: usize) -> usize {
+pub(super) fn line_index_of(text: &str, offset: usize) -> usize {
     text[..floor_char_boundary(text, offset)]
         .matches('\n')
         .count()
