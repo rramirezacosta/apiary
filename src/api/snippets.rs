@@ -3,7 +3,11 @@
 use super::request::{BuiltRequest, is_sensitive_name, redact_json_body};
 
 pub fn curl_snippet(request: &BuiltRequest) -> String {
-    let mut snippet = format!("curl -X {} '{}'", request.method, request.safe_url);
+    let mut snippet = format!(
+        "curl -X {} '{}'",
+        request.method,
+        shell_quote(&request.safe_url)
+    );
     for (name, value) in &request.headers {
         let value = if is_sensitive_name(name.as_str()) {
             "<REDACTED>".to_string()
@@ -209,5 +213,16 @@ fn shell_quote(value: &str) -> String {
 }
 
 fn powershell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for ch in value.chars() {
+        // PowerShell treats ASCII `'` and Unicode smart single quotes as
+        // single-quoted string delimiters; doubling each escapes it literally.
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(ch);
+        }
+        out.push(ch);
+    }
+    out.push('\'');
+    out
 }

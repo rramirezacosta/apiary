@@ -75,11 +75,31 @@ pub fn guess_mime_type(filename: &str) -> &'static str {
     }
 }
 
+fn sanitize_multipart_param(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("%22"),
+            '\r' => out.push_str("%0D"),
+            '\n' => out.push_str("%0A"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn sanitize_header_value(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| !matches!(ch, '\r' | '\n' | '\0'))
+        .collect()
+}
+
 /// Encode RFC 7578 `multipart/form-data` bytes using the supplied boundary string.
 pub fn encode_multipart_form(fields: &[MultipartField], boundary: &str) -> Vec<u8> {
     let mut out = Vec::new();
     for field in fields {
-        let safe_name = field.name.replace('"', "\\\"");
+        let safe_name = sanitize_multipart_param(&field.name);
         out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
         match &field.value {
             MultipartValue::Text(text) => {
@@ -95,10 +115,11 @@ pub fn encode_multipart_form(fields: &[MultipartField], boundary: &str) -> Vec<u
                 content_type,
                 bytes,
             } => {
-                let safe_filename = filename.replace('"', "\\\"");
+                let safe_filename = sanitize_multipart_param(filename);
+                let safe_content_type = sanitize_header_value(content_type);
                 out.extend_from_slice(
                     format!(
-                        "Content-Disposition: form-data; name=\"{safe_name}\"; filename=\"{safe_filename}\"\r\nContent-Type: {content_type}\r\n\r\n"
+                        "Content-Disposition: form-data; name=\"{safe_name}\"; filename=\"{safe_filename}\"\r\nContent-Type: {safe_content_type}\r\n\r\n"
                     )
                     .as_bytes(),
                 );
@@ -378,37 +399,67 @@ pub fn apply_auth(
             headers.push((name.trim().to_string(), secret.to_string()));
         }
         "query" if !name.trim().is_empty() && !secret.is_empty() => {
-            let separator = if url.contains('?') { '&' } else { '?' };
-            let encoded_name =
-                url::form_urlencoded::byte_serialize(name.trim().as_bytes()).collect::<String>();
-            let encoded_value =
-                url::form_urlencoded::byte_serialize(secret.as_bytes()).collect::<String>();
-            url.push(separator);
-            url.push_str(&format!("{encoded_name}={encoded_value}"));
+            if let Ok(mut parsed) = Url::parse(url) {
+                parsed.query_pairs_mut().append_pair(name.trim(), secret);
+                *url = parsed.to_string();
+            } else {
+                let (base, fragment) = match url.split_once('#') {
+                    Some((base, frag)) => (base.to_string(), Some(frag.to_string())),
+                    None => (url.clone(), None),
+                };
+                let separator = if base.contains('?') { '&' } else { '?' };
+                let encoded_name = url::form_urlencoded::byte_serialize(name.trim().as_bytes())
+                    .collect::<String>();
+                let encoded_value =
+                    url::form_urlencoded::byte_serialize(secret.as_bytes()).collect::<String>();
+                *url = format!("{base}{separator}{encoded_name}={encoded_value}");
+                if let Some(fragment) = fragment {
+                    url.push('#');
+                    url.push_str(&fragment);
+                }
+            }
         }
         "cookie" if !name.trim().is_empty() && !secret.is_empty() => {
-            headers.push(("Cookie".to_string(), format!("{}={}", name.trim(), secret)))
+            let safe_name: String = name
+                .trim()
+                .chars()
+                .filter(|ch| !matches!(ch, ';' | '=' | '\r' | '\n' | '\0'))
+                .collect();
+            let safe_secret = encode_cookie_value(secret);
+            if !safe_name.is_empty() {
+                headers.push(("Cookie".to_string(), format!("{safe_name}={safe_secret}")));
+            }
         }
         _ => {}
     }
 }
 
-/// Replace `{{var}}` placeholders using the supplied environment variables.
+/// Replace `{{var}}` placeholders in a single pass using the supplied environment variables.
 pub fn substitute_env_vars(input: &str, variables: &[(String, String)]) -> String {
     if variables.is_empty() || !input.contains("{{") {
         return input.to_string();
     }
-    let mut output = input.to_string();
-    for (key, value) in variables {
-        let key = key.trim();
-        if key.is_empty() {
-            continue;
+    let mut output = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("{{") {
+        output.push_str(&rest[..start]);
+        let after_open = &rest[start + 2..];
+        let Some(end) = after_open.find("}}") else {
+            output.push_str(&rest[start..]);
+            return output;
+        };
+        let key = &after_open[..end];
+        if let Some((_, value)) = variables
+            .iter()
+            .find(|(candidate, _)| !candidate.trim().is_empty() && candidate.trim() == key)
+        {
+            output.push_str(value);
+        } else {
+            output.push_str(&rest[start..start + 2 + end + 2]);
         }
-        let token = format!("{{{{{key}}}}}");
-        if output.contains(&token) {
-            output = output.replace(&token, value);
-        }
+        rest = &after_open[end + 2..];
     }
+    output.push_str(rest);
     output
 }
 
@@ -442,6 +493,9 @@ pub fn redact_sensitive_url(url: &Url) -> String {
         .unwrap_or_default();
     if !segments.is_empty() {
         let mut safe_segments = segments.clone();
+        if looks_like_path_token(&segments[0]) {
+            safe_segments[0] = "%3CREDACTED%3E".to_string();
+        }
         for index in 1..segments.len() {
             if is_sensitive_name(&segments[index - 1]) || looks_like_path_token(&segments[index]) {
                 safe_segments[index] = "%3CREDACTED%3E".to_string();
@@ -449,8 +503,8 @@ pub fn redact_sensitive_url(url: &Url) -> String {
         }
         let prefix = &redacted[..url::Position::BeforePath];
         let suffix = &redacted[url::Position::AfterPath..];
-        redacted =
-            Url::parse(&format!("{prefix}{}{suffix}", safe_segments.join("/"))).unwrap_or(redacted);
+        redacted = Url::parse(&format!("{prefix}/{}{suffix}", safe_segments.join("/")))
+            .unwrap_or(redacted);
     }
     redacted.to_string()
 }

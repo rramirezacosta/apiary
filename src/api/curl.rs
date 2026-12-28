@@ -414,7 +414,8 @@ fn push_header(
 }
 
 fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
-    if value.len() >= prefix.len() && value[..prefix.len()].eq_ignore_ascii_case(prefix) {
+    let head = value.as_bytes().get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix.as_bytes()) && value.is_char_boundary(prefix.len()) {
         Some(&value[prefix.len()..])
     } else {
         None

@@ -913,4 +913,79 @@ mod tests {
         assert!(curl.contains("-F 'api_secret=<REDACTED>'"));
         assert!(curl.contains("-F 'file=@/tmp/doc.txt'"));
     }
+
+    #[test]
+    fn redacts_urls_without_corrupting_hosts_or_ported_paths() {
+        let plain = url::Url::parse("https://api.example.com/v1/pets").unwrap();
+        assert_eq!(
+            redact_sensitive_url(&plain),
+            "https://api.example.com/v1/pets"
+        );
+
+        let ported =
+            url::Url::parse("https://api.example.com:8443/v1/token/super-secret?key=abc").unwrap();
+        assert_eq!(
+            redact_sensitive_url(&ported),
+            "https://api.example.com:8443/v1/token/%3CREDACTED%3E?key=%3CREDACTED%3E"
+        );
+
+        let first_seg =
+            url::Url::parse("https://api.example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/items")
+                .unwrap();
+        assert_eq!(
+            redact_sensitive_url(&first_seg),
+            "https://api.example.com/%3CREDACTED%3E/items"
+        );
+    }
+
+    #[test]
+    fn sanitizes_snippets_multipart_and_env_substitution() {
+        let req = super::BuiltRequest {
+            method: reqwest::Method::GET,
+            url: url::Url::parse("https://api.example.com/it's").unwrap(),
+            safe_url: "https://api.example.com/it's\u{2019}ok".to_string(),
+            headers: Vec::new(),
+            body: None,
+            raw_body_bytes: None,
+            multipart_fields: Vec::new(),
+        };
+        let curl = curl_snippet(&req);
+        assert!(curl.contains("'https://api.example.com/it'\\''s\u{2019}ok'"));
+        let ps = request_snippets(&req)
+            .into_iter()
+            .find(|(name, _)| *name == "PowerShell")
+            .unwrap()
+            .1;
+        assert!(ps.contains("it''s\u{2019}\u{2019}ok"));
+
+        let mp = super::encode_multipart_form(
+            &[super::MultipartField {
+                name: "a\r\nInjected: 1".to_string(),
+                value: super::MultipartValue::Text("ok".to_string()),
+            }],
+            "B",
+        );
+        let mp_text = String::from_utf8(mp).unwrap();
+        assert!(!mp_text.contains("\r\nInjected:"));
+        assert!(mp_text.contains("name=\"a%0D%0AInjected: 1\""));
+
+        let substituted = substitute_env_vars(
+            "{{a}}-{{b}}",
+            &[
+                ("a".to_string(), "{{b}}".to_string()),
+                ("b".to_string(), "SECOND".to_string()),
+            ],
+        );
+        assert_eq!(substituted, "{{b}}-SECOND");
+
+        // Multibyte UTF-8 in Authorization header must not panic when checking prefixes.
+        let parsed = parse_curl("curl -H 'Authorization: 日本語トークン' https://api.example.com")
+            .expect("parses multibyte auth header");
+        assert!(
+            parsed
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+        );
+    }
 }

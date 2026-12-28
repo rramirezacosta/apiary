@@ -67,7 +67,10 @@ impl SseParser {
     pub fn finish(&mut self, elapsed_ms: u128) -> Vec<SseEvent> {
         let mut events = Vec::new();
         if !self.byte_buffer.is_empty() {
-            let remaining = std::mem::take(&mut self.byte_buffer);
+            let mut remaining = std::mem::take(&mut self.byte_buffer);
+            if remaining.last() == Some(&b'\r') {
+                remaining.pop();
+            }
             let line = String::from_utf8_lossy(&remaining).into_owned();
             if let Some(event) = self.process_line(&line, elapsed_ms) {
                 events.push(event);
