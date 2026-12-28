@@ -239,7 +239,7 @@ fn failed_from_status(status: Status, elapsed: Duration) -> GrpcOutcome {
 pub fn metadata_map(pairs: &[(String, String)]) -> Result<MetadataMap, String> {
     let mut map = MetadataMap::new();
     for (name, value) in pairs {
-        let name = name.trim();
+        let name = name.trim().to_ascii_lowercase();
         if name.is_empty() {
             continue;
         }
@@ -252,7 +252,7 @@ pub fn metadata_map(pairs: &[(String, String)]) -> Result<MetadataMap, String> {
         }
         let value = MetadataValue::try_from(value.as_bytes())
             .map_err(|error| format!("Invalid metadata value for `{name}`: {error}"))?;
-        map.insert(key, value);
+        map.append(key, value);
     }
     Ok(map)
 }
@@ -908,5 +908,25 @@ message ChatMessage { string text = 1; }
             assert_eq!(echoed, vec!["one", "two"]);
             server.abort();
         });
+    }
+
+    #[test]
+    fn metadata_map_lowercases_keys_and_preserves_duplicates() {
+        let map = metadata_map(&[
+            ("Authorization".to_string(), "Bearer tok".to_string()),
+            ("X-Custom".to_string(), "one".to_string()),
+            ("x-custom".to_string(), "two".to_string()),
+        ])
+        .expect("valid metadata");
+        assert_eq!(
+            map.get("authorization").and_then(|v| v.to_str().ok()),
+            Some("Bearer tok")
+        );
+        let values: Vec<_> = map
+            .get_all("x-custom")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        assert_eq!(values, vec!["one", "two"]);
     }
 }

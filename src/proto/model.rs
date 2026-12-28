@@ -231,6 +231,7 @@ impl ProtoModel {
             .collect();
         let messages = pool
             .all_messages()
+            .filter(|message| !message.is_map_entry())
             .map(|message| ProtoMessage {
                 name: message.name().to_string(),
                 full_name: message.full_name().to_string(),
@@ -542,31 +543,59 @@ pub(crate) fn kind_label(kind: &Kind) -> String {
 
 /// Renders a message descriptor as a JSON-schema-like value for the preview schema tree.
 pub(crate) fn message_schema_value(message: &MessageDescriptor, depth: usize) -> serde_json::Value {
+    let mut visited = std::collections::HashSet::new();
+    message_schema_value_inner(message, depth, &mut visited)
+}
+
+fn kind_schema_value(
+    kind: Kind,
+    depth: usize,
+    visited: &mut std::collections::HashSet<String>,
+) -> serde_json::Value {
     use serde_json::json;
-    if depth > 6 {
+    match kind {
+        Kind::Message(nested) => message_schema_value_inner(&nested, depth + 1, visited),
+        Kind::Enum(value) => {
+            let names = value
+                .values()
+                .map(|value| serde_json::Value::String(value.name().to_string()))
+                .collect::<Vec<_>>();
+            json!({ "type": "string", "enum": names })
+        }
+        kind => json!({ "type": kind_label(&kind) }),
+    }
+}
+
+fn message_schema_value_inner(
+    message: &MessageDescriptor,
+    depth: usize,
+    visited: &mut std::collections::HashSet<String>,
+) -> serde_json::Value {
+    use serde_json::json;
+    if depth > 6 || !visited.insert(message.full_name().to_string()) {
         return json!({"type": "object"});
     }
     let mut properties = serde_json::Map::new();
     for field in message.fields() {
-        let schema = match field.kind() {
-            Kind::Message(nested) => message_schema_value(&nested, depth + 1),
-            Kind::Enum(value) => {
-                let names = value
-                    .values()
-                    .map(|value| serde_json::Value::String(value.name().to_string()))
-                    .collect::<Vec<_>>();
-                json!({ "type": "string", "enum": names })
-            }
-            kind => json!({ "type": kind_label(&kind) }),
-        };
         let schema = if field.is_map() {
-            json!({ "type": "object", "additionalProperties": schema })
-        } else if field.is_list() {
-            json!({ "type": "array", "items": schema })
+            let value_schema = match field.kind() {
+                Kind::Message(entry) => entry
+                    .get_field_by_name("value")
+                    .map(|val_field| kind_schema_value(val_field.kind(), depth, visited))
+                    .unwrap_or_else(|| json!({ "type": "object" })),
+                other => kind_schema_value(other, depth, visited),
+            };
+            json!({ "type": "object", "additionalProperties": value_schema })
         } else {
-            schema
+            let schema = kind_schema_value(field.kind(), depth, visited);
+            if field.is_list() {
+                json!({ "type": "array", "items": schema })
+            } else {
+                schema
+            }
         };
         properties.insert(field.name().to_string(), schema);
     }
+    visited.remove(message.full_name());
     json!({ "type": "object", "properties": properties })
 }

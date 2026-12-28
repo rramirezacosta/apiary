@@ -1,2 +1,6 @@
 /target/
+/dist/
 .junie
+__pycache__/
+*.pyc
+

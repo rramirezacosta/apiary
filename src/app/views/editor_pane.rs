@@ -218,7 +218,7 @@ impl Workspace {
         let editor_highlight = self.editor_highlight_theme(cx);
         let vim_cursor_layer = vim_summary.and_then(|summary| {
             let state = editor.read(cx);
-            let text = state.value().to_string();
+            let text = state.value();
             let span = vim_engine::cursor_span(&text, summary.cursor_offset);
             let bounds = state.range_to_bounds(&span)?;
             let focused = state.focus_handle(cx).is_focused(window);

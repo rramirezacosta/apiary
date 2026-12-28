@@ -95,16 +95,10 @@ pub(crate) fn default_window_controls_layout(
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) fn gnome_button_layout(layout: &str) -> Option<WindowControlsLayout> {
-    let layout = layout.trim().trim_matches(['\'', '"']);
-    let (left, right) = layout.split_once(':')?;
-    let parse_side = |side: &str| {
-        side.split(',')
-            .filter_map(WindowControl::from_gnome_name)
-            .collect::<Vec<_>>()
-    };
-    let left_order = parse_side(left);
-    let right_order = parse_side(right);
+fn choose_layout(
+    left_order: Vec<WindowControl>,
+    right_order: Vec<WindowControl>,
+) -> Option<WindowControlsLayout> {
     let position = match left_order.len().cmp(&right_order.len()) {
         std::cmp::Ordering::Greater => WindowControlsPosition::Left,
         std::cmp::Ordering::Less => WindowControlsPosition::Right,
@@ -122,6 +116,18 @@ pub(crate) fn gnome_button_layout(layout: &str) -> Option<WindowControlsLayout> 
         WindowControlsPosition::Right => right_order,
     };
     Some(WindowControlsLayout { position, order })
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn gnome_button_layout(layout: &str) -> Option<WindowControlsLayout> {
+    let layout = layout.trim().trim_matches(['\'', '"']);
+    let (left, right) = layout.split_once(':')?;
+    let parse_side = |side: &str| {
+        side.split(',')
+            .filter_map(WindowControl::from_gnome_name)
+            .collect::<Vec<_>>()
+    };
+    choose_layout(parse_side(left), parse_side(right))
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -163,37 +169,42 @@ pub(crate) fn kde_button_layout(kwinrc: &str) -> Option<WindowControlsLayout> {
             })
             .collect::<Vec<_>>()
     };
-    let left_order = parse_side(left_raw);
-    let right_order = parse_side(right_raw);
-    let position = match left_order.len().cmp(&right_order.len()) {
-        std::cmp::Ordering::Greater => WindowControlsPosition::Left,
-        std::cmp::Ordering::Less => WindowControlsPosition::Right,
-        std::cmp::Ordering::Equal if left_order.is_empty() => return None,
-        std::cmp::Ordering::Equal if left_order.contains(&WindowControl::Close) => {
-            WindowControlsPosition::Left
-        }
-        std::cmp::Ordering::Equal if right_order.contains(&WindowControl::Close) => {
-            WindowControlsPosition::Right
-        }
-        std::cmp::Ordering::Equal => WindowControlsPosition::Left,
-    };
-    let order = match position {
-        WindowControlsPosition::Left => left_order,
-        WindowControlsPosition::Right => right_order,
-    };
-    Some(WindowControlsLayout { position, order })
+    choose_layout(parse_side(left_raw), parse_side(right_raw))
 }
 
 #[cfg(target_os = "linux")]
 fn linux_gnome_window_controls() -> Option<WindowControlsLayout> {
-    std::process::Command::new("gsettings")
+    use std::io::Read as _;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let mut child = std::process::Command::new("gsettings")
         .args(["get", "org.gnome.desktop.wm.preferences", "button-layout"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .as_deref()
-        .and_then(gnome_button_layout)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut stdout = String::new();
+    child.stdout.take()?.read_to_string(&mut stdout).ok()?;
+    gnome_button_layout(&stdout)
 }
 
 #[cfg(target_os = "linux")]

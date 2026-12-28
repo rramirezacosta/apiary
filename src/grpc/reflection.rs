@@ -1,6 +1,7 @@
 //! gRPC server reflection: discovering services and resolving method descriptors.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
+use std::time::Duration;
 
 use prost::Message as _;
 use prost_reflect::DescriptorPool;
@@ -10,10 +11,14 @@ use tonic_reflection::pb::{v1 as reflection_v1, v1alpha as reflection_v1alpha};
 
 use crate::proto::ProtoModel;
 
+const MAX_REFLECTED_FILES: usize = 256;
+const REFLECTION_RPC_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[derive(Clone, Copy, Debug)]
 enum ReflectionRequest {
     ListServices,
     FileContainingSymbol,
+    FileByFilename,
 }
 
 #[derive(Debug)]
@@ -63,21 +68,74 @@ pub async fn reflected_model(channel: &Channel, target_label: &str) -> Result<Pr
     }
     let mut files: Vec<FileDescriptorProto> = Vec::new();
     let mut seen = HashSet::new();
+    let mut pending_deps: VecDeque<String> = VecDeque::new();
+    let mut queued_deps = HashSet::new();
+
+    let ingest_files = |raw: Vec<Vec<u8>>,
+                        files: &mut Vec<FileDescriptorProto>,
+                        seen: &mut HashSet<String>,
+                        pending_deps: &mut VecDeque<String>,
+                        queued_deps: &mut HashSet<String>|
+     -> Result<(), String> {
+        for bytes in raw {
+            let file = FileDescriptorProto::decode(bytes.as_slice())
+                .map_err(|error| format!("Invalid descriptor from reflection: {error}"))?;
+            let name = file.name.clone().unwrap_or_default();
+            if seen.insert(name) {
+                for dep in &file.dependency {
+                    if !seen.contains(dep) && queued_deps.insert(dep.clone()) {
+                        pending_deps.push_back(dep.clone());
+                    }
+                }
+                files.push(file);
+                if files.len() >= MAX_REFLECTED_FILES {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    };
+
     for service in &services {
+        if files.len() >= MAX_REFLECTED_FILES {
+            break;
+        }
         let answer = reflection_request(channel, ReflectionRequest::FileContainingSymbol, service)
             .await
             .map_err(|error| error.message)?;
         let ReflectionAnswer::Files(raw) = answer else {
             continue;
         };
-        for bytes in raw {
-            let file = FileDescriptorProto::decode(bytes.as_slice())
-                .map_err(|error| format!("Invalid descriptor from reflection: {error}"))?;
-            if seen.insert(file.name.clone().unwrap_or_default()) {
-                files.push(file);
-            }
-        }
+        ingest_files(
+            raw,
+            &mut files,
+            &mut seen,
+            &mut pending_deps,
+            &mut queued_deps,
+        )?;
     }
+
+    while let Some(filename) = pending_deps.pop_front() {
+        if files.len() >= MAX_REFLECTED_FILES {
+            break;
+        }
+        if seen.contains(&filename) {
+            continue;
+        }
+        let Ok(ReflectionAnswer::Files(raw)) =
+            reflection_request(channel, ReflectionRequest::FileByFilename, &filename).await
+        else {
+            continue;
+        };
+        ingest_files(
+            raw,
+            &mut files,
+            &mut seen,
+            &mut pending_deps,
+            &mut queued_deps,
+        )?;
+    }
+
     let pool = DescriptorPool::from_file_descriptor_set(FileDescriptorSet { file: files })
         .map_err(|error| format!("Invalid descriptor from reflection: {error}"))?;
     Ok(ProtoModel::from_reflected_pool(pool, target_label))
@@ -131,14 +189,17 @@ async fn reflection_request_v1(
         ReflectionRequest::FileContainingSymbol => {
             MessageRequest::FileContainingSymbol(symbol.to_string())
         }
+        ReflectionRequest::FileByFilename => MessageRequest::FileByFilename(symbol.to_string()),
     };
     let mut client =
         reflection_v1::server_reflection_client::ServerReflectionClient::new(channel.clone());
+    let mut rpc_request = tonic::Request::new(tokio_stream::iter([ServerReflectionRequest {
+        host: String::new(),
+        message_request: Some(message_request),
+    }]));
+    rpc_request.set_timeout(REFLECTION_RPC_TIMEOUT);
     let mut stream = client
-        .server_reflection_info(tokio_stream::iter([ServerReflectionRequest {
-            host: String::new(),
-            message_request: Some(message_request),
-        }]))
+        .server_reflection_info(rpc_request)
         .await
         .map_err(ReflectionError::from_status)?
         .into_inner();
@@ -185,14 +246,17 @@ async fn reflection_request_v1alpha(
         ReflectionRequest::FileContainingSymbol => {
             MessageRequest::FileContainingSymbol(symbol.to_string())
         }
+        ReflectionRequest::FileByFilename => MessageRequest::FileByFilename(symbol.to_string()),
     };
     let mut client =
         reflection_v1alpha::server_reflection_client::ServerReflectionClient::new(channel.clone());
+    let mut rpc_request = tonic::Request::new(tokio_stream::iter([ServerReflectionRequest {
+        host: String::new(),
+        message_request: Some(message_request),
+    }]));
+    rpc_request.set_timeout(REFLECTION_RPC_TIMEOUT);
     let mut stream = client
-        .server_reflection_info(tokio_stream::iter([ServerReflectionRequest {
-            host: String::new(),
-            message_request: Some(message_request),
-        }]))
+        .server_reflection_info(rpc_request)
         .await
         .map_err(ReflectionError::from_status)?
         .into_inner();

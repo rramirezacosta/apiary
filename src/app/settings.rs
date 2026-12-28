@@ -45,19 +45,41 @@ fn default_active_environment() -> String {
     "Local".to_string()
 }
 
+fn is_localhost_host(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    h == "localhost" || h.ends_with(".localhost") || h == "127.0.0.1" || h == "::1" || h == "[::1]"
+}
+
+fn redirect_policy(follow_redirects: bool, insecure_tls: bool) -> reqwest::redirect::Policy {
+    if !follow_redirects {
+        return reqwest::redirect::Policy::none();
+    }
+    if !insecure_tls {
+        return reqwest::redirect::Policy::default();
+    }
+    // Never follow redirects from an insecure localhost client to a remote host,
+    // which would otherwise bypass TLS certificate verification for external URLs.
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            attempt.error("too many redirects")
+        } else if attempt.url().host_str().is_some_and(is_localhost_host) {
+            attempt.follow()
+        } else {
+            attempt.error(
+                "refusing to follow redirect from insecure localhost client to non-localhost host",
+            )
+        }
+    })
+}
+
 pub(crate) fn build_http_client(
     settings: &AppSettings,
     insecure_tls: bool,
 ) -> Result<reqwest::Client, reqwest::Error> {
     let build = |native_certs: bool| {
-        let redirect = if settings.follow_redirects {
-            reqwest::redirect::Policy::default()
-        } else {
-            reqwest::redirect::Policy::none()
-        };
         reqwest::Client::builder()
             .timeout(Duration::from_secs(settings.request_timeout_seconds))
-            .redirect(redirect)
+            .redirect(redirect_policy(settings.follow_redirects, insecure_tls))
             .danger_accept_invalid_certs(insecure_tls)
             .tls_built_in_native_certs(native_certs)
             .build()
@@ -70,14 +92,9 @@ pub(crate) fn build_streaming_http_client(
     insecure_tls: bool,
 ) -> Result<reqwest::Client, reqwest::Error> {
     let build = |native_certs: bool| {
-        let redirect = if settings.follow_redirects {
-            reqwest::redirect::Policy::default()
-        } else {
-            reqwest::redirect::Policy::none()
-        };
         reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(settings.request_timeout_seconds))
-            .redirect(redirect)
+            .redirect(redirect_policy(settings.follow_redirects, insecure_tls))
             .danger_accept_invalid_certs(insecure_tls)
             .tls_built_in_native_certs(native_certs)
             .build()
@@ -341,7 +358,7 @@ pub(super) fn save_settings(settings: &AppSettings) {
     };
     if let Err(error) = fs::create_dir_all(parent)
         .and_then(|()| serde_json::to_vec_pretty(settings).map_err(std::io::Error::other))
-        .and_then(|bytes| atomic_write(&path, &bytes))
+        .and_then(|bytes| atomic_write_private(&path, &bytes))
     {
         eprintln!("Could not save workspace settings: {error}");
     }
@@ -739,15 +756,14 @@ impl Workspace {
         }
         self.vim_message = None;
         save_settings(&self.settings);
-        self.status = if self.settings.vim_mode {
-            if self.settings.ui_language == "es" {
-                "Modo Vim activado".to_string()
+        self.status = ui_text(
+            &self.settings.ui_language,
+            if self.settings.vim_mode {
+                "Vim mode enabled"
             } else {
-                "Vim mode enabled".to_string()
-            }
-        } else {
-            ui_text(&self.settings.ui_language, "Vim mode disabled")
-        };
+                "Vim mode disabled"
+            },
+        );
         cx.notify();
         cx.refresh_windows();
     }
@@ -786,6 +802,11 @@ impl Workspace {
             tab.body_input.update(cx, |state, cx| {
                 state.set_line_number(show_line_numbers, window, cx);
             });
+            if let Some(variables_input) = &tab.variables_input {
+                variables_input.update(cx, |state, cx| {
+                    state.set_line_number(show_line_numbers, window, cx);
+                });
+            }
             tab.response_input.update(cx, |state, cx| {
                 state.set_line_number(show_line_numbers, window, cx);
             });
@@ -1209,6 +1230,11 @@ impl Workspace {
             tab.body_input.update(cx, |state, cx| {
                 state.set_soft_wrap(wrap, window, cx);
             });
+            if let Some(variables_input) = &tab.variables_input {
+                variables_input.update(cx, |state, cx| {
+                    state.set_soft_wrap(wrap, window, cx);
+                });
+            }
         }
         save_settings(&self.settings);
         self.status = ui_text(
@@ -1246,6 +1272,9 @@ impl Workspace {
             tab_item
                 .body_input
                 .update(cx, |state, cx| state.set_tab_size(tab, cx));
+            if let Some(variables_input) = &tab_item.variables_input {
+                variables_input.update(cx, |state, cx| state.set_tab_size(tab, cx));
+            }
         }
         save_settings(&self.settings);
         self.status = ui_text_with(
@@ -1326,6 +1355,7 @@ impl Workspace {
                     || self.settings.tab_close_button_position != defaults.tab_close_button_position
                     || self.settings.show_preview != defaults.show_preview
                     || self.settings.follow_cursor != defaults.follow_cursor
+                    || self.settings.compact_rows != defaults.compact_rows
             }
             SettingsSection::Editor => {
                 self.settings.vim_mode != defaults.vim_mode
@@ -1337,6 +1367,8 @@ impl Workspace {
                     || self.settings.editor_font_size != defaults.editor_font_size
                     || self.settings.editor_line_spacing_percent
                         != defaults.editor_line_spacing_percent
+                    || self.settings.ui_font_family != defaults.ui_font_family
+                    || self.settings.editor_font_family != defaults.editor_font_family
             }
             SettingsSection::Requests => {
                 self.settings.validation_limit_mb != defaults.validation_limit_mb
@@ -1344,6 +1376,7 @@ impl Workspace {
                     || self.settings.follow_redirects != defaults.follow_redirects
                     || self.settings.allow_insecure_localhost_tls
                         != defaults.allow_insecure_localhost_tls
+                    || self.settings.proto_include_paths != defaults.proto_include_paths
             }
             SettingsSection::Advanced => false,
         }
@@ -1425,6 +1458,7 @@ impl Workspace {
                 self.settings.tab_close_button_position = defaults.tab_close_button_position;
                 self.settings.show_preview = defaults.show_preview;
                 self.settings.follow_cursor = defaults.follow_cursor;
+                self.settings.compact_rows = defaults.compact_rows;
                 self.follow_cursor = defaults.follow_cursor;
                 self.last_followed_line = None;
             }
@@ -1466,8 +1500,19 @@ impl Workspace {
                 }
                 for tab_item in &mut self.request_tabs {
                     tab_item.body_input.update(cx, |state, cx| {
+                        state.set_line_number(show_line_numbers, window, cx);
                         state.set_soft_wrap(wrap, window, cx);
                         state.set_tab_size(tab, cx);
+                    });
+                    if let Some(variables_input) = &tab_item.variables_input {
+                        variables_input.update(cx, |state, cx| {
+                            state.set_line_number(show_line_numbers, window, cx);
+                            state.set_soft_wrap(wrap, window, cx);
+                            state.set_tab_size(tab, cx);
+                        });
+                    }
+                    tab_item.response_input.update(cx, |state, cx| {
+                        state.set_line_number(show_line_numbers, window, cx);
                     });
                 }
             }
@@ -1476,6 +1521,10 @@ impl Workspace {
                 self.settings.request_timeout_seconds = defaults.request_timeout_seconds;
                 self.settings.follow_redirects = defaults.follow_redirects;
                 self.settings.allow_insecure_localhost_tls = defaults.allow_insecure_localhost_tls;
+                self.settings.proto_include_paths = defaults.proto_include_paths.clone();
+                self.proto_include_input.update(cx, |state, cx| {
+                    state.set_value(String::new(), window, cx);
+                });
                 self.rebuild_http_clients();
             }
             SettingsSection::Advanced => {}
@@ -1578,14 +1627,7 @@ impl Workspace {
     fn is_insecure_localhost_url(&self, url: &url::Url) -> bool {
         self.settings.allow_insecure_localhost_tls
             && url.scheme() == "https"
-            && url.host_str().is_some_and(|host| {
-                let h = host.trim_end_matches('.').to_ascii_lowercase();
-                h == "localhost"
-                    || h.ends_with(".localhost")
-                    || h == "127.0.0.1"
-                    || h == "::1"
-                    || h == "[::1]"
-            })
+            && url.host_str().is_some_and(is_localhost_host)
     }
 
     pub(super) fn set_follow_redirects(&mut self, enabled: bool, cx: &mut Context<Self>) {

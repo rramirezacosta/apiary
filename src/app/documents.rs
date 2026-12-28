@@ -42,6 +42,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.add_document_with_saved(title, path, contents, None, language, window, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_document_with_saved(
+        &mut self,
+        title: String,
+        path: Option<PathBuf>,
+        contents: String,
+        saved_contents_override: Option<String>,
+        language: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.welcome_screen = false;
         if let Some(path) = path.as_ref()
             && let Some(index) = self
@@ -55,10 +69,11 @@ impl Workspace {
 
         let id = self.next_document_id;
         self.next_document_id += 1;
-        let saved_contents = path
-            .as_ref()
-            .and_then(|path| fs::read_to_string(path).ok())
-            .unwrap_or_default();
+        let saved_contents = saved_contents_override.unwrap_or_else(|| {
+            path.as_ref()
+                .and_then(|path| fs::read_to_string(path).ok())
+                .unwrap_or_default()
+        });
         let format_provider = Rc::new(OpenApiFormatCodeActionProvider {
             language,
             title: ui_text(&self.settings.ui_language, "Format API document"),
@@ -157,7 +172,7 @@ impl Workspace {
             spec_locations: HashMap::new(),
             is_swagger2: false,
             is_graphql: false,
-            attached_schema: Rc::new(RefCell::new(None)),
+            attached_schema,
             attached_schema_source: None,
             spec_document: None,
             api_info: None,
@@ -257,6 +272,7 @@ impl Workspace {
                 title: document.title.clone(),
                 language: document.language.to_string(),
                 contents: document.editor.read(cx).value().to_string(),
+                dirty: document.dirty,
                 attached_schema: document.attached_schema.borrow().clone(),
                 attached_schema_source: document.attached_schema_source.clone(),
             })
@@ -265,7 +281,16 @@ impl Workspace {
     }
 
     pub(super) fn mark_external_change(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if path.file_name().is_some_and(|name| name == ".vimcorerc") {
+        let is_home_vimrc = directories::UserDirs::new()
+            .map(|dirs| dirs.home_dir().join(".vimcorerc"))
+            .is_some_and(|vimrc| {
+                vimrc == path
+                    || fs::canonicalize(&vimrc)
+                        .ok()
+                        .zip(fs::canonicalize(path).ok())
+                        .is_some_and(|(a, b)| a == b)
+            });
+        if is_home_vimrc {
             for document in &mut self.documents {
                 document.vim_engine.reload_config();
             }
@@ -273,14 +298,25 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let Some(document) = self
-            .documents
-            .iter_mut()
-            .find(|document| document.path.as_deref() == Some(path))
-        else {
+        let canonical_event = fs::canonicalize(path).ok();
+        let Some(document) = self.documents.iter_mut().find(|document| {
+            document.path.as_deref() == Some(path)
+                || canonical_event.as_ref().is_some_and(|event_canon| {
+                    document
+                        .path
+                        .as_deref()
+                        .and_then(|doc_path| fs::canonicalize(doc_path).ok())
+                        .as_ref()
+                        == Some(event_canon)
+                })
+        }) else {
             return;
         };
-        let disk_contents = fs::read_to_string(path).ok();
+        let disk_contents = match fs::read_to_string(path) {
+            Ok(contents) => Some(contents),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return,
+        };
         if disk_contents.as_deref() == Some(document.saved_contents.as_str()) {
             return;
         }
@@ -404,97 +440,152 @@ impl Workspace {
         document.validation_generation += 1;
         document.validation_state = ValidationState::Pending;
         let generation = document.validation_generation;
-        let source = document.editor.read(cx).value().to_string();
-        let format = if document.language == "json" {
-            Format::Json
-        } else {
-            Format::Yaml
-        };
-        let path = document.path.clone();
-        let is_proto = document.language == "proto";
-        let validation_limit = self
-            .settings
-            .validation_limit_mb
-            .saturating_mul(1024 * 1024);
-        if source.len() > validation_limit {
-            document.validation_state = ValidationState::Skipped;
-            document.spec_document = None;
-            document.api_info = None;
-            document.proto_model = None;
-            document.operations.clear();
-            document.spec_diagnostics.clear();
-            document.spec_locations.clear();
-            document.is_swagger2 = false;
-            self.set_document_diagnostics(document_id, Vec::new(), cx);
-            self.status = format!(
-                "Document exceeds {} MiB; automatic validation skipped",
-                self.settings.validation_limit_mb
-            );
-            cx.notify();
-            return;
-        }
-        if is_proto {
-            let include_paths = self.proto_include_paths();
-            let runtime = self.runtime.clone();
-            let workspace = cx.entity();
-            cx.spawn(async move |_, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(350))
-                    .await;
-                let result = runtime
-                    .spawn_blocking(move || {
-                        proto::analyze(&source, path.as_deref(), &include_paths)
-                    })
-                    .await;
-                match result {
-                    Ok(analysis) => {
-                        workspace.update(cx, |workspace, cx| {
-                            workspace.apply_proto_analysis(document_id, generation, analysis, cx);
-                        });
-                    }
-                    Err(_) => {
-                        workspace.update(cx, |workspace, cx| {
-                            workspace.clear_validation_pending(document_id, generation, cx);
-                        });
-                    }
-                }
-            })
-            .detach();
-            return;
-        }
         let runtime = self.runtime.clone();
-        let workspace = cx.entity();
-        let graphql_document = crate::graphql::should_analyze(&source, format, document.language);
-        document.is_graphql = graphql_document;
-        let attached_schema = document.attached_schema.borrow().clone();
+        let workspace = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(350))
                 .await;
-            let result = runtime
-                .spawn_blocking(move || {
-                    if graphql_document {
-                        match attached_schema.as_deref() {
-                            Some(attached) => {
-                                crate::graphql::analyze_with_schema(&source, format, Some(attached))
-                            }
-                            None => crate::graphql::analyze(&source, format),
-                        }
-                    } else {
-                        spec::analyze(&source, format, path.as_deref(), fetch_remote_refs)
-                    }
-                })
-                .await;
-            match result {
-                Ok(analysis) => {
-                    workspace.update(cx, |workspace, cx| {
-                        workspace.apply_analysis(document_id, generation, analysis, cx);
+            let Some(workspace) = workspace.upgrade() else {
+                return;
+            };
+            enum PendingValidation {
+                Proto {
+                    source: String,
+                    path: Option<PathBuf>,
+                    include_paths: Vec<PathBuf>,
+                },
+                Spec {
+                    source: String,
+                    format: Format,
+                    path: Option<PathBuf>,
+                    graphql_document: bool,
+                    attached_schema: Option<String>,
+                },
+            }
+            let pending = workspace.update(cx, |workspace, cx| {
+                let validation_limit = workspace
+                    .settings
+                    .validation_limit_mb
+                    .saturating_mul(1024 * 1024);
+                let include_paths = workspace.proto_include_paths();
+                let document = workspace
+                    .documents
+                    .iter_mut()
+                    .find(|document| document.id == document_id)?;
+                if document.reflected || document.validation_generation != generation {
+                    return None;
+                }
+                let source = document.editor.read(cx).value().to_string();
+                if source.len() > validation_limit {
+                    document.validation_state = ValidationState::Skipped;
+                    document.spec_document = None;
+                    document.api_info = None;
+                    document.proto_model = None;
+                    document.operations.clear();
+                    document.spec_diagnostics.clear();
+                    document.spec_locations.clear();
+                    document.is_swagger2 = false;
+                    workspace.set_document_diagnostics(document_id, Vec::new(), cx);
+                    workspace.status = format!(
+                        "Document exceeds {} MiB; automatic validation skipped",
+                        workspace.settings.validation_limit_mb
+                    );
+                    cx.notify();
+                    return None;
+                }
+                let path = document.path.clone();
+                if document.language == "proto" {
+                    return Some(PendingValidation::Proto {
+                        source,
+                        path,
+                        include_paths,
                     });
                 }
-                Err(_) => {
-                    workspace.update(cx, |workspace, cx| {
-                        workspace.clear_validation_pending(document_id, generation, cx);
-                    });
+                let format = if document.language == "json" {
+                    Format::Json
+                } else {
+                    Format::Yaml
+                };
+                let graphql_document =
+                    crate::graphql::should_analyze(&source, format, document.language);
+                document.is_graphql = graphql_document;
+                let attached_schema = document.attached_schema.borrow().clone();
+                Some(PendingValidation::Spec {
+                    source,
+                    format,
+                    path,
+                    graphql_document,
+                    attached_schema,
+                })
+            });
+            let Some(pending) = pending else {
+                return;
+            };
+            match pending {
+                PendingValidation::Proto {
+                    source,
+                    path,
+                    include_paths,
+                } => {
+                    let result = runtime
+                        .spawn_blocking(move || {
+                            proto::analyze(&source, path.as_deref(), &include_paths)
+                        })
+                        .await;
+                    match result {
+                        Ok(analysis) => {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.apply_proto_analysis(
+                                    document_id,
+                                    generation,
+                                    analysis,
+                                    cx,
+                                );
+                            });
+                        }
+                        Err(_) => {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.clear_validation_pending(document_id, generation, cx);
+                            });
+                        }
+                    }
+                }
+                PendingValidation::Spec {
+                    source,
+                    format,
+                    path,
+                    graphql_document,
+                    attached_schema,
+                } => {
+                    let result = runtime
+                        .spawn_blocking(move || {
+                            if graphql_document {
+                                match attached_schema.as_deref() {
+                                    Some(attached) => crate::graphql::analyze_with_schema(
+                                        &source,
+                                        format,
+                                        Some(attached),
+                                    ),
+                                    None => crate::graphql::analyze(&source, format),
+                                }
+                            } else {
+                                spec::analyze(&source, format, path.as_deref(), fetch_remote_refs)
+                            }
+                        })
+                        .await;
+                    match result {
+                        Ok(analysis) => {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.apply_analysis(document_id, generation, analysis, cx);
+                            });
+                        }
+                        Err(_) => {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.clear_validation_pending(document_id, generation, cx);
+                            });
+                        }
+                    }
                 }
             }
         })
@@ -1320,10 +1411,11 @@ impl Workspace {
             .and_then(|name| name.to_str())
             .unwrap_or("Untitled")
             .to_string();
-        self.add_document(
+        self.add_document_with_saved(
             title,
             Some(path.to_path_buf()),
-            contents,
+            contents.clone(),
+            Some(contents),
             language,
             window,
             cx,
@@ -1338,13 +1430,28 @@ impl Workspace {
     }
 
     pub(super) fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("API documents", &["yaml", "yml", "json", "proto"])
-            .add_filter("GraphQL", crate::graphql::EXTENSIONS)
-            .pick_file()
-        {
-            self.open_path(&path, window, cx);
-        }
+        let runtime = self.runtime.clone();
+        let workspace = cx.entity().downgrade();
+        cx.spawn_in(window, async move |_, cx| {
+            let picked = runtime
+                .spawn_blocking(|| {
+                    rfd::FileDialog::new()
+                        .add_filter("API documents", &["yaml", "yml", "json", "proto"])
+                        .add_filter("GraphQL", crate::graphql::EXTENSIONS)
+                        .pick_file()
+                })
+                .await
+                .ok()
+                .flatten();
+            let Some(path) = picked else {
+                return;
+            };
+            let _ = workspace.update_in(cx, |this, window, cx| {
+                this.open_path(&path, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1456,29 +1563,45 @@ impl Workspace {
             return;
         };
         let default_name = format!("{}.{}", file_stem(&document.title), target);
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter(target, &[target])
-            .set_file_name(default_name)
-            .save_file()
-        {
-            match atomic_write(&path, contents.as_bytes()) {
-                Ok(()) => {
-                    self.status = ui_text_with(
-                        &self.settings.ui_language,
-                        "Exported {path}",
-                        &[("{path}", &path.display().to_string())],
-                    )
+        let ui_language = self.settings.ui_language.clone();
+        let runtime = self.runtime.clone();
+        let workspace = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let outcome = runtime
+                .spawn_blocking(move || {
+                    let path = rfd::FileDialog::new()
+                        .add_filter(target, &[target])
+                        .set_file_name(default_name)
+                        .save_file()?;
+                    Some((path.clone(), atomic_write(&path, contents.as_bytes())))
+                })
+                .await
+                .ok()
+                .flatten();
+            let Some((path, result)) = outcome else {
+                return;
+            };
+            let _ = workspace.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.status = ui_text_with(
+                            &ui_language,
+                            "Exported {path}",
+                            &[("{path}", &path.display().to_string())],
+                        )
+                    }
+                    Err(error) => {
+                        this.status = ui_text_with(
+                            &ui_language,
+                            "Could not export file: {error}",
+                            &[("{error}", &error.to_string())],
+                        )
+                    }
                 }
-                Err(error) => {
-                    self.status = ui_text_with(
-                        &self.settings.ui_language,
-                        "Could not export file: {error}",
-                        &[("{error}", &error.to_string())],
-                    )
-                }
-            }
-            cx.notify();
-        }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn convert_active(
@@ -1886,7 +2009,8 @@ impl Workspace {
                                     .find(|document| document.id == document_id)
                                 {
                                     *document.attached_schema.borrow_mut() = Some(sdl);
-                                    document.attached_schema_source = Some(server.clone());
+                                    document.attached_schema_source =
+                                        Some(safe_url_for_task.clone());
                                 }
                                 workspace.schedule_validation(document_id, false, cx);
                                 workspace.persist_drafts(cx);
@@ -2346,7 +2470,25 @@ impl Workspace {
             .map(|document| (document.id, document.title.clone()));
         let Some((document_id, title)) = next_dirty_document else {
             self.pending_window_close_discards.clear();
-            save_drafts(&[]);
+            let attached_only = self
+                .documents
+                .iter()
+                .filter(|document| {
+                    !document.dirty
+                        && document.path.is_some()
+                        && document.attached_schema.borrow().is_some()
+                })
+                .map(|document| DocumentDraft {
+                    path: document.path.clone(),
+                    title: document.title.clone(),
+                    language: document.language.to_string(),
+                    contents: document.saved_contents.clone(),
+                    dirty: false,
+                    attached_schema: document.attached_schema.borrow().clone(),
+                    attached_schema_source: document.attached_schema_source.clone(),
+                })
+                .collect::<Vec<_>>();
+            save_drafts(&attached_only);
             window.remove_window();
             return;
         };

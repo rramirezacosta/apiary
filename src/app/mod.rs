@@ -65,7 +65,7 @@ use crate::{
     },
     proto::{self, ProtoModel},
     proto_lsp::{ProtoCompletionProvider, ProtoHoverProvider},
-    response::parse_response,
+    response::{parse_response, response_status_and_elapsed},
     spec::{self, Format, SpecDocument},
     theme::{ThemePreset, apply_theme_preset},
     ui::{
@@ -137,16 +137,21 @@ fn append_bounded_chunk(body: &mut Vec<u8>, chunk: &[u8], limit: usize) -> bool 
     copied < chunk.len()
 }
 
-fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+fn atomic_write_with_mode(path: &Path, contents: &[u8], private: bool) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let (temporary_path, mut file) = loop {
         let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let temporary_path = parent.join(format!(".apiary-{}-{sequence}.tmp", std::process::id()));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary_path)
-        {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = private;
+        match options.open(&temporary_path) {
             Ok(file) => break (temporary_path, file),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
@@ -156,8 +161,28 @@ fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
         file.write_all(contents)?;
         file.sync_all()?;
         drop(file);
-        if cfg!(windows) && path.exists() {
-            fs::remove_file(path)?;
+        #[cfg(unix)]
+        if !private && let Ok(meta) = fs::metadata(path) {
+            let _ = fs::set_permissions(&temporary_path, meta.permissions());
+        }
+        #[cfg(windows)]
+        {
+            if path.exists() {
+                let backup_seq = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                let backup_path =
+                    parent.join(format!(".apiary-{}-{backup_seq}.bak", std::process::id()));
+                fs::rename(path, &backup_path)?;
+                match fs::rename(&temporary_path, path) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&backup_path);
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        let _ = fs::rename(&backup_path, path);
+                        return Err(error);
+                    }
+                }
+            }
         }
         fs::rename(&temporary_path, path)
     })();
@@ -165,6 +190,14 @@ fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
         let _ = fs::remove_file(&temporary_path);
     }
     result
+}
+
+fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    atomic_write_with_mode(path, contents, false)
+}
+
+pub(super) fn atomic_write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    atomic_write_with_mode(path, contents, true)
 }
 
 actions!(
@@ -477,12 +510,18 @@ struct Document {
     _blur_subscription: Subscription,
 }
 
+fn default_draft_dirty() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct DocumentDraft {
     path: Option<PathBuf>,
     title: String,
     language: String,
     contents: String,
+    #[serde(default = "default_draft_dirty")]
+    dirty: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attached_schema: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -644,6 +683,8 @@ struct RequestTab {
     oauth_fetching: bool,
     oauth_feedback: Option<(bool, String)>,
     response_view: ResponseBodyView,
+    /// Cache key for the last text pushed into `response_input` to avoid per-frame JSON formatting.
+    response_editor_sync_key: Option<(u64, ResponseBodyView, usize, usize)>,
     /// Expansion overrides for the JSON response tree, keyed by JSON pointer.
     json_tree_state: HashMap<String, bool>,
     allow_adhoc_body: bool,
@@ -804,6 +845,10 @@ pub struct Workspace {
     vim_timeout_due: bool,
     /// Last Vim status message, shown on the prompt row with a timeout.
     vim_message: Option<VimMessage>,
+    /// Cached title last passed to `window.set_window_title`.
+    last_window_title: String,
+    /// Whether the Windows `WM_CLOSE` handler has been installed on the window.
+    windows_close_hook_installed: bool,
 }
 
 const AUTH_MODES: [&str; 6] = ["none", "bearer", "basic", "header", "query", "cookie"];
@@ -1077,7 +1122,7 @@ fn save_request_history(history: &[RequestHistoryEntry]) {
     };
     if let Err(error) = fs::create_dir_all(parent)
         .and_then(|()| serde_json::to_vec_pretty(history).map_err(std::io::Error::other))
-        .and_then(|bytes| atomic_write(&path, &bytes))
+        .and_then(|bytes| atomic_write_private(&path, &bytes))
     {
         eprintln!("Could not save request history: {error}");
     }
@@ -1102,7 +1147,7 @@ fn save_drafts(drafts: &[DocumentDraft]) {
     };
     let result = fs::create_dir_all(parent)
         .and_then(|()| serde_json::to_vec(drafts).map_err(std::io::Error::other))
-        .and_then(|bytes| atomic_write(&path, &bytes));
+        .and_then(|bytes| atomic_write_private(&path, &bytes));
     if let Err(error) = result {
         eprintln!("Could not save recovery drafts: {error}");
     }
@@ -1433,7 +1478,14 @@ impl Workspace {
         let (watch_sender, mut watch_receiver) = tokio::sync::mpsc::unbounded_channel();
         let mut file_watcher = notify::RecommendedWatcher::new(
             move |result: notify::Result<notify::Event>| {
-                if let Ok(event) = result {
+                if let Ok(event) = result
+                    && matches!(
+                        event.kind,
+                        notify::EventKind::Create(_)
+                            | notify::EventKind::Modify(_)
+                            | notify::EventKind::Remove(_)
+                    )
+                {
                     for path in event.paths {
                         let _ = watch_sender.send(path);
                     }
@@ -1454,10 +1506,13 @@ impl Workspace {
         {
             watched_directories.insert(home);
         }
-        let workspace_entity = cx.entity();
+        let workspace_entity = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             while let Some(path) = watch_receiver.recv().await {
-                workspace_entity.update(cx, |workspace, cx| {
+                let Some(entity) = workspace_entity.upgrade() else {
+                    break;
+                };
+                entity.update(cx, |workspace, cx| {
                     workspace.mark_external_change(&path, cx);
                 });
             }
@@ -1600,6 +1655,8 @@ impl Workspace {
             _workspace_main_observation: workspace_main_observation,
             focus_handle: cx.focus_handle(),
             connection_details_open: false,
+            last_window_title: String::new(),
+            windows_close_hook_installed: false,
             hovered_document_tab: None,
             hovered_operation: None,
             problems_drag_origin: None,
@@ -1633,7 +1690,7 @@ impl Workspace {
                         .iter_mut()
                         .find(|document| document.path.as_ref() == Some(&path))
                     {
-                        document.dirty = true;
+                        document.dirty = draft.dirty;
                         *document.attached_schema.borrow_mut() = draft.attached_schema.clone();
                         document.attached_schema_source = draft.attached_schema_source.clone();
                         draft.attached_schema.is_some().then_some(document.id)
@@ -1659,7 +1716,7 @@ impl Workspace {
             );
             let restored_id = {
                 if let Some(document) = workspace.documents.last_mut() {
-                    document.dirty = true;
+                    document.dirty = draft.dirty;
                     *document.attached_schema.borrow_mut() = draft.attached_schema.clone();
                     document.attached_schema_source = draft.attached_schema_source.clone();
                     draft.attached_schema.is_some().then_some(document.id)
@@ -1742,7 +1799,11 @@ impl Workspace {
         self.settings.preview_width = defaults.preview_width;
         self.settings.problems_panel_height = defaults.problems_panel_height;
         self.workspace_main_state = cx.new(|_| ResizableState::default());
+        self._workspace_main_observation =
+            cx.observe(&self.workspace_main_state, |_, _, cx| cx.notify());
         self.request_main_state = cx.new(|_| ResizableState::default());
+        self._request_main_observation =
+            cx.observe(&self.request_main_state, |_, _, cx| cx.notify());
         self.request_sidebar_collapsed = true;
         self.pane_layout = PaneLayout::Split;
         save_settings(&self.settings);
@@ -2203,11 +2264,22 @@ impl Render for Workspace {
         let document = &self.documents[self.active_document];
         let title = document.title.clone();
         let dirty = document.dirty;
-        window.set_window_title(&format!("{title}{}", if dirty { " •" } else { "" }));
         let document_id = document.id;
         let external_change = document.external_change;
         let is_swagger2 = document.is_swagger2;
-        let spec_diagnostics = document.spec_diagnostics.clone();
+        let show_document_workspace =
+            self.active_request_tab.is_none() && !self.settings_tab_active;
+        let show_diagnostics_panel = self.diagnostics_open && show_document_workspace;
+        let spec_diagnostics = if show_diagnostics_panel {
+            document.spec_diagnostics.clone()
+        } else {
+            Vec::new()
+        };
+        let window_title = format!("{title}{}", if dirty { " •" } else { "" });
+        if self.last_window_title != window_title {
+            window.set_window_title(&window_title);
+            self.last_window_title = window_title;
+        }
         let tab_border = cx.theme().border;
         let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
         let preview_visible = is_preview_visible(
@@ -2219,15 +2291,31 @@ impl Render for Workspace {
         let ui_language = self.settings.ui_language.clone();
         let window_corners = window_corner_radii(window, cx);
         let tab_bar = self.render_title_bar(window, cx);
-        let preview = self.render_preview_pane(document_id, cx);
+        let preview = if preview_visible && show_document_workspace {
+            self.render_preview_pane(document_id, cx)
+        } else {
+            div().into_any_element()
+        };
 
         let workspace = cx.entity();
-        let diagnostics_panel = self.render_problems_panel(&spec_diagnostics, cx);
+        let diagnostics_panel = if show_diagnostics_panel {
+            Some(self.render_problems_panel(&spec_diagnostics, cx))
+        } else {
+            None
+        };
 
         let editor_visible = self.pane_layout != PaneLayout::Preview;
 
-        let shortcuts_overlay = self.render_shortcuts_overlay(cx);
-        let quick_jump_overlay = self.render_quick_jump_overlay(cx);
+        let shortcuts_overlay = if self.shortcuts_open {
+            Some(self.render_shortcuts_overlay(cx))
+        } else {
+            None
+        };
+        let quick_jump_overlay = if self.quick_jump_open {
+            Some(self.render_quick_jump_overlay(cx))
+        } else {
+            None
+        };
 
         let pane_switcher = h_flex()
             .w_full()
@@ -2578,19 +2666,14 @@ impl Render for Workspace {
                             ),
                     )
                     })
-                    .when(
-                        self.diagnostics_open
-                            && self.active_request_tab.is_none()
-                            && !self.settings_tab_active,
-                        |this| this.child(diagnostics_panel),
-                    ),
+                    .when_some(diagnostics_panel, |this, panel| this.child(panel)),
             )
             .when_some(self.render_vim_command_line(cx), |this, line| {
                 this.child(line)
             })
             .child(self.render_status_bar(window, cx));
 
-        root.when(self.shortcuts_open, |this| {
+        root.when_some(shortcuts_overlay, |this, overlay| {
             this.child(
                 div()
                     .id("shortcuts-backdrop")
@@ -2611,10 +2694,10 @@ impl Render for Workspace {
                             cx.notify();
                         }),
                     )
-                    .child(shortcuts_overlay),
+                    .child(overlay),
             )
         })
-        .when(self.quick_jump_open, |this| {
+        .when_some(quick_jump_overlay, |this, overlay| {
             this.child(
                 div()
                     .id("quick-jump-backdrop")
@@ -2635,7 +2718,7 @@ impl Render for Workspace {
                             cx.notify();
                         }),
                     )
-                    .child(quick_jump_overlay),
+                    .child(overlay),
             )
         })
     }

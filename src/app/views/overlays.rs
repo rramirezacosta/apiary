@@ -301,7 +301,15 @@ impl Workspace {
         let key_items = items.clone();
         let mut child_indices = Vec::with_capacity(items.len());
         let mut next_child_idx = 0usize;
-        let mut list = v_flex().w_full().gap_0p5();
+        let mut list = v_flex()
+            .id("quick-jump-results")
+            .flex_1()
+            .min_h_0()
+            .max_h(px(360.))
+            .w_full()
+            .gap_0p5()
+            .track_scroll(&self.quick_jump_scroll_handle)
+            .overflow_y_scrollbar();
         if items.is_empty() {
             list = list.child(empty_state(
                 assets::IconName::Search,
@@ -431,7 +439,7 @@ impl Workspace {
             .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let mut moved = false;
                 match event.keystroke.key.as_str() {
-                    "down" => {
+                    "down" | "arrowdown" => {
                         if !key_items.is_empty() {
                             this.quick_jump_selected =
                                 (this.quick_jump_selected + 1) % key_items.len();
@@ -440,7 +448,7 @@ impl Workspace {
                         window.prevent_default();
                         cx.stop_propagation();
                     }
-                    "up" => {
+                    "up" | "arrowup" => {
                         if !key_items.is_empty() {
                             this.quick_jump_selected = if this.quick_jump_selected == 0 {
                                 key_items.len() - 1
@@ -498,6 +506,10 @@ impl Workspace {
                         window.prevent_default();
                         cx.stop_propagation();
                     }
+                    "tab" => {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
                     _ => {}
                 }
                 if moved {
@@ -530,16 +542,7 @@ impl Workspace {
                             })),
                     ),
             )
-            .child(
-                div()
-                    .id("quick-jump-results")
-                    .flex_1()
-                    .min_h_0()
-                    .max_h(px(360.))
-                    .track_scroll(&self.quick_jump_scroll_handle)
-                    .overflow_y_scrollbar()
-                    .child(list),
-            )
+            .child(list)
             .child(
                 h_flex()
                     .w_full()
@@ -628,6 +631,7 @@ impl Workspace {
                 );
             v_flex()
                 .id("shortcuts-overlay")
+                .focusable()
                 .track_focus(&self.shortcuts_focus_handle)
                 .w(px(overlay::WIDTH))
                 .max_h(px(overlay::MAX_HEIGHT))
@@ -648,6 +652,9 @@ impl Workspace {
                     if matches!(event.keystroke.key.as_str(), "escape" | "esc") {
                         this.shortcuts_open = false;
                         cx.notify();
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    } else if event.keystroke.key == "tab" {
                         window.prevent_default();
                         cx.stop_propagation();
                     }

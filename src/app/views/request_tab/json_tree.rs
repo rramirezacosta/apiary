@@ -137,7 +137,8 @@ impl<'a> JsonRowCollector<'a> {
                 .unwrap_or(depth == 0);
         let summary = if kind.is_container() {
             match (kind, expanded, child_count) {
-                (_, _, 0) => "{}".to_string(),
+                (JsonNodeKind::Object, _, 0) => "{}".to_string(),
+                (JsonNodeKind::Array, _, 0) => "[]".to_string(),
                 (JsonNodeKind::Object, true, _) => "{".to_string(),
                 (JsonNodeKind::Array, true, _) => "[".to_string(),
                 (JsonNodeKind::Object, false, count) => format!("{{ {count} }}"),
@@ -416,5 +417,17 @@ mod tests {
         collector.collect(&value, None, false, 0);
         assert_eq!(collector.rows.len(), JSON_TREE_MAX_ROWS);
         assert!(collector.truncated);
+    }
+
+    #[test]
+    fn empty_arrays_and_objects_render_matching_brackets() {
+        let rows = rows_for(
+            serde_json::json!({"empty_arr": [], "empty_obj": {}}),
+            &HashMap::new(),
+        );
+        let arr = rows.iter().find(|r| r.path == "/empty_arr").unwrap();
+        let obj = rows.iter().find(|r| r.path == "/empty_obj").unwrap();
+        assert_eq!(arr.summary, "[]");
+        assert_eq!(obj.summary, "{}");
     }
 }

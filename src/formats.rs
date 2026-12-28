@@ -60,6 +60,10 @@ pub(crate) fn format_document_contents_with_indent(
     if language == crate::graphql::LANGUAGE {
         return crate::graphql::format_source(source);
     }
+    if language == "proto" {
+        let formatted = crate::proto::format_source(source, indent_size as usize);
+        return (formatted != source).then_some(formatted);
+    }
     let value = parse_document_value(source)?;
     if !value.is_object() {
         return None;

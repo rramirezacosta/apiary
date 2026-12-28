@@ -203,6 +203,18 @@ fn write_selections(selections: &[Selection], indent: usize, output: &mut String
                 }
                 for directive in &field.directives {
                     output.push_str(&format!(" @{}", directive.name));
+                    if !directive.args.is_empty() {
+                        output.push('(');
+                        output.push_str(
+                            &directive
+                                .args
+                                .iter()
+                                .map(|(name, value)| format!("{name}: {value}"))
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        );
+                        output.push(')');
+                    }
                 }
                 if !field.selections.is_empty() {
                     output.push(' ');
@@ -678,23 +690,35 @@ impl Lexer {
 /// Implements the block-string indentation algorithm from the GraphQL spec.
 fn dedent_block_string(raw: &str) -> String {
     let lines: Vec<&str> = raw.split('\n').collect();
+    // GraphQL spec §2.9.4 defines block-string indentation as ASCII space/tab only.
+    let leading_indent = |line: &str| {
+        line.bytes()
+            .take_while(|byte| matches!(byte, b' ' | b'\t'))
+            .count()
+    };
     let common_indent = lines
         .iter()
         .skip(1)
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| line.len() - line.trim_start().len())
+        .filter(|line| {
+            !line
+                .trim_matches(|ch: char| matches!(ch, ' ' | '\t' | '\r'))
+                .is_empty()
+        })
+        .map(|line| leading_indent(line))
         .min()
         .unwrap_or(0);
     let mut output = String::new();
     for (index, line) in lines.iter().enumerate() {
         let line = if index == 0 {
             line.trim_end()
-        } else if line.trim().is_empty() {
+        } else if line
+            .trim_matches(|ch: char| matches!(ch, ' ' | '\t' | '\r'))
+            .is_empty()
+        {
             ""
-        } else if line.len() >= common_indent {
-            &line[common_indent..]
         } else {
-            line.trim_start()
+            let strip = common_indent.min(leading_indent(line));
+            &line[strip..]
         };
         if index > 0 {
             output.push('\n');
@@ -704,11 +728,14 @@ fn dedent_block_string(raw: &str) -> String {
     output.trim().to_string()
 }
 
+const MAX_PARSE_DEPTH: usize = 64;
+
 pub struct Parser {
     tokens: Vec<Token>,
     index: usize,
     prev_end: Pos,
     comments: Vec<Comment>,
+    depth: usize,
 }
 
 impl Parser {
@@ -728,7 +755,20 @@ impl Parser {
             index: 0,
             prev_end: Pos::default(),
             comments: lexer.comments,
+            depth: 0,
         }
+    }
+
+    fn push_depth(&mut self) -> Result<(), ParseError> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(self.error("Maximum GraphQL nesting depth exceeded".to_string()));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    fn pop_depth(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
     }
 
     fn peek(&self) -> &Token {
@@ -812,18 +852,23 @@ impl Parser {
     }
 
     fn parse_type_ref(&mut self) -> Result<TypeRef, ParseError> {
-        let base = if self.eat_punct('[') {
-            let inner = self.parse_type_ref()?;
-            self.expect_punct(']')?;
-            TypeRef::List(Box::new(inner))
-        } else {
-            TypeRef::Named(self.expect_name()?)
-        };
-        if self.eat_punct('!') {
-            Ok(TypeRef::NonNull(Box::new(base)))
-        } else {
-            Ok(base)
-        }
+        self.push_depth()?;
+        let result = (|| {
+            let base = if self.eat_punct('[') {
+                let inner = self.parse_type_ref()?;
+                self.expect_punct(']')?;
+                TypeRef::List(Box::new(inner))
+            } else {
+                TypeRef::Named(self.expect_name()?)
+            };
+            if self.eat_punct('!') {
+                Ok(TypeRef::NonNull(Box::new(base)))
+            } else {
+                Ok(base)
+            }
+        })();
+        self.pop_depth();
+        result
     }
 
     fn parse_directives(&mut self) -> Result<Vec<DirectiveUse>, ParseError> {
@@ -849,7 +894,8 @@ impl Parser {
 
     /// Parses a GraphQL value literal and renders it back as source text.
     fn parse_value(&mut self) -> Result<String, ParseError> {
-        match self.peek_kind().clone() {
+        self.push_depth()?;
+        let result = match self.peek_kind().clone() {
             TokenKind::Int | TokenKind::Float | TokenKind::Name => Ok(self.bump().text),
             TokenKind::Str => {
                 let token = self.bump();
@@ -857,31 +903,54 @@ impl Parser {
             }
             TokenKind::Punct('$') => {
                 self.bump();
-                Ok(format!("${}", self.expect_name()?))
+                self.expect_name().map(|name| format!("${name}"))
             }
             TokenKind::Punct('[') => {
                 self.bump();
                 let mut items = Vec::new();
                 while !self.check_punct(']') {
-                    items.push(self.parse_value()?);
+                    match self.parse_value() {
+                        Ok(item) => items.push(item),
+                        Err(error) => {
+                            self.pop_depth();
+                            return Err(error);
+                        }
+                    }
                 }
-                self.expect_punct(']')?;
-                Ok(format!("[{}]", items.join(", ")))
+                self.expect_punct(']')
+                    .map(|()| format!("[{}]", items.join(", ")))
             }
             TokenKind::Punct('{') => {
                 self.bump();
                 let mut entries = Vec::new();
                 while !self.check_punct('}') {
-                    let name = self.expect_name()?;
-                    self.expect_punct(':')?;
-                    let value = self.parse_value()?;
+                    let name = match self.expect_name() {
+                        Ok(name) => name,
+                        Err(error) => {
+                            self.pop_depth();
+                            return Err(error);
+                        }
+                    };
+                    if let Err(error) = self.expect_punct(':') {
+                        self.pop_depth();
+                        return Err(error);
+                    }
+                    let value = match self.parse_value() {
+                        Ok(value) => value,
+                        Err(error) => {
+                            self.pop_depth();
+                            return Err(error);
+                        }
+                    };
                     entries.push(format!("{name}: {value}"));
                 }
-                self.expect_punct('}')?;
-                Ok(format!("{{ {} }}", entries.join(", ")))
+                self.expect_punct('}')
+                    .map(|()| format!("{{ {} }}", entries.join(", ")))
             }
             _ => Err(self.error("Expected a value".to_string())),
-        }
+        };
+        self.pop_depth();
+        result
     }
 
     fn parse_input_value_def(&mut self) -> Result<InputValueDef, ParseError> {
@@ -1143,16 +1212,21 @@ impl Parser {
     }
 
     fn parse_selection_set(&mut self) -> Result<Vec<Selection>, ParseError> {
-        self.expect_punct('{')?;
-        let mut selections = Vec::new();
-        while !self.check_punct('}') {
-            if self.at_eof() {
-                return Err(self.error("Unterminated selection set".to_string()));
+        self.push_depth()?;
+        let result = (|| {
+            self.expect_punct('{')?;
+            let mut selections = Vec::new();
+            while !self.check_punct('}') {
+                if self.at_eof() {
+                    return Err(self.error("Unterminated selection set".to_string()));
+                }
+                selections.push(self.parse_selection()?);
             }
-            selections.push(self.parse_selection()?);
-        }
-        self.expect_punct('}')?;
-        Ok(selections)
+            self.expect_punct('}')?;
+            Ok(selections)
+        })();
+        self.pop_depth();
+        result
     }
 
     fn parse_selection(&mut self) -> Result<Selection, ParseError> {
@@ -1165,6 +1239,15 @@ impl Parser {
                 let selections = self.parse_selection_set()?;
                 return Ok(Selection::InlineFragment {
                     type_condition,
+                    selections,
+                    pos,
+                });
+            }
+            if self.check_punct('{') || self.check_punct('@') {
+                let _directives = self.parse_directives()?;
+                let selections = self.parse_selection_set()?;
+                return Ok(Selection::InlineFragment {
+                    type_condition: None,
                     selections,
                     pos,
                 });
@@ -1443,5 +1526,34 @@ directive @tag(name: String) repeatable on OBJECT | FIELD_DEFINITION
             document.types[0].description.as_deref(),
             Some("Multi\nline")
         );
+    }
+
+    #[test]
+    fn dedents_block_strings_with_multibyte_utf8_without_panicking() {
+        let document =
+            parse_sdl("\"\"\"\n\u{00A0}\u{00A0}日本語\n  é\n\"\"\"\ntype Query { a: String }")
+                .expect("parses");
+        assert!(document.types[0].description.is_some());
+    }
+
+    #[test]
+    fn parses_untyped_inline_fragments_and_preserves_directive_args() {
+        let document = parse_sdl(
+            "query Q($flag: Boolean!) { user { ... @include(if: $flag) { id } name @skip(if: $flag) } }",
+        )
+        .expect("parses");
+        let rendered = document.operations[0].to_query();
+        assert!(rendered.contains("@skip(if: $flag)"), "{rendered}");
+        assert!(rendered.contains("... {"), "{rendered}");
+    }
+
+    #[test]
+    fn rejects_excessively_nested_graphql_inputs() {
+        let nested_list = format!(
+            "type Query {{ x: {}String{} }}",
+            "[".repeat(80),
+            "]".repeat(80)
+        );
+        assert!(parse_sdl(&nested_list).is_err());
     }
 }

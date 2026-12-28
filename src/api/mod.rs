@@ -24,11 +24,13 @@ pub use model::{
 pub use request::{
     AuthInput, BuiltRequest, MultipartField, MultipartValue, RequestExtras, apply_auth,
     build_request, build_request_with_extras, encode_form_urlencoded, encode_multipart_form,
-    guess_mime_type, redact_sensitive_url, safe_url_for_display, substitute_env_vars,
+    guess_mime_type, is_sensitive_name, redact_json_body, redact_sensitive_url,
+    safe_url_for_display, substitute_env_vars,
 };
 pub use schema::{
     format_example_for_media_type, media_type_example, operation_schema_references, schema_lines,
 };
+#[allow(unused_imports)]
 pub use snippets::{curl_snippet, request_snippets};
 #[allow(unused_imports)]
 pub use sse::{SseEvent, SseParser, is_sse_content_type};
@@ -912,5 +914,184 @@ mod tests {
         let curl = curl_snippet(&req);
         assert!(curl.contains("-F 'api_secret=<REDACTED>'"));
         assert!(curl.contains("-F 'file=@/tmp/doc.txt'"));
+    }
+
+    #[test]
+    fn redacts_urls_without_corrupting_hosts_or_ported_paths() {
+        let plain = url::Url::parse("https://api.example.com/v1/pets").unwrap();
+        assert_eq!(
+            redact_sensitive_url(&plain),
+            "https://api.example.com/v1/pets"
+        );
+
+        let ported =
+            url::Url::parse("https://api.example.com:8443/v1/token/super-secret?key=abc").unwrap();
+        assert_eq!(
+            redact_sensitive_url(&ported),
+            "https://api.example.com:8443/v1/token/%3CREDACTED%3E?key=%3CREDACTED%3E"
+        );
+
+        let first_seg =
+            url::Url::parse("https://api.example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/items")
+                .unwrap();
+        assert_eq!(
+            redact_sensitive_url(&first_seg),
+            "https://api.example.com/%3CREDACTED%3E/items"
+        );
+    }
+
+    #[test]
+    fn sanitizes_snippets_multipart_and_env_substitution() {
+        let req = super::BuiltRequest {
+            method: reqwest::Method::GET,
+            url: url::Url::parse("https://api.example.com/it's").unwrap(),
+            safe_url: "https://api.example.com/it's\u{2019}ok".to_string(),
+            headers: Vec::new(),
+            body: None,
+            raw_body_bytes: None,
+            multipart_fields: Vec::new(),
+        };
+        let curl = curl_snippet(&req);
+        assert!(curl.contains("'https://api.example.com/it'\\''s\u{2019}ok'"));
+        let ps = request_snippets(&req)
+            .into_iter()
+            .find(|(name, _)| *name == "PowerShell")
+            .unwrap()
+            .1;
+        assert!(ps.contains("it''s\u{2019}\u{2019}ok"));
+
+        let mp = super::encode_multipart_form(
+            &[super::MultipartField {
+                name: "a\r\nInjected: 1".to_string(),
+                value: super::MultipartValue::Text("ok".to_string()),
+            }],
+            "B",
+        );
+        let mp_text = String::from_utf8(mp).unwrap();
+        assert!(!mp_text.contains("\r\nInjected:"));
+        assert!(mp_text.contains("name=\"a%0D%0AInjected: 1\""));
+
+        let substituted = super::substitute_env_vars(
+            "{{a}}-{{b}}",
+            &[
+                ("a".to_string(), "{{b}}".to_string()),
+                ("b".to_string(), "SECOND".to_string()),
+            ],
+        );
+        assert_eq!(substituted, "{{b}}-SECOND");
+
+        // Multibyte UTF-8 in Authorization header must not panic when checking prefixes.
+        let parsed =
+            super::parse_curl("curl -H 'Authorization: 日本語トークン' https://api.example.com")
+                .expect("parses multibyte auth header");
+        assert!(
+            parsed
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+        );
+    }
+
+    #[test]
+    fn enforces_rfc6265_cookie_rules_and_expires() {
+        let mut jar = super::CookieJar::new();
+        let https = url::Url::parse("https://api.example.com/v1/login").unwrap();
+        let http = url::Url::parse("http://api.example.com/v1/login").unwrap();
+        let ip = url::Url::parse("https://10.0.0.1/").unwrap();
+
+        // Reject single-label TLD Domain and IP Domain attributes.
+        jar.store_from_headers(&https, &["bad=1; Domain=com".to_string()], 1_000);
+        jar.store_from_headers(&ip, &["ipbad=1; Domain=0.1".to_string()], 1_000);
+        assert_eq!(jar.len(1_000), 0);
+
+        // Reject Secure / __Host- / __Secure- from plain HTTP.
+        jar.store_from_headers(
+            &http,
+            &[
+                "sec=1; Secure".to_string(),
+                "__Host-a=1; Secure; Path=/".to_string(),
+            ],
+            1_000,
+        );
+        assert_eq!(jar.len(1_000), 0);
+
+        // Parse RFC 1123 Expires and delete on past Expires.
+        jar.store_from_headers(
+            &https,
+            &["exp=yes; Path=/; Expires=Wed, 01 Jan 2025 00:00:00 GMT".to_string()],
+            1_700_000_000,
+        );
+        assert!(jar.cookie_header_for_url(&https, 1_700_000_000).is_some());
+        assert!(jar.cookie_header_for_url(&https, 1_800_000_000).is_none());
+    }
+
+    #[test]
+    fn supports_openapi31_type_arrays_examples_and_nullable_combinators() {
+        let schema = json!({
+            "type": ["string", "null"],
+            "examples": ["hello"]
+        });
+        let lines = schema_lines("value", &schema, &[]);
+        assert!(lines.iter().any(|l| l.contains("string | null")));
+        let example = media_type_example(&json!({"schema": schema}), &[]);
+        assert_eq!(example, Some(json!("hello")));
+
+        let spec = json!({
+            "paths": {
+                "/item": {
+                    "get": {
+                        "responses": {
+                            "200": {
+                                "description": "ok",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {
+                                            "nullable": true,
+                                            "oneOf": [{"type": "string"}, {"type": "integer"}]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let op = operations(&spec).remove(0);
+        let report = super::validate_response_against_operation(
+            &op,
+            &[],
+            "200",
+            &[("content-type".to_string(), "application/json".to_string())],
+            "null",
+        );
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
+    }
+
+    #[test]
+    fn redacts_form_urlencoded_bodies_in_all_snippets() {
+        let req = super::BuiltRequest {
+            method: reqwest::Method::POST,
+            url: url::Url::parse("https://api.example.com/oauth/token").unwrap(),
+            safe_url: "https://api.example.com/oauth/token".to_string(),
+            headers: vec![(
+                reqwest::header::CONTENT_TYPE,
+                reqwest::header::HeaderValue::from_static("application/x-www-form-urlencoded"),
+            )],
+            body: Some("grant_type=client_credentials&client_secret=super-secret".to_string()),
+            raw_body_bytes: None,
+            multipart_fields: Vec::new(),
+        };
+        let snippets = request_snippets(&req);
+        for (lang, code) in &snippets {
+            assert!(
+                code.contains("grant_type=client_credentials"),
+                "{lang} omitted form body: {code}"
+            );
+            assert!(
+                !code.contains("super-secret"),
+                "{lang} leaked client_secret: {code}"
+            );
+        }
     }
 }

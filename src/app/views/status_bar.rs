@@ -51,15 +51,12 @@ impl Workspace {
                     .iter()
                     .find(|tab| tab.id == tab_id)
                     .map(|tab| {
-                        let parsed = if tab.request_result.trim().is_empty() {
-                            None
+                        let (status_code, elapsed) = if tab.request_result.trim().is_empty() {
+                            (None, None)
                         } else {
-                            Some(parse_response(&tab.request_result))
+                            let (code, metric) = response_status_and_elapsed(&tab.request_result);
+                            (code.map(str::to_string), metric.map(str::to_string))
                         };
-                        let status_code = parsed
-                            .as_ref()
-                            .and_then(|r| r.status_code().map(str::to_string));
-                        let elapsed = parsed.as_ref().and_then(|r| r.metrics.first().cloned());
                         let in_flight = tab.active_request.is_some() || tab.sse_streaming;
                         (tab.method.clone(), status_code, elapsed, in_flight)
                     })
@@ -85,14 +82,19 @@ impl Workspace {
             };
             let cursor = editor.read(cx).cursor_position();
             let selected_chars = {
-                let range = editor.read(cx).selected_range();
-                let value = editor.read(cx).value().to_string();
-                let start = range.start.min(range.end);
-                let end = range.start.max(range.end);
-                value
-                    .get(start..end)
-                    .map(|selected| selected.chars().count())
-                    .unwrap_or(0)
+                let state = editor.read(cx);
+                let range = state.selected_range();
+                if range.start == range.end {
+                    0
+                } else {
+                    let value = state.value();
+                    let start = range.start.min(range.end);
+                    let end = range.start.max(range.end);
+                    value
+                        .get(start..end)
+                        .map(|selected| selected.chars().count())
+                        .unwrap_or(0)
+                }
             };
             if selected_chars > 0 {
                 format!(

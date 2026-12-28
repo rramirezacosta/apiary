@@ -185,29 +185,32 @@ fn validate_value_against_schema(
     if depth >= 12 || issues.len() >= 50 {
         return;
     }
-    if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
-        if let Some(target_name) = reference
+    let nullable = schema
+        .get("nullable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if value.is_null() && nullable {
+        return;
+    }
+
+    if let Some(reference) = schema.get("$ref").and_then(Value::as_str)
+        && let Some(target_name) = reference
             .strip_prefix("#/components/schemas/")
             .map(|name| name.replace("~1", "/").replace("~0", "~"))
-        {
-            if visited_refs.contains(&target_name) {
-                return;
-            }
-            if let Some((_, target_schema)) = schemas.iter().find(|(n, _)| n == &target_name) {
-                visited_refs.push(target_name);
-                validate_value_against_schema(
-                    value,
-                    target_schema,
-                    schemas,
-                    path,
-                    visited_refs,
-                    issues,
-                    depth + 1,
-                );
-                visited_refs.pop();
-            }
-        }
-        return;
+        && !visited_refs.contains(&target_name)
+        && let Some((_, target_schema)) = schemas.iter().find(|(n, _)| n == &target_name)
+    {
+        visited_refs.push(target_name);
+        validate_value_against_schema(
+            value,
+            target_schema,
+            schemas,
+            path,
+            visited_refs,
+            issues,
+            depth + 1,
+        );
+        visited_refs.pop();
     }
 
     if let Some(all_of) = schema.get("allOf").and_then(Value::as_array) {
@@ -257,14 +260,6 @@ fn validate_value_against_schema(
                 });
             }
         }
-    }
-
-    let nullable = schema
-        .get("nullable")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if value.is_null() && nullable {
-        return;
     }
 
     if let Some(expected_const) = schema.get("const")

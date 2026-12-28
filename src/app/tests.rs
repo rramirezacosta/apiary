@@ -892,6 +892,7 @@ fn document_drafts_round_trip_without_losing_recovery_content() {
         title: "api.yaml".to_string(),
         language: "yaml".to_string(),
         contents: "openapi: 3.1.0\n".to_string(),
+        dirty: true,
         attached_schema: Some("type Query { hello: String }".to_string()),
         attached_schema_source: Some("https://api.test/graphql".to_string()),
     };
@@ -902,6 +903,7 @@ fn document_drafts_round_trip_without_losing_recovery_content() {
     assert_eq!(decoded.title, draft.title);
     assert_eq!(decoded.language, draft.language);
     assert_eq!(decoded.contents, draft.contents);
+    assert_eq!(decoded.dirty, draft.dirty);
     assert_eq!(decoded.attached_schema, draft.attached_schema);
     assert_eq!(decoded.attached_schema_source, draft.attached_schema_source);
 }

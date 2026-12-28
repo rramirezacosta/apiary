@@ -321,10 +321,10 @@ impl Workspace {
         if !self.settings.vim_mode || event.button != MouseButton::Left {
             return;
         }
-        if self
-            .active()
-            .is_some_and(|document| document.vim_engine.summary().insert)
-        {
+        if self.active().is_some_and(|document| {
+            let summary = document.vim_engine.summary();
+            summary.insert || summary.command_line.is_some()
+        }) {
             return;
         }
         let Some((editor, text, _)) = self.vim_editor_context(cx) else {
@@ -467,8 +467,8 @@ impl Workspace {
             if visual.kind != VimVisualKind::Block {
                 return None;
             }
-            let first = line_index_in_text(&text, visual.anchor.min(visual.cursor));
-            let last = line_index_in_text(&text, visual.anchor.max(visual.cursor));
+            let first = vim_engine::line_index_of(&text, visual.anchor.min(visual.cursor));
+            let last = vim_engine::line_index_of(&text, visual.anchor.max(visual.cursor));
             Some((first..=last).collect::<Vec<_>>())
         });
         let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
@@ -600,21 +600,21 @@ impl Workspace {
         if undo > 0 || redo > 0 {
             let mut steps: Vec<(bool, usize)> = Vec::new();
             if let Some(document) = self.active_mut() {
-                let mut validated = false;
+                let mut validate = true;
                 for _ in 0..undo {
-                    match document.vim_undo.pop_undo(input_text, validated) {
+                    match document.vim_undo.pop_undo(input_text, validate) {
                         Some(group) => {
                             steps.push((true, group.steps));
-                            validated = true;
+                            validate = false;
                         }
                         None => steps.push((true, 1)),
                     }
                 }
                 for _ in 0..redo {
-                    match document.vim_undo.pop_redo(input_text, validated) {
+                    match document.vim_undo.pop_redo(input_text, validate) {
                         Some(group) => {
                             steps.push((false, group.steps));
-                            validated = true;
+                            validate = false;
                         }
                         None => steps.push((false, 1)),
                     }
@@ -836,8 +836,13 @@ impl Workspace {
         cx.spawn(async move |workspace, cx| {
             timer.await;
             let _ = workspace.update(cx, |workspace, cx| {
-                workspace.vim_bell_until = None;
-                cx.notify();
+                if workspace
+                    .vim_bell_until
+                    .is_some_and(|deadline| deadline <= Instant::now())
+                {
+                    workspace.vim_bell_until = None;
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -948,13 +953,32 @@ impl Workspace {
         let fallback_line_height = self.settings.editor_font_size as f32
             * self.settings.editor_line_spacing_percent as f32
             / 100.0;
+        let (viewport, columns) = {
+            let state = editor.read(cx);
+            (vim_viewport(state), self.vim_columns(state))
+        };
+        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+        let buffer_name = self
+            .active()
+            .map(|document| match &document.path {
+                Some(path) => path.display().to_string(),
+                None => document.title.clone(),
+            })
+            .unwrap_or_default();
         let (outcome, visual_was_active) = {
-            let Some(engine) = self.active_mut().map(|document| &mut document.vim_engine) else {
+            let Some(document) = self.active_mut() else {
                 return;
             };
+            let (undo_hints, redo_hints) = document.vim_undo.cursor_hints();
+            let engine = &mut document.vim_engine;
             if !engine.has_pending_prefix() {
                 return;
             }
+            engine.set_viewport(Some(viewport));
+            engine.set_columns(columns);
+            engine.set_clipboard_read(clipboard);
+            engine.set_buffer_name(buffer_name);
+            engine.set_history_hints(undo_hints, redo_hints, engine.summary().cursor_offset);
             let visual_was_active = engine.summary().visual;
             (engine.pending_timeout(&text), visual_was_active)
         };
@@ -1118,10 +1142,6 @@ enum VimEditorSelection {
     },
 }
 
-fn line_index_in_text(text: &str, offset: usize) -> usize {
-    text[..offset.min(text.len())].matches('\n').count()
-}
-
 fn vim_editor_selection(
     text: &str,
     summary: &VimModeSummary,
@@ -1141,8 +1161,8 @@ fn vim_editor_selection(
             if ranges.is_empty() {
                 return None;
             }
-            let anchor_line = line_index_in_text(text, visual.anchor);
-            let cursor_line = line_index_in_text(text, visual.cursor);
+            let anchor_line = vim_engine::line_index_of(text, visual.anchor);
+            let cursor_line = vim_engine::line_index_of(text, visual.cursor);
             let first_line = anchor_line.min(cursor_line);
             let active = (cursor_line - first_line).min(ranges.len() - 1);
             let reversed =

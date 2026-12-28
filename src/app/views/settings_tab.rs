@@ -810,6 +810,7 @@ impl Workspace {
             || show_tab_close_row
             || show_preview_row
             || show_follow_row
+            || show_density_row
             || show_all_rows
         {
             if show_lang || show_all_rows {
@@ -1386,9 +1387,14 @@ impl Workspace {
                                     .items_center()
                                     .gap_1()
                                     .child(
-                                        div()
-                                            .w(px(220.))
-                                            .child(Input::new(&self.ui_font_family_input).small()),
+                                        div().w(px(220.)).child(
+                                            Input::new(&self.ui_font_family_input)
+                                                .small()
+                                                .aria_label(ui_text(
+                                                    &ui_language,
+                                                    "Interface font",
+                                                )),
+                                        ),
                                     )
                                     .child(
                                         Button::new("reset-ui-font")
@@ -1416,9 +1422,11 @@ impl Workspace {
                                     .items_center()
                                     .gap_1()
                                     .child(
-                                        div()
-                                            .w(px(220.))
-                                            .child(Input::new(&self.editor_font_family_input).small()),
+                                        div().w(px(220.)).child(
+                                            Input::new(&self.editor_font_family_input)
+                                                .small()
+                                                .aria_label(ui_text(&ui_language, "Code font")),
+                                        ),
                                     )
                                     .child(
                                         Button::new("reset-editor-font")
@@ -1615,9 +1623,11 @@ impl Workspace {
                     &ui_language,
                     "Extra directories for resolving imports in .proto files. Separate with commas; press Enter to apply.",
                 )),
-                div()
-                    .w(px(320.))
-                    .child(Input::new(&self.proto_include_input).small()),
+                div().w(px(320.)).child(
+                    Input::new(&self.proto_include_input)
+                        .small()
+                        .aria_label(ui_text(&ui_language, "Proto include paths")),
+                ),
             ));
         }
 
@@ -1633,7 +1643,7 @@ impl Workspace {
                 Switch::new("settings-follow-redirects")
                     .checked(follow_redirects)
                     .accessibility_label(ui_text(&ui_language, "Follow HTTP redirects"))
-                    .on_click(move |checked, _, cx| {
+                    .on_change(move |checked, _, cx| {
                         toggle_ws.update(cx, |this, cx| {
                             this.set_follow_redirects(*checked, cx);
                         });
@@ -1656,7 +1666,7 @@ impl Workspace {
                         &ui_language,
                         "Allow self-signed TLS on localhost",
                     ))
-                    .on_click(move |checked, _, cx| {
+                    .on_change(move |checked, _, cx| {
                         toggle_ws.update(cx, |this, cx| {
                             this.set_allow_insecure_localhost_tls(*checked, cx);
                         });
@@ -2078,6 +2088,12 @@ fn section_matches(section: SettingsSection, query: &str, ui_language: &str) -> 
                 "Follow editor cursor",
                 "Sync the preview pane to the operation or schema under the cursor by default.",
                 "follow cursor sync scroll preview",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Compact rows",
+                "Tighter row heights in endpoint lists, request tables and response headers.",
+                "density compact spacing table list row height",
             )
         }
         SettingsSection::Editor => {
@@ -2138,6 +2154,12 @@ fn section_matches(section: SettingsSection, query: &str, ui_language: &str) -> 
                 "Allow self-signed TLS on localhost",
                 "Skip TLS certificate verification only for https://localhost and 127.0.0.1.",
                 "tls ssl certificate self-signed localhost 127.0.0.1 insecure https",
+            ) || setting_matches(
+                query,
+                ui_language,
+                "Proto include paths",
+                "Extra directories used to resolve imports in .proto files.",
+                "grpc protobuf proto import include directory path",
             )
         }
         SettingsSection::Advanced => {

@@ -730,5 +730,21 @@
   "Schema attached from": "Esquema anexado de",
   "Arguments": "Argumentos",
   "GraphQL variables editor": "Editor de variáveis GraphQL",
-  "WebSocket subscription · {count} event(s)": "Assinatura WebSocket · {count} evento(s)"
+  "WebSocket subscription · {count} event(s)": "Assinatura WebSocket · {count} evento(s)",
+  "File": "Arquivo",
+  "Navigation": "Navegação",
+  "Request": "Requisição",
+  "Add file upload": "Adicionar envio de arquivo",
+  "Add item": "Adicionar item",
+  "Document is already formatted": "O documento já está formatado",
+  "Edit base URL": "Editar URL base",
+  "File path": "Caminho do arquivo",
+  "File uploads": "Envios de arquivos",
+  "Fix the protobuf errors before formatting": "Corrija os erros de protobuf antes de formatar",
+  "GET moves the query, variables, operation name and extensions into the URL": "GET move a consulta, as variáveis, o nome da operação e as extensões para a URL",
+  "Move item down": "Mover item para baixo",
+  "Move item up": "Mover item para cima",
+  "Persisted": "Persistida",
+  "The gRPC method is no longer in the document. Close this tab and reopen Try it out.": "O método gRPC não está mais no documento. Feche esta aba e abra Testar novamente.",
+  "Variable path (e.g. avatar)": "Caminho da variável (ex.: avatar)"
 }

@@ -30,6 +30,7 @@ impl CookieJar {
         let Some(request_host) = url.host_str().map(|h| h.to_ascii_lowercase()) else {
             return;
         };
+        let request_is_https = url.scheme().eq_ignore_ascii_case("https");
         let default_path = default_cookie_path(url.path());
 
         for raw in set_cookie_headers {
@@ -51,6 +52,7 @@ impl CookieJar {
             let mut secure = false;
             let mut http_only = false;
             let mut max_age: Option<i64> = None;
+            let mut expires: Option<u64> = None;
 
             for attr in parts {
                 let attr = attr.trim();
@@ -69,10 +71,14 @@ impl CookieJar {
                         if v.starts_with('/') {
                             path = Some(v.to_string());
                         }
-                    } else if k.eq_ignore_ascii_case("max-age")
-                        && let Ok(secs) = v.parse::<i64>()
+                    } else if k.eq_ignore_ascii_case("max-age") {
+                        if let Ok(secs) = v.parse::<i64>() {
+                            max_age = Some(secs);
+                        }
+                    } else if k.eq_ignore_ascii_case("expires")
+                        && let Some(ts) = parse_http_date_secs(v)
                     {
-                        max_age = Some(secs);
+                        expires = Some(ts);
                     }
                 } else if attr.eq_ignore_ascii_case("secure") {
                     secure = true;
@@ -81,10 +87,25 @@ impl CookieJar {
                 }
             }
 
+            // RFC 6265bis: non-HTTPS origins may not set Secure cookies or cookie prefixes.
+            if (secure || name.starts_with("__Secure-") || name.starts_with("__Host-"))
+                && !request_is_https
+            {
+                continue;
+            }
+            if name.starts_with("__Secure-") && !secure {
+                continue;
+            }
+            if name.starts_with("__Host-")
+                && (!secure || domain.is_some() || path.as_deref() != Some("/"))
+            {
+                continue;
+            }
+
             let (cookie_domain, host_only) = match domain {
                 Some(d) => {
-                    if !domain_matches(&request_host, &d) {
-                        // Reject cookies for unrelated domains.
+                    if !is_valid_cookie_domain(&request_host, &d) {
+                        // Reject cookies for unrelated, IP, or single-label/TLD domains.
                         continue;
                     }
                     (d, false)
@@ -93,15 +114,31 @@ impl CookieJar {
             };
             let cookie_path = path.unwrap_or_else(|| default_path.clone());
 
-            // Max-Age <= 0 deletes the cookie immediately.
-            if let Some(secs) = max_age
-                && secs <= 0
+            // RFC 6265bis: plain HTTP may not overwrite an existing Secure cookie.
+            if !request_is_https
+                && self.cookies.iter().any(|c| {
+                    c.secure && c.domain == cookie_domain && c.path == cookie_path && c.name == name
+                })
             {
-                self.remove(&cookie_domain, &cookie_path, &name);
                 continue;
             }
 
-            let expires_at = max_age.map(|secs| now_secs.saturating_add(secs as u64));
+            // Max-Age takes precedence over Expires; <= 0 deletes immediately.
+            let expires_at = if let Some(secs) = max_age {
+                if secs <= 0 {
+                    self.remove(&cookie_domain, &cookie_path, &name);
+                    continue;
+                }
+                Some(now_secs.saturating_add(secs as u64))
+            } else if let Some(exp) = expires {
+                if exp <= now_secs {
+                    self.remove(&cookie_domain, &cookie_path, &name);
+                    continue;
+                }
+                Some(exp)
+            } else {
+                None
+            };
 
             self.upsert(StoredCookie {
                 domain: cookie_domain,
@@ -213,13 +250,101 @@ fn default_cookie_path(request_path: &str) -> String {
     }
 }
 
+fn is_ip_host(host: &str) -> bool {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    bare.parse::<std::net::IpAddr>().is_ok()
+}
+
+fn is_valid_cookie_domain(request_host: &str, cookie_domain: &str) -> bool {
+    if cookie_domain.is_empty() || is_ip_host(request_host) || is_ip_host(cookie_domain) {
+        return false;
+    }
+    // Reject single-label domains (e.g. `com`, `org`) unless identical to `request_host` (e.g. `localhost`).
+    if !cookie_domain.contains('.') && cookie_domain != request_host {
+        return false;
+    }
+    domain_matches(request_host, cookie_domain)
+}
+
 fn domain_matches(host: &str, cookie_domain: &str) -> bool {
     if host == cookie_domain {
         return true;
     }
+    if is_ip_host(host) || is_ip_host(cookie_domain) {
+        return false;
+    }
     host.len() > cookie_domain.len()
         && host.ends_with(cookie_domain)
         && host.as_bytes()[host.len() - cookie_domain.len() - 1] == b'.'
+}
+
+/// Parse RFC 1123 / RFC 850 / asctime HTTP dates into Unix seconds.
+fn parse_http_date_secs(input: &str) -> Option<u64> {
+    let tokens: Vec<&str> = input
+        .split(|ch: char| ch.is_ascii_whitespace() || ch == ',' || ch == '-')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if tokens.len() < 5 {
+        return None;
+    }
+    let parse_month = |s: &str| -> Option<u32> {
+        match s.to_ascii_lowercase().get(..3)? {
+            "jan" => Some(1),
+            "feb" => Some(2),
+            "mar" => Some(3),
+            "apr" => Some(4),
+            "may" => Some(5),
+            "jun" => Some(6),
+            "jul" => Some(7),
+            "aug" => Some(8),
+            "sep" => Some(9),
+            "oct" => Some(10),
+            "nov" => Some(11),
+            "dec" => Some(12),
+            _ => None,
+        }
+    };
+    let parse_hms = |s: &str| -> Option<(u32, u32, u32)> {
+        let mut parts = s.split(':');
+        let h: u32 = parts.next()?.parse().ok()?;
+        let m: u32 = parts.next()?.parse().ok()?;
+        let sec: u32 = parts.next()?.parse().ok()?;
+        (h < 24 && m < 60 && sec <= 60).then_some((h, m, sec.min(59)))
+    };
+
+    // RFC 1123 / 850: `<day-name>, <dd> <Mon> <yyyy> <hh:mm:ss> GMT`
+    // asctime: `<day-name> <Mon> <dd> <hh:mm:ss> <yyyy>`
+    let (year, month, day, h, m, sec) = if let Some(month) = parse_month(tokens[2]) {
+        let day: u32 = tokens[1].parse().ok()?;
+        let mut year: i32 = tokens[3].parse().ok()?;
+        if year < 100 {
+            year += if year >= 70 { 1900 } else { 2000 };
+        }
+        let (h, m, sec) = parse_hms(tokens[4])?;
+        (year, month, day, h, m, sec)
+    } else {
+        let month = parse_month(tokens[1])?;
+        let day: u32 = tokens[2].parse().ok()?;
+        let (h, m, sec) = parse_hms(tokens[3])?;
+        let year: i32 = tokens[4].parse().ok()?;
+        (year, month, day, h, m, sec)
+    };
+
+    if year < 1970 || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Howard Hinnant's civil-from-days inverse (days since 1970-01-01).
+    let y = year as i64 - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m_adj = if month > 2 { month - 3 } else { month + 9 } as u64;
+    let doy = (153 * m_adj + 2) / 5 + (day as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400 + (h as u64) * 3_600 + (m as u64) * 60 + (sec as u64))
 }
 
 fn path_matches(request_path: &str, cookie_path: &str) -> bool {

@@ -150,12 +150,13 @@ impl VimEngine {
     /// character; a host-side move or external edit (mouse, IME) is adopted.
     pub(super) fn prepare_key(&mut self, text: &str, cursor_offset: usize) {
         let insert = matches!(self.state.mode(), Mode::Insert | Mode::Replace);
-        let host_moved = cursor_offset != self.state.cursor_offset()
-            || self.last_text != Some(text_fingerprint(text));
+        let fingerprint = text_fingerprint(text);
+        let host_moved =
+            cursor_offset != self.state.cursor_offset() || self.last_text != Some(fingerprint);
         if !insert || host_moved {
             self.sync_cursor(text, cursor_offset);
         }
-        self.last_text = Some(text_fingerprint(text));
+        self.last_text = Some(fingerprint);
     }
 
     /// Point the engine cursor at the host cursor.
@@ -244,8 +245,11 @@ impl VimEngine {
             self.clipboard = Some(written.clone());
             host.clipboard_write = Some(written);
         }
+        let was_modified = matches!(mirror.text, Cow::Owned(_));
         let text = mirror.text.into_owned();
-        self.last_text = Some(text_fingerprint(&text));
+        if was_modified || self.last_text.is_none() {
+            self.last_text = Some(text_fingerprint(&text));
+        }
         self.options = VimOptions::from_options(self.state.options_mut());
         VimKeyOutcome {
             consumed,
@@ -476,7 +480,10 @@ pub(super) fn keystroke_to_key(keystroke: &Keystroke) -> Option<Key> {
             };
             return match shifted {
                 Some(c) => Some(Key {
-                    modifiers,
+                    modifiers: VimModifiers {
+                        shift: false,
+                        ..modifiers
+                    },
                     kind: KeyKind::Char(c),
                 }),
                 None => single_char_key(&keystroke.key, modifiers),
@@ -850,22 +857,10 @@ fn offset_at_virtual_column(
     line_end
 }
 
-fn line_index_of(text: &str, offset: usize) -> usize {
+pub(super) fn line_index_of(text: &str, offset: usize) -> usize {
     text[..floor_char_boundary(text, offset)]
         .matches('\n')
         .count()
-}
-
-fn line_bounds(text: &str, line: usize) -> (usize, usize) {
-    let mut start = 0;
-    for (index, part) in text.split('\n').enumerate() {
-        let end = start + part.len();
-        if index == line {
-            return (start, end);
-        }
-        start = end + 1;
-    }
-    (text.len(), text.len())
 }
 
 /// Whether the block's caret should sit at the left edge of its line range
@@ -904,17 +899,24 @@ pub(super) fn block_visual_ranges(
     } else {
         (cursor_column, anchor_column)
     };
-    (first_line..=last_line)
-        .map(|line| {
-            let (line_start, line_end) = line_bounds(text, line);
+    let mut ranges = Vec::with_capacity(last_line.saturating_sub(first_line) + 1);
+    let mut line_start = 0usize;
+    for (line, part) in text.split('\n').enumerate() {
+        let line_end = line_start + part.len();
+        if line >= first_line && line <= last_line {
             let start =
                 offset_at_virtual_column(text, line_start, line_end, left, false, tab_width);
             let end =
                 offset_at_virtual_column(text, line_start, line_end, right + 1, true, tab_width)
                     .max(start);
-            start..end
-        })
-        .collect()
+            ranges.push(start..end);
+        }
+        if line >= last_line {
+            break;
+        }
+        line_start = line_end + 1;
+    }
+    ranges
 }
 
 /// Cursor offsets for the replica rows of a block-insert session: each row's
@@ -927,10 +929,27 @@ pub(super) fn block_insert_cursor_offsets(
     typed_width: usize,
     tab_width: usize,
 ) -> Vec<usize> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
     let target = anchor_column + typed_width;
+    let max_row = rows.iter().copied().max().unwrap_or(0);
+    let mut bounds = Vec::with_capacity(max_row + 1);
+    let mut line_start = 0usize;
+    for (line, part) in text.split('\n').enumerate() {
+        let line_end = line_start + part.len();
+        bounds.push((line_start, line_end));
+        if line >= max_row {
+            break;
+        }
+        line_start = line_end + 1;
+    }
     rows.iter()
-        .map(|line| {
-            let (line_start, line_end) = line_bounds(text, *line);
+        .map(|&line| {
+            let (line_start, line_end) = bounds
+                .get(line)
+                .copied()
+                .unwrap_or((text.len(), text.len()));
             offset_at_virtual_column(text, line_start, line_end, target, false, tab_width)
         })
         .collect()

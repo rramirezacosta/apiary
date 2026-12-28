@@ -13,7 +13,8 @@ pub fn format_source(source: &str, indent_size: usize) -> String {
             continue;
         }
         let (opens, closes) = brace_delta(trimmed, &mut in_block_comment);
-        let line_depth = (depth - closes.min(depth)).max(0);
+        let leading_closes = trimmed.chars().take_while(|&ch| ch == '}').count() as i32;
+        let line_depth = (depth - leading_closes).max(0);
         for _ in 0..line_depth {
             out.push_str(&indent);
         }
@@ -31,7 +32,7 @@ pub fn format_source(source: &str, indent_size: usize) -> String {
 fn brace_delta(line: &str, in_block_comment: &mut bool) -> (i32, i32) {
     let mut opens = 0;
     let mut closes = 0;
-    let mut in_string = false;
+    let mut in_string: Option<char> = None;
     let mut in_line_comment = false;
     let mut chars = line.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -45,16 +46,16 @@ fn brace_delta(line: &str, in_block_comment: &mut bool) -> (i32, i32) {
         if in_line_comment {
             continue;
         }
-        if in_string {
+        if let Some(quote) = in_string {
             if ch == '\\' {
                 chars.next();
-            } else if ch == '"' {
-                in_string = false;
+            } else if ch == quote {
+                in_string = None;
             }
             continue;
         }
         match ch {
-            '"' => in_string = true,
+            '"' | '\'' => in_string = Some(ch),
             '/' if chars.peek() == Some(&'/') => {
                 in_line_comment = true;
                 chars.next();
@@ -97,10 +98,10 @@ mod tests {
 
     #[test]
     fn preserves_single_line_blocks() {
-        let source = "message A { string s = 1; }\nmessage B {\nint32 n = 1;\n}\n";
+        let source = "message A { string s = 1; }\nmessage B {\nmessage Inner { int32 a = 1; }\nint32 n = 1;\n}\n";
         assert_eq!(
             format_source(source, 2),
-            "message A { string s = 1; }\nmessage B {\n  int32 n = 1;\n}\n"
+            "message A { string s = 1; }\nmessage B {\n  message Inner { int32 a = 1; }\n  int32 n = 1;\n}\n"
         );
     }
 }

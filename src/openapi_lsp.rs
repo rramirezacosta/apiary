@@ -60,10 +60,8 @@ impl CodeActionProvider for OpenApiFormatCodeActionProvider {
                     ..Default::default()
                 });
             }
-            let target_line = source[..range.start.min(source.len())]
-                .bytes()
-                .filter(|&b| b == b'\n')
-                .count();
+            let safe_start = floor_char_boundary(&source, range.start);
+            let target_line = source[..safe_start].bytes().filter(|&b| b == b'\n').count();
             if let Some(OpenApiSymbolAtLine::Operation { path, method }) =
                 find_symbol_at_line(&source, target_line)
             {
@@ -461,21 +459,29 @@ impl CodeActionProvider for GraphqlAttachedSchemaCodeActionProvider {
     }
 }
 
+fn floor_char_boundary(text: &str, offset: usize) -> usize {
+    let mut index = offset.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
 pub(crate) fn compute_openapi_completions(
     text: &Rope,
     offset: usize,
 ) -> Vec<lsp_types::CompletionItem> {
     let document = text.to_string();
-    let clamped = offset.min(document.len());
+    let clamped = floor_char_boundary(&document, offset);
     let position = text.offset_to_position(clamped);
     let line_index = position.line as usize;
-    let line_start = text.line_start_offset(line_index);
-    let line_end = text.line_end_offset(line_index).min(document.len());
+    let line_start = floor_char_boundary(&document, text.line_start_offset(line_index));
+    let line_end = floor_char_boundary(&document, text.line_end_offset(line_index));
     if line_start > clamped || clamped > line_end {
         return Vec::new();
     }
     let line = &document[line_start..line_end];
-    let column = clamped.saturating_sub(line_start).min(line.len());
+    let column = floor_char_boundary(line, clamped.saturating_sub(line_start));
     let before_cursor = &line[..column];
 
     // 1. Inside `$ref:` value -> complete local `#/components/...` targets.
@@ -1191,16 +1197,15 @@ pub(crate) fn compute_openapi_hover(text: &Rope, offset: usize) -> Option<lsp_ty
     if offset > document.len() {
         return None;
     }
-    let position = text.offset_to_position(offset);
-    let line_start = text.line_start_offset(position.line as usize);
-    let line_end = text
-        .line_end_offset(position.line as usize)
-        .min(document.len());
+    let clamped = floor_char_boundary(&document, offset);
+    let position = text.offset_to_position(clamped);
+    let line_start = floor_char_boundary(&document, text.line_start_offset(position.line as usize));
+    let line_end = floor_char_boundary(&document, text.line_end_offset(position.line as usize));
     if line_start >= line_end {
         return None;
     }
     let line = &document[line_start..line_end];
-    let column = offset.saturating_sub(line_start).min(line.len());
+    let column = floor_char_boundary(line, clamped.saturating_sub(line_start));
 
     // 1. Hover over a `$ref` value -> show resolved component summary & schema tree.
     if let Some((ref_start, ref_end)) = quoted_value_at(line, column) {

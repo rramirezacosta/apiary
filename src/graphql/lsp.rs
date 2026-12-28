@@ -136,12 +136,18 @@ fn open_delimiter(before: &str) -> Option<(char, usize)> {
                 }
             }
             b'"' => {
-                if before[index..].starts_with("\"\"\"") {
+                if bytes[index..].starts_with(b"\"\"\"") {
                     index += 3;
-                    while index < bytes.len() && !before[index..].starts_with("\"\"\"") {
-                        index += 1;
+                    while index < bytes.len() {
+                        if bytes[index..].starts_with(b"\\\"\"\"") {
+                            index += 4;
+                        } else if bytes[index..].starts_with(b"\"\"\"") {
+                            index += 3;
+                            break;
+                        } else {
+                            index += 1;
+                        }
                     }
-                    index += 3;
                 } else {
                     index += 1;
                     while index < bytes.len() {
@@ -812,17 +818,27 @@ pub fn definition(
         && let Some(definition) = context.field_def
     {
         let target = definition.ty.named_type();
+        let field_from_attached = context
+            .parent_type
+            .as_deref()
+            .is_some_and(|parent| attached_names.contains(parent));
         if let Some(named) = schema.types.get(target) {
-            if attached_names.contains(target) {
+            if !attached_names.contains(target) {
                 return Some((
-                    pos_to_offset(source, definition.pos),
-                    pos_to_offset(source, definition.end),
+                    pos_to_offset(source, named.pos),
+                    pos_to_offset(source, named.end),
                 ));
             }
+            if field_from_attached {
+                return None;
+            }
             return Some((
-                pos_to_offset(source, named.pos),
-                pos_to_offset(source, named.end),
+                pos_to_offset(source, definition.pos),
+                pos_to_offset(source, definition.end),
             ));
+        }
+        if field_from_attached {
+            return None;
         }
         return Some((
             pos_to_offset(source, definition.pos),
@@ -999,5 +1015,21 @@ input Filter { name: String }
         let spread = source.rfind("...F").unwrap() + 3;
         let (start, end) = definition(source, spread, None).expect("fragment definition");
         assert!(source[start..end].starts_with("fragment F"));
+    }
+
+    #[test]
+    fn handles_multibyte_utf8_in_block_strings_without_panicking() {
+        let source = "\"\"\"héllo 日本語 🚀\"\"\"\ntype Query { user: String }\nquery { us }";
+        let offset = source.rfind("us").unwrap() + 2;
+        let items = completions(source, offset, None);
+        assert!(items.iter().any(|item| item.label == "user"));
+    }
+
+    #[test]
+    fn does_not_jump_into_active_source_for_attached_schema_definitions() {
+        let source = "query { user { name } }";
+        let attached = "type Query { user: User } type User { name: String }";
+        let offset = source.find("name").unwrap() + 1;
+        assert!(definition(source, offset, Some(attached)).is_none());
     }
 }

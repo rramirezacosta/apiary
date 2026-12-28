@@ -64,7 +64,12 @@ impl Workspace {
                         h_flex()
                             .w_full()
                             .gap_1()
-                            .child(Input::new(&self.schema_filter).flex_1())
+                            .child(
+                                Input::new(&self.schema_filter).flex_1().aria_label(ui_text(
+                                    &self.settings.ui_language,
+                                    "Search schemas",
+                                )),
+                            )
                             .when(!filter_value.trim().is_empty(), |this| {
                                 this.child(
                                     Button::new("clear-schema-filter")
@@ -137,7 +142,7 @@ impl Workspace {
                             .label(ui_text(&self.settings.ui_language, "Clear schema search"))
                             .outline()
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.operation_filter.update(cx, |state, cx| {
+                                this.schema_filter.update(cx, |state, cx| {
                                     state.set_value(String::new(), window, cx);
                                 });
                                 cx.notify();
@@ -179,13 +184,18 @@ impl Workspace {
                     .get(name)
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                let lines = api::schema_lines(name, schema, &api_info.schemas);
-                let node_keys = lines
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| schema_node_has_children(&lines, *index))
-                    .map(|(index, _)| format!("{name}:{index}"))
-                    .collect::<Vec<_>>();
+                let (lines, node_keys) = if is_collapsed {
+                    (Vec::new(), Vec::new())
+                } else {
+                    let lines = api::schema_lines(name, schema, &api_info.schemas);
+                    let node_keys = lines
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| schema_node_has_children(&lines, *index))
+                        .map(|(index, _)| format!("{name}:{index}"))
+                        .collect::<Vec<_>>();
+                    (lines, node_keys)
+                };
                 let any_node_expanded = node_keys
                     .iter()
                     .any(|key| !collapsed_schema_nodes.contains(key));

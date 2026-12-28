@@ -443,19 +443,21 @@ impl Workspace {
                                         h_flex()
                                             .items_center()
                                             .gap_1()
-                                            .child(
-                                                Button::new(format!("response-search-{tab_id}"))
-                                                    .icon(assets::IconName::Search)
-                                                    .ghost()
-                                                    .small()
-                                                    .tooltip(ui_text(&ui_language, "Search response"))
-                                                    .accessibility_label(ui_text(&ui_language, "Search response"))
-                                                    .on_click(move |_, _, cx| {
-                                                        search_response_input.update(cx, |state, cx| {
-                                                            state.open_search(false, cx);
-                                                        });
-                                                    }),
-                                            )
+                                            .when(!is_sse && response_view != ResponseBodyView::Tree, |this| {
+                                                this.child(
+                                                    Button::new(format!("response-search-{tab_id}"))
+                                                        .icon(assets::IconName::Search)
+                                                        .ghost()
+                                                        .small()
+                                                        .tooltip(ui_text(&ui_language, "Search response"))
+                                                        .accessibility_label(ui_text(&ui_language, "Search response"))
+                                                        .on_click(move |_, _, cx| {
+                                                            search_response_input.update(cx, |state, cx| {
+                                                                state.open_search(false, cx);
+                                                            });
+                                                        }),
+                                                )
+                                            })
                                             .child(
                                                 Button::new(format!("response-save-{tab_id}"))
                                                     .icon(assets::IconName::Save)

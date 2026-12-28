@@ -71,6 +71,7 @@ pub async fn connect(target: &GrpcTarget) -> Result<Channel, String> {
         .map_err(|error| format!("Invalid gRPC target `{}`: {error}", target.uri()))?
         .connect_timeout(Duration::from_secs(10));
     if target.is_tls() {
+        crate::graphql::subscription::ensure_tls_provider();
         endpoint = endpoint
             .tls_config(ClientTlsConfig::new().with_native_roots())
             .map_err(|error| format!("Could not configure TLS: {error}"))?;

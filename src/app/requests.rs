@@ -324,6 +324,7 @@ impl Workspace {
             oauth_fetching: false,
             oauth_feedback: None,
             response_view: ResponseBodyView::default(),
+            response_editor_sync_key: None,
             json_tree_state: HashMap::new(),
             allow_adhoc_body: false,
             editing_server_url: false,
@@ -724,22 +725,22 @@ impl Workspace {
         };
         let ui_language = self.settings.ui_language.clone();
         let runtime = self.runtime.clone();
-        let workspace = cx.entity();
+        let workspace = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
-            let picked = runtime
+            let outcome = runtime
                 .spawn_blocking(move || {
-                    rfd::FileDialog::new()
+                    let path = rfd::FileDialog::new()
                         .set_file_name(default_name)
-                        .save_file()
+                        .save_file()?;
+                    Some((path.clone(), atomic_write(&path, body.as_bytes())))
                 })
                 .await
                 .ok()
                 .flatten();
-            let Some(path) = picked else {
+            let Some((path, result)) = outcome else {
                 return;
             };
-            let result = atomic_write(&path, body.as_bytes());
-            workspace.update(cx, |this, cx| {
+            let _ = workspace.update(cx, |this, cx| {
                 match result {
                     Ok(()) => {
                         this.status = ui_text_with(
@@ -1285,7 +1286,7 @@ impl Workspace {
         let document_id = self.request_tabs[tab_position].document_id;
         // GraphQL endpoints are reached at the server URL itself: the synthetic
         // operation path only identifies the root field inside the preview.
-        let request_operation = if crate::graphql::is_graphql_operation(&operation) {
+        let mut request_operation = if crate::graphql::is_graphql_operation(&operation) {
             let mut normalized = operation.clone();
             normalized.path.clear();
             normalized
@@ -1409,6 +1410,7 @@ impl Workspace {
                     Ok(merged) => raw_body_text = merged,
                     Err(error) => {
                         tab.request_validation_message = error;
+                        cx.notify();
                         return;
                     }
                 }
@@ -1428,6 +1430,7 @@ impl Workspace {
                             }
                             Err(error) => {
                                 tab.request_validation_message = error;
+                                cx.notify();
                                 return;
                             }
                         }
@@ -1495,8 +1498,6 @@ impl Workspace {
         // request builder, which only accepts http(s) endpoints.
         if is_graphql_subscription && (server.starts_with("ws://") || server.starts_with("wss://"))
         {
-            use base64::Engine as _;
-
             let payload = match serde_json::from_str::<serde_json::Value>(&raw_body_text) {
                 Ok(value) if value.get("query").is_some() => value,
                 _ => {
@@ -1511,22 +1512,21 @@ impl Workspace {
                 }
             };
             let mut handshake_headers = extra_headers.clone();
-            match auth_mode.as_str() {
-                "bearer" if !bearer_value.trim().is_empty() => handshake_headers.push((
-                    "Authorization".to_string(),
-                    format!("Bearer {}", bearer_value.trim()),
-                )),
-                "basic" if !bearer_value.is_empty() => handshake_headers.push((
-                    "Authorization".to_string(),
-                    format!(
-                        "Basic {}",
-                        base64::engine::general_purpose::STANDARD.encode(&bearer_value)
-                    ),
-                )),
-                "header" if !auth_name.is_empty() => {
-                    handshake_headers.push((auth_name.clone(), bearer_value.clone()));
-                }
-                _ => {}
+            api::apply_auth(
+                &auth_mode,
+                &auth_name,
+                &bearer_value,
+                &mut server,
+                &mut handshake_headers,
+            );
+            let now_secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            if let Ok(parsed) = url::Url::parse(&server)
+                && let Some(cookie) = self.cookie_jar.cookie_header_for_url(&parsed, now_secs)
+            {
+                handshake_headers.push(("Cookie".to_string(), cookie));
             }
             let generation = {
                 let tab = &mut self.request_tabs[tab_position];
@@ -1565,6 +1565,7 @@ impl Workspace {
 
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<SubscriptionUpdate>();
             let server_for_task = server.clone();
+            let safe_url_for_task = safe_url.clone();
             let request_task = self.runtime.spawn(async move {
                 let started = Instant::now();
                 let request = match crate::graphql::subscription::handshake_request(
@@ -1596,7 +1597,7 @@ impl Workspace {
                     |event| match event {
                         crate::graphql::subscription::SubscriptionEvent::Started => {
                             let _ = tx.send(SubscriptionUpdate::Started(format!(
-                                "Connected to {server_for_task}"
+                                "Connected to {safe_url_for_task}"
                             )));
                         }
                         crate::graphql::subscription::SubscriptionEvent::Next { id, data } => {
@@ -1640,15 +1641,24 @@ impl Workspace {
                                 tab.request_result = message;
                             }
                             SubscriptionUpdate::Event(event) => {
+                                const MAX_WS_STREAM_BYTES: usize = 4 * 1024 * 1024;
+                                const MAX_WS_STREAM_EVENTS: usize = 5_000;
                                 if let Some(issue) =
                                     crate::graphql::subscription_event_issue(&event.data)
                                 {
                                     tab.request_validation_message = issue;
                                 }
-                                tab.raw_response_body.push_str(&event.data);
-                                tab.raw_response_body.push('\n');
-                                tab.sse_bytes = tab.raw_response_body.len();
-                                tab.sse_events.push(event);
+                                let next_bytes = tab.raw_response_body.len() + event.data.len() + 1;
+                                if next_bytes <= MAX_WS_STREAM_BYTES
+                                    && tab.sse_events.len() < MAX_WS_STREAM_EVENTS
+                                {
+                                    tab.raw_response_body.push_str(&event.data);
+                                    tab.raw_response_body.push('\n');
+                                    tab.sse_bytes = tab.raw_response_body.len();
+                                    tab.sse_events.push(event);
+                                } else {
+                                    tab.sse_truncated = true;
+                                }
                                 let count = tab.sse_events.len();
                                 tab.request_result = format!(
                                     "{}\n\n{}",
@@ -1662,6 +1672,7 @@ impl Workspace {
                             }
                             SubscriptionUpdate::Completed => {
                                 tab.sse_streaming = false;
+                                tab.active_request = None;
                                 workspace.status = ui_text(
                                     &workspace.settings.ui_language,
                                     "GraphQL subscription completed",
@@ -1669,6 +1680,7 @@ impl Workspace {
                             }
                             SubscriptionUpdate::Failed(error) => {
                                 tab.sse_streaming = false;
+                                tab.active_request = None;
                                 tab.request_result = error.clone();
                                 workspace.status = ui_text_with(
                                     &workspace.settings.ui_language,
@@ -1762,6 +1774,8 @@ impl Workspace {
                 Ok(url) => {
                     server = url;
                     raw_body_text.clear();
+                    request_operation.method = "GET".to_string();
+                    request_operation.request_body = None;
                 }
                 Err(error) => {
                     self.request_tabs[tab_position].request_validation_message = error.clone();
@@ -1795,8 +1809,22 @@ impl Workspace {
                             cx.notify();
                             return;
                         };
-                        let bytes = match fs::read(path) {
-                            Ok(b) => b,
+                        const MAX_MULTIPART_FILE_BYTES: u64 = 50 * 1024 * 1024;
+                        let bytes = match fs::metadata(path) {
+                            Ok(meta) if !meta.is_file() => {
+                                self.request_tabs[tab_position].request_validation_message =
+                                    format!("`{}` is not a regular file", path.display());
+                                self.status = "Could not read file for upload".to_string();
+                                cx.notify();
+                                return;
+                            }
+                            Ok(meta) if meta.len() > MAX_MULTIPART_FILE_BYTES => {
+                                self.request_tabs[tab_position].request_validation_message =
+                                    format!("`{}` exceeds the 50 MiB upload limit", path.display());
+                                self.status = "Upload file exceeds 50 MiB limit".to_string();
+                                cx.notify();
+                                return;
+                            }
                             Err(err) => {
                                 self.request_tabs[tab_position].request_validation_message =
                                     format!("Could not read `{}`: {err}", path.display());
@@ -1804,6 +1832,31 @@ impl Workspace {
                                 cx.notify();
                                 return;
                             }
+                            Ok(_) => match fs::File::open(path).and_then(|file| {
+                                use std::io::Read as _;
+                                let mut buf = Vec::new();
+                                file.take(MAX_MULTIPART_FILE_BYTES + 1)
+                                    .read_to_end(&mut buf)?;
+                                Ok(buf)
+                            }) {
+                                Ok(b) if (b.len() as u64) <= MAX_MULTIPART_FILE_BYTES => b,
+                                Ok(_) => {
+                                    self.request_tabs[tab_position].request_validation_message = format!(
+                                        "`{}` exceeds the 50 MiB upload limit",
+                                        path.display()
+                                    );
+                                    self.status = "Upload file exceeds 50 MiB limit".to_string();
+                                    cx.notify();
+                                    return;
+                                }
+                                Err(err) => {
+                                    self.request_tabs[tab_position].request_validation_message =
+                                        format!("Could not read `{}`: {err}", path.display());
+                                    self.status = "Could not read file for upload".to_string();
+                                    cx.notify();
+                                    return;
+                                }
+                            },
                         };
                         let filename = path
                             .file_name()
@@ -1949,34 +2002,19 @@ impl Workspace {
         let safe_server_url = api::safe_url_for_display(&server);
         let safe_headers: Vec<(String, String)> = extra_headers
             .iter()
-            .filter(|(k, _)| {
-                let lower = k.to_ascii_lowercase();
-                !lower.contains("auth")
-                    && !lower.contains("token")
-                    && !lower.contains("key")
-                    && !lower.contains("secret")
-                    && !lower.contains("cookie")
-            })
+            .filter(|(k, _)| !api::is_sensitive_name(k))
             .cloned()
             .collect();
         let safe_query: Vec<(String, String)> = extra_query
             .iter()
-            .filter(|(k, _)| {
-                let lower = k.to_ascii_lowercase();
-                !lower.contains("token") && !lower.contains("key") && !lower.contains("secret")
-            })
+            .filter(|(k, _)| !api::is_sensitive_name(k))
             .cloned()
             .collect();
         let history_content_type = content_type.clone();
-        let safe_body_preview = if body.trim().is_empty() {
+        let safe_body_preview = if body.trim().is_empty() || body.len() > 8192 {
             String::new()
-        } else if body.len() <= 8192 {
-            api::curl_snippet(&request)
-                .split_once("--data '")
-                .map(|_| body.clone())
-                .unwrap_or_default()
         } else {
-            String::new()
+            api::redact_json_body(&body).unwrap_or_default()
         };
 
         let generation = {
@@ -2513,16 +2551,25 @@ impl Workspace {
             })
             .cloned()
             .collect();
-        let body_preview = body.trim().chars().take(2048).collect::<String>();
+        let body_preview = api::redact_json_body(body)
+            .unwrap_or_default()
+            .chars()
+            .take(2048)
+            .collect::<String>();
+        let safe_target = if target.contains("://") {
+            api::safe_url_for_display(target)
+        } else {
+            api::safe_url_for_display(&format!("grpc://{target}"))
+        };
         self.request_history.insert(
             0,
             RequestHistoryEntry {
                 method: "GRPC".to_string(),
-                url: format!("{target}/{}", method_path.trim_start_matches('/')),
+                url: format!("{safe_target}/{}", method_path.trim_start_matches('/')),
                 status: status.to_string(),
                 timestamp,
                 operation_path: method_path.to_string(),
-                server_url: target.to_string(),
+                server_url: safe_target,
                 content_type: "application/grpc".to_string(),
                 query_params: Vec::new(),
                 headers: safe_headers,
@@ -2941,11 +2988,19 @@ impl Workspace {
                     };
                     match update {
                         GrpcStreamUpdate::Message(message) => {
+                            const MAX_GRPC_STREAM_BYTES: usize = 4 * 1024 * 1024;
                             let json = proto::message_to_json(&message).unwrap_or_else(|error| {
                                 format!("<could not render message: {error}>")
                             });
-                            tab.raw_response_body.push_str(&json);
-                            tab.raw_response_body.push_str("\n\n");
+                            if tab.raw_response_body.len() + json.len() + 2 <= MAX_GRPC_STREAM_BYTES
+                            {
+                                tab.raw_response_body.push_str(&json);
+                                tab.raw_response_body.push_str("\n\n");
+                            } else if !tab.sse_truncated {
+                                tab.sse_truncated = true;
+                                tab.raw_response_body
+                                    .push_str("… [stream preview truncated at 4 MiB] …\n\n");
+                            }
                             let received = if let Some(grpc) = tab.grpc.as_mut() {
                                 grpc.received_messages += 1;
                                 grpc.received_messages
@@ -3308,6 +3363,7 @@ impl Workspace {
         {
             body = merged;
         }
+        let mut graphql_get = false;
         if crate::graphql::is_graphql_operation(operation) {
             body = crate::graphql::merge_argument_values(&body, &parameter_values);
             if tab.persisted_query
@@ -3320,6 +3376,7 @@ impl Workspace {
             {
                 base_server = url;
                 body.clear();
+                graphql_get = true;
             }
         }
         let auth_name = api::substitute_env_vars(&tab.auth_name_input.read(cx).value(), &env_vars);
@@ -3338,6 +3395,10 @@ impl Workspace {
         let mut request_operation = operation.clone();
         if crate::graphql::is_graphql_operation(&request_operation) {
             request_operation.path.clear();
+            if graphql_get {
+                request_operation.method = "GET".to_string();
+                request_operation.request_body = None;
+            }
         }
         match api::build_request_with_extras(
             &request_operation,
@@ -3362,6 +3423,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .request_tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .is_none_or(|tab| tab.oauth_fetching)
+        {
+            return;
+        }
         let env_vars = self.active_env_variables();
         let Some((token_url_raw, client_id, client_secret, scope)) = self
             .request_tabs

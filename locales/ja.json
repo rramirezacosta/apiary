@@ -730,5 +730,21 @@
   "Schema attached from": "スキーマの添付元",
   "Arguments": "引数",
   "GraphQL variables editor": "GraphQL 変数エディター",
-  "WebSocket subscription · {count} event(s)": "WebSocket サブスクリプション · {count} イベント"
+  "WebSocket subscription · {count} event(s)": "WebSocket サブスクリプション · {count} イベント",
+  "File": "ファイル",
+  "Navigation": "ナビゲーション",
+  "Request": "リクエスト",
+  "Add file upload": "ファイルアップロードを追加",
+  "Add item": "項目を追加",
+  "Document is already formatted": "ドキュメントは既に整形されています",
+  "Edit base URL": "ベース URL を編集",
+  "File path": "ファイルパス",
+  "File uploads": "ファイルアップロード",
+  "Fix the protobuf errors before formatting": "整形する前に protobuf のエラーを修正してください",
+  "GET moves the query, variables, operation name and extensions into the URL": "GET はクエリ、変数、操作名、拡張機能を URL に移動します",
+  "Move item down": "項目を下へ移動",
+  "Move item up": "項目を上へ移動",
+  "Persisted": "永続化",
+  "The gRPC method is no longer in the document. Close this tab and reopen Try it out.": "gRPC メソッドはドキュメントに存在しません。このタブを閉じて「試す」を再度開いてください。",
+  "Variable path (e.g. avatar)": "変数パス (例: avatar)"
 }
