@@ -322,13 +322,12 @@ fn parse_http_date_secs(input: &str) -> Option<u64> {
         }
         let (h, m, sec) = parse_hms(tokens[4])?;
         (year, month, day, h, m, sec)
-    } else if let Some(month) = parse_month(tokens[1]) {
+    } else {
+        let month = parse_month(tokens[1])?;
         let day: u32 = tokens[2].parse().ok()?;
         let (h, m, sec) = parse_hms(tokens[3])?;
         let year: i32 = tokens[4].parse().ok()?;
         (year, month, day, h, m, sec)
-    } else {
-        return None;
     };
 
     if year < 1970 || !(1..=31).contains(&day) {
