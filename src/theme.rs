@@ -422,20 +422,33 @@ impl ThemePreset {
     /// The editor highlight theme this preset defines on its own, if any.
     /// Used by the separate code-editor theme setting.
     pub(crate) fn highlight_theme(self) -> Option<Arc<HighlightTheme>> {
-        let config = self.config();
-        let style = config.highlight.clone()?;
-        // `HighlightTheme` is non-exhaustive: clone the matching default and
-        // override its fields instead of building it literally.
-        let template = if config.mode.is_dark() {
-            HighlightTheme::default_dark()
-        } else {
-            HighlightTheme::default_light()
-        };
-        let mut highlight = (*template).clone();
-        highlight.name = config.name.to_string();
-        highlight.appearance = config.mode;
-        highlight.style = style;
-        Some(Arc::new(highlight))
+        thread_local! {
+            static CACHE: RefCell<HashMap<ThemePreset, Option<Arc<HighlightTheme>>>> =
+                RefCell::new(HashMap::new());
+        }
+        CACHE.with(|cache| {
+            let mut map = cache.borrow_mut();
+            if let Some(existing) = map.get(&self) {
+                return existing.clone();
+            }
+            let config = self.config();
+            let built = config.highlight.clone().map(|style| {
+                // `HighlightTheme` is non-exhaustive: clone the matching default and
+                // override its fields instead of building it literally.
+                let template = if config.mode.is_dark() {
+                    HighlightTheme::default_dark()
+                } else {
+                    HighlightTheme::default_light()
+                };
+                let mut highlight = (*template).clone();
+                highlight.name = config.name.to_string();
+                highlight.appearance = config.mode;
+                highlight.style = style;
+                Arc::new(highlight)
+            });
+            map.insert(self, built.clone());
+            built
+        })
     }
 
     pub(crate) fn is_dark(self) -> bool {

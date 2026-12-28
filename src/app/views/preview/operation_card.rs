@@ -268,278 +268,289 @@ impl Workspace {
             .text_color(muted_foreground),
         );
 
-        let mut details = v_flex().gap_3().p_4().bg(background);
-        if expanded && request_pending && (!selected || !try_it_open) {
-            details = details.child(
-                v_flex()
-                    .gap_2()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(cx.theme().blue)
-                    .p_3()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(ui_text(&self.settings.ui_language, "Request in progress")),
-                    )
-                    .child(div().text_sm().text_color(muted_foreground).child(ui_text(
-                        &self.settings.ui_language,
-                        "Waiting for the server response. You can cancel this request here.",
-                    )))
-                    .child(
-                        Button::new(format!("cancel-request-{document_id}-{index}"))
-                            .label(ui_text(&self.settings.ui_language, "Cancel Request"))
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_request(cx))),
-                    ),
-            );
-        }
-        if !operation.description.is_empty() {
-            details = details.child(div().w_full().text_sm().child(TextView::markdown(
-                format!("operation-description-{index}"),
-                operation.description.clone(),
-            )));
-        }
-        if !operation.operation_id.is_empty() {
-            details = details.child(
-                div()
-                    .font_family(mono_font.clone())
-                    .text_sm()
-                    .text_color(muted_foreground)
-                    .child(format!(
-                        "{} · {}",
-                        ui_text(&self.settings.ui_language, "Operation ID"),
-                        operation.operation_id
-                    )),
-            );
-        }
-        if let Some(grpc) = operation.grpc.as_ref() {
-            details = details.child(
-                div()
-                    .font_family(mono_font.clone())
-                    .text_sm()
-                    .text_color(muted_foreground)
-                    .child(format!(
-                        "{} → {} · {}",
-                        grpc.input_type, grpc.output_type, grpc.streaming_label
-                    )),
-            );
-        }
-        if let Some(external_docs) = operation.external_docs.clone() {
-            details = details.child(
-                Button::new(format!("operation-external-docs-{index}"))
-                    .icon(assets::IconName::ExternalLink)
-                    .label(ui_text(&self.settings.ui_language, "External docs"))
-                    .ghost()
-                    .small()
-                    .on_click(move |_, _, cx| cx.open_url(&external_docs)),
-            );
-        }
-        let jump_method = operation.method.clone();
-        let jump_path = operation.path.clone();
-        let copy_path_value = operation.path.clone();
-        details = details.child(
-            h_flex()
-                .w_full()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(section_label_owned(
-                    ui_text(&self.settings.ui_language, "Parameters"),
-                    cx.theme().foreground,
-                ))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_1()
+        let details = expanded.then(|| {
+            let mut details = v_flex().gap_3().p_4().bg(background);
+            if request_pending && (!selected || !try_it_open) {
+                details = details.child(
+                    v_flex()
+                        .gap_2()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(cx.theme().blue)
+                        .p_3()
                         .child(
-                            Clipboard::new(format!("copy-op-path-{document_id}-{index}"))
-                                .label(ui_text(&self.settings.ui_language, "Copy path"))
-                                .value(copy_path_value),
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(ui_text(&self.settings.ui_language, "Request in progress")),
                         )
-                        .when(can_jump, |this| {
-                            this.child(
-                                Button::new(format!("jump-op-source-{document_id}-{index}"))
-                                    .icon(assets::IconName::FileCode)
-                                    .label(ui_text(&self.settings.ui_language, "Source"))
-                                    .ghost()
-                                    .small()
-                                    .tooltip(ui_text(&self.settings.ui_language, "Jump to source"))
-                                    .accessibility_label(ui_text(
-                                        &self.settings.ui_language,
-                                        "Jump to source",
-                                    ))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.jump_to_operation_source(
-                                            document_id,
-                                            &jump_method,
-                                            &jump_path,
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                        })
+                        .child(div().text_sm().text_color(muted_foreground).child(ui_text(
+                            &self.settings.ui_language,
+                            "Waiting for the server response. You can cancel this request here.",
+                        )))
                         .child(
-                            Button::new(format!("try-it-{index}"))
-                                .label(ui_text(&self.settings.ui_language, "Try it out"))
-                                .icon(assets::IconName::Play)
-                                .accessibility_label(ui_text(
-                                    &self.settings.ui_language,
-                                    "Try it out",
-                                ))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_request_tab(document_id, index, window, cx)
-                                })),
+                            Button::new(format!("cancel-request-{document_id}-{index}"))
+                                .label(ui_text(&self.settings.ui_language, "Cancel Request"))
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_request(cx))),
                         ),
-                ),
-        );
-        if operation.parameters.is_empty() {
-            details = details.child(
-                div()
-                    .text_sm()
-                    .text_color(muted_foreground)
-                    .child(ui_text(&self.settings.ui_language, "No parameters")),
-            );
-        } else {
-            for parameter in &operation.parameters {
-                details = details.child(parameter_row(parameter, &ui_language, cx.theme()));
+                );
             }
-        }
-
-        let schemas = api_info
-            .map(|info| info.schemas.as_slice())
-            .unwrap_or_default();
-        if let Some(request_body) = operation.request_body.as_ref() {
-            let required = request_body
-                .get("required")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true);
-            let media_types = request_body_media_types(operation);
-            let selected_media_type =
-                selected_request_content_type(operation, &self.selected_content_type);
-            let current_content_type = selected_media_type.clone();
-            let workspace = cx.entity();
-            let empty_media_label = ui_text(&ui_language, "No media types declared");
-            let content_type_selector =
-                Button::new(format!("request-body-content-type-{document_id}-{index}"))
-                    .label(selected_media_type.clone())
-                    .outline()
-                    .dropdown_caret(true)
+            if !operation.description.is_empty() {
+                details = details.child(div().w_full().text_sm().child(TextView::markdown(
+                    format!("operation-description-{index}"),
+                    operation.description.clone(),
+                )));
+            }
+            if !operation.operation_id.is_empty() {
+                details = details.child(
+                    div()
+                        .font_family(mono_font.clone())
+                        .text_sm()
+                        .text_color(muted_foreground)
+                        .child(format!(
+                            "{} · {}",
+                            ui_text(&self.settings.ui_language, "Operation ID"),
+                            operation.operation_id
+                        )),
+                );
+            }
+            if let Some(grpc) = operation.grpc.as_ref() {
+                details = details.child(
+                    div()
+                        .font_family(mono_font.clone())
+                        .text_sm()
+                        .text_color(muted_foreground)
+                        .child(format!(
+                            "{} → {} · {}",
+                            grpc.input_type, grpc.output_type, grpc.streaming_label
+                        )),
+                );
+            }
+            if let Some(external_docs) = operation.external_docs.clone() {
+                details = details.child(
+                    Button::new(format!("operation-external-docs-{index}"))
+                        .icon(assets::IconName::ExternalLink)
+                        .label(ui_text(&self.settings.ui_language, "External docs"))
+                        .ghost()
+                        .small()
+                        .on_click(move |_, _, cx| cx.open_url(&external_docs)),
+                );
+            }
+            let jump_method = operation.method.clone();
+            let jump_path = operation.path.clone();
+            let copy_path_value = operation.path.clone();
+            details = details.child(
+                h_flex()
                     .w_full()
-                    .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                        if media_types.is_empty() {
-                            menu.item(PopupMenuItem::new(empty_media_label.clone()).disabled(true))
-                        } else {
-                            media_types.iter().fold(menu, |menu, media_type| {
-                                let workspace = workspace.clone();
-                                let selected_type = media_type.clone();
-                                menu.item(
-                                    PopupMenuItem::new(media_type.clone())
-                                        .checked(media_type == &current_content_type)
-                                        .on_click(move |_, window, app| {
-                                            workspace.update(app, |this, cx| {
-                                                this.select_request_content_type(
-                                                    document_id,
-                                                    index,
-                                                    selected_type.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        }),
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(section_label_owned(
+                        ui_text(&self.settings.ui_language, "Parameters"),
+                        cx.theme().foreground,
+                    ))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Clipboard::new(format!("copy-op-path-{document_id}-{index}"))
+                                    .label(ui_text(&self.settings.ui_language, "Copy path"))
+                                    .value(copy_path_value),
+                            )
+                            .when(can_jump, |this| {
+                                this.child(
+                                    Button::new(format!("jump-op-source-{document_id}-{index}"))
+                                        .icon(assets::IconName::FileCode)
+                                        .label(ui_text(&self.settings.ui_language, "Source"))
+                                        .ghost()
+                                        .small()
+                                        .tooltip(ui_text(
+                                            &self.settings.ui_language,
+                                            "Jump to source",
+                                        ))
+                                        .accessibility_label(ui_text(
+                                            &self.settings.ui_language,
+                                            "Jump to source",
+                                        ))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.jump_to_operation_source(
+                                                document_id,
+                                                &jump_method,
+                                                &jump_path,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
                                 )
                             })
-                        }
-                    });
-            let mut section = v_flex()
-                .gap_2()
-                .pt_2()
-                .border_t_1()
-                .border_color(border)
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .items_center()
-                                .gap_2()
-                                .child(section_label_owned(
-                                    ui_text(&self.settings.ui_language, "Request body"),
-                                    cx.theme().foreground,
-                                ))
-                                .when(required, |this| {
-                                    this.child(required_badge(
-                                        cx.theme(),
+                            .child(
+                                Button::new(format!("try-it-{index}"))
+                                    .label(ui_text(&self.settings.ui_language, "Try it out"))
+                                    .icon(assets::IconName::Play)
+                                    .accessibility_label(ui_text(
                                         &self.settings.ui_language,
+                                        "Try it out",
                                     ))
-                                }),
-                        )
-                        .child(div().flex_1().min_w_0().child(content_type_selector)),
-                );
-            if let Some(description) = request_body
-                .get("description")
-                .and_then(serde_json::Value::as_str)
-                && !description.is_empty()
-            {
-                section = section.child(
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_request_tab(document_id, index, window, cx)
+                                    })),
+                            ),
+                    ),
+            );
+            if operation.parameters.is_empty() {
+                details = details.child(
                     div()
                         .text_sm()
                         .text_color(muted_foreground)
-                        .child(description.to_string()),
+                        .child(ui_text(&self.settings.ui_language, "No parameters")),
                 );
-            }
-            if let Some(media) = request_body
-                .get("content")
-                .and_then(serde_json::Value::as_object)
-                .and_then(|content| content.get(&selected_media_type))
-            {
-                let schema = media.get("schema");
-                if let Some(examples) = media
-                    .get("examples")
-                    .and_then(serde_json::Value::as_object)
-                    .filter(|examples| !examples.is_empty())
-                {
-                    for (name, example) in examples {
-                        if let Some(value) = example.get("value") {
-                            section =
-                                section.child(div().text_sm().text_color(muted_foreground).child(
-                                    format!("{} · {name}", ui_text(&ui_language, "Example")),
-                                ));
-                            section = section.child(example_code_block(
-                                api::format_example_for_media_type(
-                                    &selected_media_type,
-                                    value,
-                                    schema,
-                                ),
-                                &selected_media_type,
-                                cx.theme(),
-                                format!("copy-request-example-{document_id}-{index}-{name}"),
-                                &ui_language,
-                            ));
-                        }
-                    }
-                } else if let Some(example) = api::media_type_example(media, schemas) {
-                    section = section.child(micro_label(
-                        ui_text(&ui_language, "Example"),
-                        muted_foreground,
-                    ));
-                    section = section.child(example_code_block(
-                        api::format_example_for_media_type(&selected_media_type, &example, schema),
-                        &selected_media_type,
-                        cx.theme(),
-                        format!("copy-request-example-{document_id}-{index}"),
-                        &ui_language,
-                    ));
+            } else {
+                for parameter in &operation.parameters {
+                    details = details.child(parameter_row(parameter, &ui_language, cx.theme()));
                 }
-                if let Some(schema_val) = schema {
-                    let schema_lines = api::schema_lines("body", schema_val, schemas);
-                    if !schema_lines.is_empty() {
-                        section =
-                            section
+            }
+
+            let schemas = api_info
+                .map(|info| info.schemas.as_slice())
+                .unwrap_or_default();
+            if let Some(request_body) = operation.request_body.as_ref() {
+                let required = request_body
+                    .get("required")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true);
+                let media_types = request_body_media_types(operation);
+                let selected_media_type =
+                    selected_request_content_type(operation, &self.selected_content_type);
+                let current_content_type = selected_media_type.clone();
+                let workspace = cx.entity();
+                let empty_media_label = ui_text(&ui_language, "No media types declared");
+                let content_type_selector =
+                    Button::new(format!("request-body-content-type-{document_id}-{index}"))
+                        .label(selected_media_type.clone())
+                        .outline()
+                        .dropdown_caret(true)
+                        .w_full()
+                        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                            if media_types.is_empty() {
+                                menu.item(
+                                    PopupMenuItem::new(empty_media_label.clone()).disabled(true),
+                                )
+                            } else {
+                                media_types.iter().fold(menu, |menu, media_type| {
+                                    let workspace = workspace.clone();
+                                    let selected_type = media_type.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(media_type.clone())
+                                            .checked(media_type == &current_content_type)
+                                            .on_click(move |_, window, app| {
+                                                workspace.update(app, |this, cx| {
+                                                    this.select_request_content_type(
+                                                        document_id,
+                                                        index,
+                                                        selected_type.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            }),
+                                    )
+                                })
+                            }
+                        });
+                let mut section = v_flex()
+                    .gap_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(border)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(section_label_owned(
+                                        ui_text(&self.settings.ui_language, "Request body"),
+                                        cx.theme().foreground,
+                                    ))
+                                    .when(required, |this| {
+                                        this.child(required_badge(
+                                            cx.theme(),
+                                            &self.settings.ui_language,
+                                        ))
+                                    }),
+                            )
+                            .child(div().flex_1().min_w_0().child(content_type_selector)),
+                    );
+                if let Some(description) = request_body
+                    .get("description")
+                    .and_then(serde_json::Value::as_str)
+                    && !description.is_empty()
+                {
+                    section = section.child(
+                        div()
+                            .text_sm()
+                            .text_color(muted_foreground)
+                            .child(description.to_string()),
+                    );
+                }
+                if let Some(media) = request_body
+                    .get("content")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(|content| content.get(&selected_media_type))
+                {
+                    let schema = media.get("schema");
+                    if let Some(examples) = media
+                        .get("examples")
+                        .and_then(serde_json::Value::as_object)
+                        .filter(|examples| !examples.is_empty())
+                    {
+                        for (name, example) in examples {
+                            if let Some(value) = example.get("value") {
+                                section = section.child(
+                                    div().text_sm().text_color(muted_foreground).child(format!(
+                                        "{} · {name}",
+                                        ui_text(&ui_language, "Example")
+                                    )),
+                                );
+                                section = section.child(example_code_block(
+                                    api::format_example_for_media_type(
+                                        &selected_media_type,
+                                        value,
+                                        schema,
+                                    ),
+                                    &selected_media_type,
+                                    cx.theme(),
+                                    format!("copy-request-example-{document_id}-{index}-{name}"),
+                                    &ui_language,
+                                ));
+                            }
+                        }
+                    } else if let Some(example) = api::media_type_example(media, schemas) {
+                        section = section.child(micro_label(
+                            ui_text(&ui_language, "Example"),
+                            muted_foreground,
+                        ));
+                        section = section.child(example_code_block(
+                            api::format_example_for_media_type(
+                                &selected_media_type,
+                                &example,
+                                schema,
+                            ),
+                            &selected_media_type,
+                            cx.theme(),
+                            format!("copy-request-example-{document_id}-{index}"),
+                            &ui_language,
+                        ));
+                    }
+                    if let Some(schema_val) = schema {
+                        let schema_lines = api::schema_lines("body", schema_val, schemas);
+                        if !schema_lines.is_empty() {
+                            section = section
                                 .child(micro_label(
                                     ui_text(&ui_language, "Schema"),
                                     muted_foreground,
@@ -557,114 +568,116 @@ impl Workspace {
                                             crate::ui::schema_code_line(line, cx.theme())
                                         })),
                                 );
+                        }
                     }
                 }
+                details = details.child(section);
             }
-            details = details.child(section);
-        }
 
-        if !operation.callbacks.is_empty() {
-            details = details.child(
-                v_flex()
-                    .gap_1()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(section_label_owned(
-                        ui_text(&self.settings.ui_language, "Callbacks"),
-                        cx.theme().foreground,
-                    ))
-                    .children(operation.callbacks.iter().map(|callback| {
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap_2()
-                            .px_2()
-                            .py_1()
-                            .rounded(cx.theme().radius)
-                            .bg(cx.theme().muted)
-                            .child(
-                                Icon::new(assets::IconName::Webhook)
-                                    .xsmall()
-                                    .text_color(cx.theme().magenta),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(cx.theme().mono_font_family.clone())
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(callback.clone()),
-                            )
-                    })),
-            );
-        }
-
-        details = details.child(div().pt_2().border_t_1().border_color(border).child(
-            section_label_owned(
-                ui_text(&self.settings.ui_language, "Responses"),
-                cx.theme().foreground,
-            ),
-        ));
-        if operation.responses.is_empty() {
-            details = details.child(div().text_sm().text_color(muted_foreground).child(ui_text(
-                &self.settings.ui_language,
-                "No documented responses",
-            )));
-        } else {
-            for response in &operation.responses {
-                let response_content_type_key = (document_id, index, response.status.clone());
-                let selected_response_content_type = self
-                    .selected_response_content_types
-                    .get(&response_content_type_key)
-                    .map(String::as_str);
-                details = details.child(response_block(
-                    response,
-                    schemas,
-                    document_id,
-                    index,
-                    selected_response_content_type,
-                    cx.entity(),
-                    &ui_language,
-                    cx.theme(),
-                ));
-            }
-        }
-
-        if expanded && request_result_visible && !self.request_result.is_empty() {
-            let result_text = self.request_result.clone();
-            details = details.child(self.render_response_panel(&result_text, request_pending, cx));
-            if !self.request_snippet.is_empty() {
+            if !operation.callbacks.is_empty() {
                 details = details.child(
                     v_flex()
-                        .gap_2()
-                        .child(
+                        .gap_1()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(border)
+                        .child(section_label_owned(
+                            ui_text(&self.settings.ui_language, "Callbacks"),
+                            cx.theme().foreground,
+                        ))
+                        .children(operation.callbacks.iter().map(|callback| {
                             h_flex()
                                 .w_full()
                                 .items_center()
-                                .justify_between()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .rounded(cx.theme().radius)
+                                .bg(cx.theme().muted)
                                 .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(muted_foreground)
-                                        .child(ui_text(
-                                            &ui_language,
-                                            "Request snippets · secrets redacted",
-                                        )),
+                                    Icon::new(assets::IconName::Webhook)
+                                        .xsmall()
+                                        .text_color(cx.theme().magenta),
                                 )
                                 .child(
-                                    Clipboard::new("copy-request-snippets")
-                                        .label(ui_text(&ui_language, "Copy request snippets"))
-                                        .value(self.request_snippet.clone()),
-                                ),
-                        )
-                        .child(code_block(self.request_snippet.clone(), cx.theme())),
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(callback.clone()),
+                                )
+                        })),
                 );
             }
-        }
+
+            details = details.child(div().pt_2().border_t_1().border_color(border).child(
+                section_label_owned(
+                    ui_text(&self.settings.ui_language, "Responses"),
+                    cx.theme().foreground,
+                ),
+            ));
+            if operation.responses.is_empty() {
+                details = details.child(div().text_sm().text_color(muted_foreground).child(
+                    ui_text(&self.settings.ui_language, "No documented responses"),
+                ));
+            } else {
+                for response in &operation.responses {
+                    let response_content_type_key = (document_id, index, response.status.clone());
+                    let selected_response_content_type = self
+                        .selected_response_content_types
+                        .get(&response_content_type_key)
+                        .map(String::as_str);
+                    details = details.child(response_block(
+                        response,
+                        schemas,
+                        document_id,
+                        index,
+                        selected_response_content_type,
+                        cx.entity(),
+                        &ui_language,
+                        cx.theme(),
+                    ));
+                }
+            }
+
+            if expanded && request_result_visible && !self.request_result.is_empty() {
+                let result_text = self.request_result.clone();
+                details =
+                    details.child(self.render_response_panel(&result_text, request_pending, cx));
+                if !self.request_snippet.is_empty() {
+                    details = details.child(
+                        v_flex()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(muted_foreground)
+                                            .child(ui_text(
+                                                &ui_language,
+                                                "Request snippets · secrets redacted",
+                                            )),
+                                    )
+                                    .child(
+                                        Clipboard::new("copy-request-snippets")
+                                            .label(ui_text(&ui_language, "Copy request snippets"))
+                                            .value(self.request_snippet.clone()),
+                                    ),
+                            )
+                            .child(code_block(self.request_snippet.clone(), cx.theme())),
+                    );
+                }
+            }
+            details
+        });
 
         let mut card = v_flex()
             .flex_none()
@@ -677,7 +690,7 @@ impl Workspace {
             .bg(background)
             .when(selected, |this| this.shadow_sm())
             .child(header)
-            .when(expanded, |this| {
+            .when_some(details, |this, details| {
                 this.child(details.with_animation(
                     format!("operation-details-{document_id}-{index}"),
                     Animation::new(motion::BASE).with_easing(ease_out_cubic),
@@ -698,4 +711,3 @@ impl Workspace {
         card.into_any_element()
     }
 }
-impl Workspace {}

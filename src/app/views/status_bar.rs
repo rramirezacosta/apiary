@@ -85,14 +85,19 @@ impl Workspace {
             };
             let cursor = editor.read(cx).cursor_position();
             let selected_chars = {
-                let range = editor.read(cx).selected_range();
-                let value = editor.read(cx).value().to_string();
-                let start = range.start.min(range.end);
-                let end = range.start.max(range.end);
-                value
-                    .get(start..end)
-                    .map(|selected| selected.chars().count())
-                    .unwrap_or(0)
+                let state = editor.read(cx);
+                let range = state.selected_range();
+                if range.start == range.end {
+                    0
+                } else {
+                    let value = state.value();
+                    let start = range.start.min(range.end);
+                    let end = range.start.max(range.end);
+                    value
+                        .get(start..end)
+                        .map(|selected| selected.chars().count())
+                        .unwrap_or(0)
+                }
             };
             if selected_chars > 0 {
                 format!(
