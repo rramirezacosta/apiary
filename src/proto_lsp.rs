@@ -81,16 +81,16 @@ pub(crate) fn compute_proto_completions(
     offset: usize,
 ) -> Vec<lsp_types::CompletionItem> {
     let document = text.to_string();
-    let clamped = offset.min(document.len());
+    let clamped = floor_char_boundary(&document, offset);
     let position = text.offset_to_position(clamped);
     let line_index = position.line as usize;
-    let line_start = text.line_start_offset(line_index);
-    let line_end = text.line_end_offset(line_index).min(document.len());
+    let line_start = floor_char_boundary(&document, text.line_start_offset(line_index));
+    let line_end = floor_char_boundary(&document, text.line_end_offset(line_index));
     if line_start > clamped || clamped > line_end {
         return Vec::new();
     }
     let line = &document[line_start..line_end];
-    let column = clamped.saturating_sub(line_start).min(line.len());
+    let column = floor_char_boundary(line, clamped.saturating_sub(line_start));
     let before_cursor = &line[..column];
 
     let prefix_start = before_cursor
@@ -172,23 +172,58 @@ pub(crate) fn compute_proto_completions(
         .collect()
 }
 
-/// Whether the cursor sits inside an unclosed `{ keyword ... {` block.
-fn enclosing_block(before: &str, keyword: &str) -> bool {
-    let mut depth = 0i32;
-    for line in before.lines() {
-        let trimmed = line.trim_start();
-        let opens_keyword = trimmed.starts_with(keyword)
-            && trimmed
-                .chars()
-                .nth(keyword.len())
-                .is_some_and(char::is_whitespace);
-        if opens_keyword {
-            depth += 1;
-        }
-        depth += line.matches('{').count() as i32;
-        depth -= line.matches('}').count() as i32;
+fn floor_char_boundary(text: &str, offset: usize) -> usize {
+    let mut index = offset.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
     }
-    depth > 0
+    index
+}
+
+/// Whether the cursor sits inside an unclosed `keyword ... {` block.
+fn enclosing_block(before: &str, keyword: &str) -> bool {
+    let mut stack: Vec<bool> = Vec::new();
+    let mut pending_keyword = false;
+    for line in before.lines() {
+        let code = line.split("//").next().unwrap_or(line);
+        let trimmed = code.trim_start();
+        if trimmed.starts_with(keyword)
+            && trimmed
+                .as_bytes()
+                .get(keyword.len())
+                .is_some_and(u8::is_ascii_whitespace)
+        {
+            pending_keyword = true;
+        }
+        let mut in_quote: Option<char> = None;
+        let mut escaped = false;
+        for ch in code.chars() {
+            if let Some(quote) = in_quote {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == quote {
+                    in_quote = None;
+                }
+                continue;
+            }
+            match ch {
+                '"' | '\'' => in_quote = Some(ch),
+                '{' => {
+                    stack.push(pending_keyword);
+                    pending_keyword = false;
+                }
+                '}' => {
+                    stack.pop();
+                    pending_keyword = false;
+                }
+                ';' => pending_keyword = false,
+                _ => {}
+            }
+        }
+    }
+    stack.iter().any(|&inside| inside)
 }
 
 fn declared_proto_symbols(document: &str) -> Vec<(&'static str, String)> {
@@ -229,7 +264,7 @@ impl HoverProvider for ProtoHoverProvider {
 
 pub(crate) fn compute_proto_hover(text: &Rope, offset: usize) -> Option<lsp_types::Hover> {
     let document = text.to_string();
-    let clamped = offset.min(document.len());
+    let clamped = floor_char_boundary(&document, offset);
     let (start, end) = word_span(&document, clamped)?;
     let word = document[start..end].trim_matches('.');
     if word.is_empty() {
@@ -265,7 +300,7 @@ fn word_span(document: &str, offset: usize) -> Option<(usize, usize)> {
         return None;
     }
     let is_word = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '.';
-    let mut start = offset.min(document.len());
+    let mut start = floor_char_boundary(document, offset);
     let mut end = start;
     while start > 0 {
         let previous = document[..start].chars().next_back()?;
@@ -360,5 +395,7 @@ mod tests {
     fn tracks_unclosed_service_blocks() {
         let source = "service Greeter {\n  rpc Say";
         assert!(enclosing_block(source, "service"));
+        let closed = "service Greeter {\n  rpc Say(A) returns (B);\n}\nmessage Foo {\n  ";
+        assert!(!enclosing_block(closed, "service"));
     }
 }
