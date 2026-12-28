@@ -1,5 +1,7 @@
 //! Minimal `graphql-transport-ws` client conversation over a WebSocket stream.
 
+use std::time::Duration;
+
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -9,8 +11,11 @@ use tokio_tungstenite::{
         Message,
         client::IntoClientRequest as _,
         http::{HeaderName, HeaderValue, Request, header::SEC_WEBSOCKET_PROTOCOL},
+        protocol::frame::coding::CloseCode,
     },
 };
+
+const CONNECTION_ACK_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Installs a rustls crypto provider when the process has none. Several
 /// dependencies enable different providers, so rustls cannot choose
@@ -34,8 +39,8 @@ pub async fn connect(
     tokio_tungstenite::connect_async(request).await
 }
 
-/// Builds the WebSocket handshake for a `graphql-transport-ws` endpoint,
-/// including caller-supplied headers and the required subprotocol.
+/// Builds the WebSocket handshake for a GraphQL subscription endpoint,
+/// including caller-supplied headers and both modern and legacy subprotocols.
 pub fn handshake_request(url: &str, headers: &[(String, String)]) -> Result<Request<()>, String> {
     let mut request = url
         .into_client_request()
@@ -45,11 +50,11 @@ pub fn handshake_request(url: &str, headers: &[(String, String)]) -> Result<Requ
         else {
             continue;
         };
-        request.headers_mut().insert(name, value);
+        request.headers_mut().append(name, value);
     }
     request.headers_mut().insert(
         SEC_WEBSOCKET_PROTOCOL,
-        HeaderValue::from_static("graphql-transport-ws"),
+        HeaderValue::from_static("graphql-transport-ws, graphql-ws"),
     );
     Ok(request)
 }
@@ -133,8 +138,18 @@ async fn run_transport_ws<S>(
         ));
         return;
     }
+    let ack_deadline = tokio::time::Instant::now() + CONNECTION_ACK_TIMEOUT;
     loop {
-        match socket.next().await {
+        let next_message = match tokio::time::timeout_at(ack_deadline, socket.next()).await {
+            Ok(message) => message,
+            Err(_) => {
+                on_event(SubscriptionEvent::Failed(
+                    "Timed out waiting for GraphQL `connection_ack`".to_string(),
+                ));
+                return;
+            }
+        };
+        match next_message {
             Some(Ok(Message::Text(text))) => {
                 let value: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
                 match value.get("type").and_then(Value::as_str) {
@@ -144,7 +159,7 @@ async fn run_transport_ws<S>(
                             .send(Message::Text(json!({ "type": "pong" }).to_string().into()))
                             .await;
                     }
-                    Some("error") => {
+                    Some("error" | "connection_error") => {
                         on_event(SubscriptionEvent::Failed(format!(
                             "GraphQL connection error: {}",
                             value.get("payload").cloned().unwrap_or_default()
@@ -218,7 +233,24 @@ async fn run_transport_ws<S>(
             Ok(Message::Ping(payload)) => {
                 let _ = socket.send(Message::Pong(payload)).await;
             }
-            Ok(Message::Close(_)) | Err(_) => break,
+            Ok(Message::Close(Some(frame)))
+                if !matches!(frame.code, CloseCode::Normal | CloseCode::Away) =>
+            {
+                let reason = if frame.reason.is_empty() {
+                    format!("WebSocket closed ({})", frame.code)
+                } else {
+                    format!("WebSocket closed ({}): {}", frame.code, frame.reason)
+                };
+                on_event(SubscriptionEvent::Failed(reason));
+                return;
+            }
+            Ok(Message::Close(_)) => break,
+            Err(error) => {
+                on_event(SubscriptionEvent::Failed(format!(
+                    "WebSocket error: {error}"
+                )));
+                return;
+            }
             _ => {}
         }
     }
@@ -248,14 +280,24 @@ async fn run_legacy_ws<S>(
         ));
         return;
     }
+    let ack_deadline = tokio::time::Instant::now() + CONNECTION_ACK_TIMEOUT;
     loop {
-        match socket.next().await {
+        let next_message = match tokio::time::timeout_at(ack_deadline, socket.next()).await {
+            Ok(message) => message,
+            Err(_) => {
+                on_event(SubscriptionEvent::Failed(
+                    "Timed out waiting for GraphQL `connection_ack`".to_string(),
+                ));
+                return;
+            }
+        };
+        match next_message {
             Some(Ok(Message::Text(text))) => {
                 let value: Value = serde_json::from_str(text.as_str()).unwrap_or_default();
                 match value.get("type").and_then(Value::as_str) {
                     Some("connection_ack") => break,
                     Some("ka") => {}
-                    Some("error") => {
+                    Some("connection_error" | "error") => {
                         on_event(SubscriptionEvent::Failed(format!(
                             "GraphQL connection error: {}",
                             value.get("payload").cloned().unwrap_or_default()
@@ -325,7 +367,24 @@ async fn run_legacy_ws<S>(
             Ok(Message::Ping(payload)) => {
                 let _ = socket.send(Message::Pong(payload)).await;
             }
-            Ok(Message::Close(_)) | Err(_) => break,
+            Ok(Message::Close(Some(frame)))
+                if !matches!(frame.code, CloseCode::Normal | CloseCode::Away) =>
+            {
+                let reason = if frame.reason.is_empty() {
+                    format!("WebSocket closed ({})", frame.code)
+                } else {
+                    format!("WebSocket closed ({}): {}", frame.code, frame.reason)
+                };
+                on_event(SubscriptionEvent::Failed(reason));
+                return;
+            }
+            Ok(Message::Close(_)) => break,
+            Err(error) => {
+                on_event(SubscriptionEvent::Failed(format!(
+                    "WebSocket error: {error}"
+                )));
+                return;
+            }
             _ => {}
         }
     }
@@ -424,7 +483,7 @@ mod tests {
                             .headers()
                             .get("sec-websocket-protocol")
                             .and_then(|value| value.to_str().ok()),
-                        Some("graphql-transport-ws")
+                        Some("graphql-transport-ws, graphql-ws")
                     );
                     assert_eq!(
                         request
@@ -651,6 +710,43 @@ mod tests {
             assert!(matches!(
                 events.as_slice(),
                 [SubscriptionEvent::Failed(message)] if message.contains("unauthorized")
+            ));
+        });
+    }
+
+    #[test]
+    fn reports_legacy_connection_error() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let (client_io, server_io) = tokio::io::duplex(8192);
+            let mut client = WebSocketStream::from_raw_socket(client_io, Role::Client, None).await;
+            let mut server = WebSocketStream::from_raw_socket(server_io, Role::Server, None).await;
+            let server_task = tokio::spawn(async move {
+                let _ = server.next().await;
+                server
+                    .send(Message::Text(
+                        json!({ "type": "connection_error", "payload": { "message": "denied" } })
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+            });
+            let mut events = Vec::new();
+            run_subscription(
+                &mut client,
+                json!({ "query": "{ ticks }" }),
+                SubscriptionProtocol::LegacyWs,
+                |event| events.push(event),
+            )
+            .await;
+            server_task.await.unwrap();
+            assert!(matches!(
+                events.as_slice(),
+                [SubscriptionEvent::Failed(message)] if message.contains("denied")
             ));
         });
     }

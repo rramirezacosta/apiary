@@ -203,6 +203,18 @@ fn write_selections(selections: &[Selection], indent: usize, output: &mut String
                 }
                 for directive in &field.directives {
                     output.push_str(&format!(" @{}", directive.name));
+                    if !directive.args.is_empty() {
+                        output.push('(');
+                        output.push_str(
+                            &directive
+                                .args
+                                .iter()
+                                .map(|(name, value)| format!("{name}: {value}"))
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        );
+                        output.push(')');
+                    }
                 }
                 if !field.selections.is_empty() {
                     output.push(' ');
@@ -1181,6 +1193,15 @@ impl Parser {
                     pos,
                 });
             }
+            if self.check_punct('{') || self.check_punct('@') {
+                let _directives = self.parse_directives()?;
+                let selections = self.parse_selection_set()?;
+                return Ok(Selection::InlineFragment {
+                    type_condition: None,
+                    selections,
+                    pos,
+                });
+            }
             let name = self.expect_name()?;
             let _directives = self.parse_directives()?;
             return Ok(Selection::FragmentSpread { name, pos });
@@ -1463,5 +1484,16 @@ directive @tag(name: String) repeatable on OBJECT | FIELD_DEFINITION
             parse_sdl("\"\"\"\n\u{00A0}\u{00A0}日本語\n  é\n\"\"\"\ntype Query { a: String }")
                 .expect("parses");
         assert!(document.types[0].description.is_some());
+    }
+
+    #[test]
+    fn parses_untyped_inline_fragments_and_preserves_directive_args() {
+        let document = parse_sdl(
+            "query Q($flag: Boolean!) { user { ... @include(if: $flag) { id } name @skip(if: $flag) } }",
+        )
+        .expect("parses");
+        let rendered = document.operations[0].to_query();
+        assert!(rendered.contains("@skip(if: $flag)"), "{rendered}");
+        assert!(rendered.contains("... {"), "{rendered}");
     }
 }

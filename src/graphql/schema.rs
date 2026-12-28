@@ -576,10 +576,15 @@ impl Schema {
                 }
             }
         }
-        let needs_schema_block = !self.types.contains_key("Query")
-            || self.query.as_deref() != Some("Query")
-            || self.mutation.as_deref() != Some("Mutation")
-            || self.subscription.as_deref() != Some("Subscription");
+        let needs_schema_block = self.query.as_deref().is_some_and(|name| name != "Query")
+            || self
+                .mutation
+                .as_deref()
+                .is_some_and(|name| name != "Mutation")
+            || self
+                .subscription
+                .as_deref()
+                .is_some_and(|name| name != "Subscription");
         if needs_schema_block
             && (self.query.is_some() || self.mutation.is_some() || self.subscription.is_some())
         {
@@ -813,18 +818,16 @@ impl Schema {
                 format!("/components/schemas/{}", escape_pointer(&named.name)),
                 range(named.pos, named.end),
             );
-            for field in named.kind.fields() {
-                locations.insert(
-                    format!(
-                        "/paths/{}/post",
-                        escape_pointer(&format!(
-                            "/{}/{}",
-                            root_slug_for_field(self, &named.name, &field.name),
-                            escape_path_segment(&field.name)
-                        ))
-                    ),
-                    range(field.pos, field.end),
-                );
+            if let Some(root_slug) = root_slug_for_field(self, &named.name) {
+                for field in named.kind.fields() {
+                    locations.insert(
+                        format!(
+                            "/paths/{}/post",
+                            escape_pointer(&format!("/{root_slug}/{}", field.name))
+                        ),
+                        range(field.pos, field.end),
+                    );
+                }
             }
         }
         for (path, _, operation) in self.executable_operation_paths() {
@@ -841,19 +844,15 @@ fn escape_pointer(segment: &str) -> String {
     segment.replace('~', "~0").replace('/', "~1")
 }
 
-fn escape_path_segment(segment: &str) -> String {
-    segment.replace('~', "~0").replace('/', "~1")
-}
-
-fn root_slug_for_field(schema: &Schema, type_name: &str, _field_name: &str) -> &'static str {
+fn root_slug_for_field(schema: &Schema, type_name: &str) -> Option<&'static str> {
     if schema.query.as_deref() == Some(type_name) {
-        "query"
+        Some("query")
     } else if schema.mutation.as_deref() == Some(type_name) {
-        "mutation"
+        Some("mutation")
     } else if schema.subscription.as_deref() == Some(type_name) {
-        "subscription"
+        Some("subscription")
     } else {
-        "query"
+        None
     }
 }
 
@@ -936,7 +935,8 @@ fn print_description(description: &str, indent: usize) -> String {
     if description.contains('\n') {
         let mut output = format!("{pad}\"\"\"\n");
         for line in description.lines() {
-            output.push_str(&format!("{pad}{line}\n"));
+            let escaped = line.replace("\"\"\"", "\\\"\"\"");
+            output.push_str(&format!("{pad}{escaped}\n"));
         }
         output.push_str(&format!("{pad}\"\"\"\n"));
         output
