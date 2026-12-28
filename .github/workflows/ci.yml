@@ -21,6 +21,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         run: |
@@ -34,5 +35,8 @@ jobs:
         run: python3 scripts/theme_contrast.py
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets --no-default-features -- -D warnings
+      - name: Clippy default features (Linux x11)
+        if: runner.os == 'Linux'
+        run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --no-default-features
       - run: cargo build --release --no-default-features
