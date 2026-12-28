@@ -94,6 +94,7 @@ jobs:
             --desktop-file installer/apiary.desktop \
             --icon-file target/apiary.png \
             --output appimage
+          rm -f linuxdeploy-x86_64.AppImage
           mkdir -p dist
           mv ./*.AppImage dist/
       - uses: actions/upload-artifact@v4
