@@ -161,6 +161,10 @@ fn atomic_write_with_mode(path: &Path, contents: &[u8], private: bool) -> std::i
         file.write_all(contents)?;
         file.sync_all()?;
         drop(file);
+        #[cfg(unix)]
+        if !private && let Ok(meta) = fs::metadata(path) {
+            let _ = fs::set_permissions(&temporary_path, meta.permissions());
+        }
         if cfg!(windows) && path.exists() {
             fs::remove_file(path)?;
         }
@@ -817,6 +821,8 @@ pub struct Workspace {
     vim_timeout_due: bool,
     /// Last Vim status message, shown on the prompt row with a timeout.
     vim_message: Option<VimMessage>,
+    /// Cached title last passed to `window.set_window_title`.
+    last_window_title: String,
 }
 
 const AUTH_MODES: [&str; 6] = ["none", "bearer", "basic", "header", "query", "cookie"];
@@ -1623,6 +1629,7 @@ impl Workspace {
             _workspace_main_observation: workspace_main_observation,
             focus_handle: cx.focus_handle(),
             connection_details_open: false,
+            last_window_title: String::new(),
             hovered_document_tab: None,
             hovered_operation: None,
             problems_drag_origin: None,
@@ -2230,7 +2237,6 @@ impl Render for Workspace {
         let document = &self.documents[self.active_document];
         let title = document.title.clone();
         let dirty = document.dirty;
-        window.set_window_title(&format!("{title}{}", if dirty { " •" } else { "" }));
         let document_id = document.id;
         let external_change = document.external_change;
         let is_swagger2 = document.is_swagger2;
@@ -2242,6 +2248,11 @@ impl Render for Workspace {
         } else {
             Vec::new()
         };
+        let window_title = format!("{title}{}", if dirty { " •" } else { "" });
+        if self.last_window_title != window_title {
+            window.set_window_title(&window_title);
+            self.last_window_title = window_title;
+        }
         let tab_border = cx.theme().border;
         let narrow_window = window.bounds().size.width.as_f32() < breakpoint::NARROW;
         let preview_visible = is_preview_visible(

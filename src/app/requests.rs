@@ -1808,8 +1808,22 @@ impl Workspace {
                             cx.notify();
                             return;
                         };
-                        let bytes = match fs::read(path) {
-                            Ok(b) => b,
+                        const MAX_MULTIPART_FILE_BYTES: u64 = 50 * 1024 * 1024;
+                        let bytes = match fs::metadata(path) {
+                            Ok(meta) if !meta.is_file() => {
+                                self.request_tabs[tab_position].request_validation_message =
+                                    format!("`{}` is not a regular file", path.display());
+                                self.status = "Could not read file for upload".to_string();
+                                cx.notify();
+                                return;
+                            }
+                            Ok(meta) if meta.len() > MAX_MULTIPART_FILE_BYTES => {
+                                self.request_tabs[tab_position].request_validation_message =
+                                    format!("`{}` exceeds the 50 MiB upload limit", path.display());
+                                self.status = "Upload file exceeds 50 MiB limit".to_string();
+                                cx.notify();
+                                return;
+                            }
                             Err(err) => {
                                 self.request_tabs[tab_position].request_validation_message =
                                     format!("Could not read `{}`: {err}", path.display());
@@ -1817,6 +1831,31 @@ impl Workspace {
                                 cx.notify();
                                 return;
                             }
+                            Ok(_) => match fs::File::open(path).and_then(|file| {
+                                use std::io::Read as _;
+                                let mut buf = Vec::new();
+                                file.take(MAX_MULTIPART_FILE_BYTES + 1)
+                                    .read_to_end(&mut buf)?;
+                                Ok(buf)
+                            }) {
+                                Ok(b) if (b.len() as u64) <= MAX_MULTIPART_FILE_BYTES => b,
+                                Ok(_) => {
+                                    self.request_tabs[tab_position].request_validation_message = format!(
+                                        "`{}` exceeds the 50 MiB upload limit",
+                                        path.display()
+                                    );
+                                    self.status = "Upload file exceeds 50 MiB limit".to_string();
+                                    cx.notify();
+                                    return;
+                                }
+                                Err(err) => {
+                                    self.request_tabs[tab_position].request_validation_message =
+                                        format!("Could not read `{}`: {err}", path.display());
+                                    self.status = "Could not read file for upload".to_string();
+                                    cx.notify();
+                                    return;
+                                }
+                            },
                         };
                         let filename = path
                             .file_name()
