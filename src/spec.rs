@@ -1413,13 +1413,37 @@ pub fn resolve_external_file_ref(reference: &str, base_path: &Path) -> Option<Va
     if file_part.is_empty() {
         return None;
     }
-    let base_dir = base_path.parent()?;
-    let target_path = base_dir.join(file_part);
-    let metadata = std::fs::metadata(&target_path).ok()?;
-    if metadata.len() > MAX_REMOTE_REF_BYTES as u64 {
+    let rel_path = Path::new(file_part);
+    if rel_path.is_absolute()
+        || !rel_path.components().all(|component| {
+            matches!(
+                component,
+                std::path::Component::CurDir | std::path::Component::Normal(_)
+            )
+        })
+    {
         return None;
     }
-    let contents = std::fs::read_to_string(&target_path).ok()?;
+    let base_dir = base_path.parent()?;
+    let canonical_base = std::fs::canonicalize(base_dir).ok()?;
+    let target_path = base_dir.join(rel_path);
+    let canonical_target = std::fs::canonicalize(&target_path).ok()?;
+    if !canonical_target.starts_with(&canonical_base) {
+        return None;
+    }
+    let metadata = std::fs::metadata(&canonical_target).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_REMOTE_REF_BYTES as u64 {
+        return None;
+    }
+    let file = std::fs::File::open(&canonical_target).ok()?;
+    let mut bytes = Vec::new();
+    std::io::Read::take(file, MAX_REMOTE_REF_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_REMOTE_REF_BYTES {
+        return None;
+    }
+    let contents = String::from_utf8(bytes).ok()?;
     let doc: Value = if contents.trim_start().starts_with('{') {
         serde_json::from_str(&contents)
             .ok()
@@ -1903,5 +1927,20 @@ definitions:
         let bundled_yaml = serde_yaml::to_string(&bundled).unwrap();
         assert!(!bundled_yaml.contains("./shared-schemas.yaml"));
         assert!(bundled["components"]["schemas"]["Pet"].is_object());
+    }
+
+    #[test]
+    fn rejects_external_file_ref_path_traversal_and_absolute_paths() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/spec-core/external-ref.yaml");
+        assert!(super::resolve_external_file_ref("/etc/passwd", &path).is_none());
+        assert!(super::resolve_external_file_ref("../../../Cargo.toml", &path).is_none());
+        assert!(
+            super::resolve_external_file_ref(
+                "./shared-schemas.yaml#/components/schemas/Pet",
+                &path
+            )
+            .is_some()
+        );
     }
 }
