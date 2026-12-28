@@ -6,6 +6,6 @@ Icon=apiary
 Terminal=false
 Type=Application
 Categories=Development;
-MimeType=application/x-yaml;text/yaml;application/yaml;application/json;
+MimeType=application/x-yaml;text/yaml;application/yaml;application/json;application/graphql;text/x-proto;
 StartupNotify=true
 StartupWMClass=apiary
