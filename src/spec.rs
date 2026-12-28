@@ -37,7 +37,8 @@ impl Retrieve for SafeHttpRetriever {
                 .timeout(Duration::from_secs(8))
                 .connect_timeout(Duration::from_secs(4))
                 .no_proxy();
-            if host.parse::<IpAddr>().is_err() {
+            let bare_host = host.trim_start_matches('[').trim_end_matches(']');
+            if bare_host.parse::<IpAddr>().is_err() {
                 builder = builder.resolve_to_addrs(host, &addresses);
             }
             let client = builder
@@ -500,8 +501,14 @@ fn collect_yaml_locations(
     match &value.inner {
         yaml_spanned::Value::Mapping(entries) => {
             for (key, value) in entries.iter() {
-                if let yaml_spanned::Value::String(key) = &key.inner {
-                    path.push(key.clone());
+                let key_str = match &key.inner {
+                    yaml_spanned::Value::String(key) => Some(key.clone()),
+                    yaml_spanned::Value::Number(number) => Some(number.to_string()),
+                    yaml_spanned::Value::Bool(flag) => Some(flag.to_string()),
+                    _ => None,
+                };
+                if let Some(key_str) = key_str {
+                    path.push(key_str);
                     collect_yaml_locations(value, path, locations);
                     path.pop();
                 }
