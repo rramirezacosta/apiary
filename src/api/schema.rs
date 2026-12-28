@@ -317,7 +317,7 @@ pub fn format_example_for_media_type(
                 }
                 serializer.finish()
             }
-            _ => example_scalar_text(value),
+            _ => value_label(value),
         }
     } else if media_type.starts_with("text/") || media_type.contains("octet-stream") {
         value.as_str().map(str::to_string).unwrap_or_else(|| {
