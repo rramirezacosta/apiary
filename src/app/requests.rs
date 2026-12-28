@@ -724,22 +724,22 @@ impl Workspace {
         };
         let ui_language = self.settings.ui_language.clone();
         let runtime = self.runtime.clone();
-        let workspace = cx.entity();
+        let workspace = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
-            let picked = runtime
+            let outcome = runtime
                 .spawn_blocking(move || {
-                    rfd::FileDialog::new()
+                    let path = rfd::FileDialog::new()
                         .set_file_name(default_name)
-                        .save_file()
+                        .save_file()?;
+                    Some((path.clone(), atomic_write(&path, body.as_bytes())))
                 })
                 .await
                 .ok()
                 .flatten();
-            let Some(path) = picked else {
+            let Some((path, result)) = outcome else {
                 return;
             };
-            let result = atomic_write(&path, body.as_bytes());
-            workspace.update(cx, |this, cx| {
+            let _ = workspace.update(cx, |this, cx| {
                 match result {
                     Ok(()) => {
                         this.status = ui_text_with(

@@ -165,8 +165,24 @@ fn atomic_write_with_mode(path: &Path, contents: &[u8], private: bool) -> std::i
         if !private && let Ok(meta) = fs::metadata(path) {
             let _ = fs::set_permissions(&temporary_path, meta.permissions());
         }
-        if cfg!(windows) && path.exists() {
-            fs::remove_file(path)?;
+        #[cfg(windows)]
+        {
+            if path.exists() {
+                let backup_seq = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                let backup_path =
+                    parent.join(format!(".apiary-{}-{backup_seq}.bak", std::process::id()));
+                fs::rename(path, &backup_path)?;
+                match fs::rename(&temporary_path, path) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&backup_path);
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        let _ = fs::rename(&backup_path, path);
+                        return Err(error);
+                    }
+                }
+            }
         }
         fs::rename(&temporary_path, path)
     })();

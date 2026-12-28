@@ -42,6 +42,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.add_document_with_saved(title, path, contents, None, language, window, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_document_with_saved(
+        &mut self,
+        title: String,
+        path: Option<PathBuf>,
+        contents: String,
+        saved_contents_override: Option<String>,
+        language: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.welcome_screen = false;
         if let Some(path) = path.as_ref()
             && let Some(index) = self
@@ -55,10 +69,11 @@ impl Workspace {
 
         let id = self.next_document_id;
         self.next_document_id += 1;
-        let saved_contents = path
-            .as_ref()
-            .and_then(|path| fs::read_to_string(path).ok())
-            .unwrap_or_default();
+        let saved_contents = saved_contents_override.unwrap_or_else(|| {
+            path.as_ref()
+                .and_then(|path| fs::read_to_string(path).ok())
+                .unwrap_or_default()
+        });
         let format_provider = Rc::new(OpenApiFormatCodeActionProvider {
             language,
             title: ui_text(&self.settings.ui_language, "Format API document"),
@@ -1395,10 +1410,11 @@ impl Workspace {
             .and_then(|name| name.to_str())
             .unwrap_or("Untitled")
             .to_string();
-        self.add_document(
+        self.add_document_with_saved(
             title,
             Some(path.to_path_buf()),
-            contents,
+            contents.clone(),
+            Some(contents),
             language,
             window,
             cx,
@@ -1413,13 +1429,28 @@ impl Workspace {
     }
 
     pub(super) fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("API documents", &["yaml", "yml", "json", "proto"])
-            .add_filter("GraphQL", crate::graphql::EXTENSIONS)
-            .pick_file()
-        {
-            self.open_path(&path, window, cx);
-        }
+        let runtime = self.runtime.clone();
+        let workspace = cx.entity().downgrade();
+        cx.spawn_in(window, async move |_, cx| {
+            let picked = runtime
+                .spawn_blocking(|| {
+                    rfd::FileDialog::new()
+                        .add_filter("API documents", &["yaml", "yml", "json", "proto"])
+                        .add_filter("GraphQL", crate::graphql::EXTENSIONS)
+                        .pick_file()
+                })
+                .await
+                .ok()
+                .flatten();
+            let Some(path) = picked else {
+                return;
+            };
+            let _ = workspace.update_in(cx, |this, window, cx| {
+                this.open_path(&path, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1531,29 +1562,45 @@ impl Workspace {
             return;
         };
         let default_name = format!("{}.{}", file_stem(&document.title), target);
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter(target, &[target])
-            .set_file_name(default_name)
-            .save_file()
-        {
-            match atomic_write(&path, contents.as_bytes()) {
-                Ok(()) => {
-                    self.status = ui_text_with(
-                        &self.settings.ui_language,
-                        "Exported {path}",
-                        &[("{path}", &path.display().to_string())],
-                    )
+        let ui_language = self.settings.ui_language.clone();
+        let runtime = self.runtime.clone();
+        let workspace = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let outcome = runtime
+                .spawn_blocking(move || {
+                    let path = rfd::FileDialog::new()
+                        .add_filter(target, &[target])
+                        .set_file_name(default_name)
+                        .save_file()?;
+                    Some((path.clone(), atomic_write(&path, contents.as_bytes())))
+                })
+                .await
+                .ok()
+                .flatten();
+            let Some((path, result)) = outcome else {
+                return;
+            };
+            let _ = workspace.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.status = ui_text_with(
+                            &ui_language,
+                            "Exported {path}",
+                            &[("{path}", &path.display().to_string())],
+                        )
+                    }
+                    Err(error) => {
+                        this.status = ui_text_with(
+                            &ui_language,
+                            "Could not export file: {error}",
+                            &[("{error}", &error.to_string())],
+                        )
+                    }
                 }
-                Err(error) => {
-                    self.status = ui_text_with(
-                        &self.settings.ui_language,
-                        "Could not export file: {error}",
-                        &[("{error}", &error.to_string())],
-                    )
-                }
-            }
-            cx.notify();
-        }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn convert_active(
