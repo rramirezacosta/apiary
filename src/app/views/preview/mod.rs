@@ -985,7 +985,15 @@ impl Workspace {
                                 .flex_wrap()
                                 .items_center()
                                 .gap_1()
-                                .child(Input::new(&self.operation_filter).flex_1().min_w(px(140.)))
+                                .child(
+                                    Input::new(&self.operation_filter)
+                                        .flex_1()
+                                        .min_w(px(140.))
+                                        .aria_label(ui_text(
+                                            &self.settings.ui_language,
+                                            "Search endpoints",
+                                        )),
+                                )
                                 .child(deprecated_filter_button)
                                 .when(!filter_value.trim().is_empty(), |this| {
                                     this.child(

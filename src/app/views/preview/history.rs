@@ -108,7 +108,11 @@ impl Workspace {
                                     .items_end()
                                     .gap_1()
                                     .child(status_chip(
-                                        format!("HTTP {status}"),
+                                        if method.eq_ignore_ascii_case("grpc") {
+                                            format!("gRPC {status}")
+                                        } else {
+                                            format!("HTTP {status}")
+                                        },
                                         history_status_color,
                                     ))
                                     .child(
@@ -143,12 +147,18 @@ impl Workspace {
                                 this.replay_history_entry(&entry, window, cx);
                             }
                         };
+                        let status_label = if method.eq_ignore_ascii_case("grpc") {
+                            format!("gRPC {status}")
+                        } else {
+                            format!("HTTP {status}")
+                        };
+                        let hover_bg = cx.theme().list_hover;
                         panel_card(cx.theme())
                             .w_full()
                             .id(format!("history-{timestamp}-{method}-{index}"))
                             .cursor_pointer()
-                            .aria_label(format!("{method} {path} · HTTP {status}"))
-                            .hover(|this| this.bg(cx.theme().muted))
+                            .aria_label(format!("{method} {path} · {status_label}"))
+                            .hover(move |this| this.bg(hover_bg))
                             .focusable()
                             .tab_stop(true)
                             .focus_visible(move |style| {

@@ -354,8 +354,8 @@ pub(crate) fn response_status_chips(
                     "response-metric-{idx}-{display}"
                 )))
                 .flex_none()
-                .when(large, |this| this.px_1p5().py_0p5())
-                .when(!large, |this| this.px_1p5().py_0p5())
+                .px_1p5()
+                .py_0p5()
                 .rounded_full()
                 .bg(metric_bg)
                 .text_xs()

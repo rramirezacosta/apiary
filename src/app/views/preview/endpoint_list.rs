@@ -440,10 +440,14 @@ impl Workspace {
                     .border_color(border)
                     .child(header)
                     .child(
-                        h_flex()
-                            .w_full()
-                            .gap_1()
-                            .child(Input::new(&self.endpoint_list_filter).flex_1()),
+                        h_flex().w_full().gap_1().child(
+                            Input::new(&self.endpoint_list_filter)
+                                .flex_1()
+                                .aria_label(ui_text(
+                                    &self.settings.ui_language,
+                                    "Filter endpoints…",
+                                )),
+                        ),
                     ),
             )
             .child(body)

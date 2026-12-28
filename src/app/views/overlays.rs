@@ -506,6 +506,10 @@ impl Workspace {
                         window.prevent_default();
                         cx.stop_propagation();
                     }
+                    "tab" => {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
                     _ => {}
                 }
                 if moved {
@@ -627,6 +631,7 @@ impl Workspace {
                 );
             v_flex()
                 .id("shortcuts-overlay")
+                .focusable()
                 .track_focus(&self.shortcuts_focus_handle)
                 .w(px(overlay::WIDTH))
                 .max_h(px(overlay::MAX_HEIGHT))
@@ -647,6 +652,9 @@ impl Workspace {
                     if matches!(event.keystroke.key.as_str(), "escape" | "esc") {
                         this.shortcuts_open = false;
                         cx.notify();
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    } else if event.keystroke.key == "tab" {
                         window.prevent_default();
                         cx.stop_propagation();
                     }

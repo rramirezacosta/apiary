@@ -77,14 +77,17 @@ impl Workspace {
         })
         .on_hover(move |hovered, _, app| {
             header_workspace.update(app, |this, cx| {
-                this.hovered_operation = if *hovered {
+                let next = if *hovered {
                     Some((document_id, index))
                 } else if this.hovered_operation == Some((document_id, index)) {
                     None
                 } else {
                     this.hovered_operation
                 };
-                cx.notify();
+                if this.hovered_operation != next {
+                    this.hovered_operation = next;
+                    cx.notify();
+                }
             });
         })
         .child(method_badge)

@@ -827,6 +827,10 @@ impl Workspace {
                 )
             })
             .when(!editing_server_url, |this| {
+                let server_for_click = effective_server_for_edit.clone();
+                let server_for_key = effective_server_for_edit.clone();
+                let focus_ring = cx.theme().ring;
+                let preview_radius = cx.theme().radius_lg;
                 this.child(
                     h_flex()
                         .id(format!("request-url-preview-{tab_id}"))
@@ -836,11 +840,20 @@ impl Workspace {
                         .gap_2()
                         .px_3()
                         .py_2()
-                        .rounded(cx.theme().radius_lg)
+                        .rounded(preview_radius)
                         .border_1()
                         .border_color(border)
                         .bg(background)
                         .hover(move |this| this.border_color(accent.opacity(0.6)))
+                        .focusable()
+                        .tab_stop(true)
+                        .aria_label(ui_text(&ui_language, "Edit base URL"))
+                        .focus_visible(move |style| {
+                            style
+                                .rounded(preview_radius)
+                                .border_2()
+                                .border_color(focus_ring)
+                        })
                         .cursor_text()
                         .tooltip({
                             let hint = format!(
@@ -849,8 +862,26 @@ impl Workspace {
                             );
                             move |window, cx| Tooltip::new(hint.clone()).build(window, cx)
                         })
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                            if is_activation_key(event) {
+                                let server_value = server_for_key.clone();
+                                if let Some(tab) =
+                                    this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
+                                {
+                                    tab.editing_server_url = true;
+                                    let input = tab.server_input.clone();
+                                    input.update(cx, |state, cx| {
+                                        if state.value().trim().is_empty() {
+                                            state.set_value(server_value, window, cx);
+                                        }
+                                        state.focus(window, cx);
+                                    });
+                                }
+                                cx.notify();
+                            }
+                        }))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            let server_value = effective_server_for_edit.clone();
+                            let server_value = server_for_click.clone();
                             if let Some(tab) =
                                 this.request_tabs.iter_mut().find(|tab| tab.id == tab_id)
                             {

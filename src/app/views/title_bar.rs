@@ -485,14 +485,17 @@ impl Workspace {
                     )
                     .on_hover(move |hovered, _, app| {
                         tab_workspace.update(app, |this, cx| {
-                            this.hovered_document_tab = if *hovered {
+                            let next = if *hovered {
                                 Some(id)
                             } else if this.hovered_document_tab == Some(id) {
                                 None
                             } else {
                                 this.hovered_document_tab
                             };
-                            cx.notify();
+                            if this.hovered_document_tab != next {
+                                this.hovered_document_tab = next;
+                                cx.notify();
+                            }
                         });
                     })
                     .into_any_element()
