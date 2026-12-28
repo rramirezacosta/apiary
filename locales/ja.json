@@ -730,5 +730,8 @@
   "Schema attached from": "スキーマの添付元",
   "Arguments": "引数",
   "GraphQL variables editor": "GraphQL 変数エディター",
-  "WebSocket subscription · {count} event(s)": "WebSocket サブスクリプション · {count} イベント"
+  "WebSocket subscription · {count} event(s)": "WebSocket サブスクリプション · {count} イベント",
+  "File": "ファイル",
+  "Navigation": "ナビゲーション",
+  "Request": "リクエスト"
 }

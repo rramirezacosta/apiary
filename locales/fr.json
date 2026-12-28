@@ -730,5 +730,8 @@
   "Schema attached from": "Schéma attaché depuis",
   "Arguments": "Arguments",
   "GraphQL variables editor": "Éditeur de variables GraphQL",
-  "WebSocket subscription · {count} event(s)": "Abonnement WebSocket · {count} événement(s)"
+  "WebSocket subscription · {count} event(s)": "Abonnement WebSocket · {count} événement(s)",
+  "File": "Fichier",
+  "Navigation": "Navigation",
+  "Request": "Requête"
 }

@@ -730,5 +730,8 @@
   "Schema attached from": "架构附加自",
   "Arguments": "参数",
   "GraphQL variables editor": "GraphQL 变量编辑器",
-  "WebSocket subscription · {count} event(s)": "WebSocket 订阅 · {count} 个事件"
+  "WebSocket subscription · {count} event(s)": "WebSocket 订阅 · {count} 个事件",
+  "File": "文件",
+  "Navigation": "导航",
+  "Request": "请求"
 }
