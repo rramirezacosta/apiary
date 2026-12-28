@@ -42,7 +42,8 @@ impl Workspace {
         // On Windows the window buttons are native hit-test areas, so the OS
         // posts WM_CLOSE for the close button, Alt+F4 and the taskbar button.
         // Run the same unsaved-changes flow before letting the window go.
-        if cfg!(target_os = "windows") {
+        if cfg!(target_os = "windows") && !self.windows_close_hook_installed {
+            self.windows_close_hook_installed = true;
             let close_workspace = cx.entity();
             window.on_window_should_close(cx, move |window, cx| {
                 close_workspace.update(cx, |this, cx| {
@@ -518,10 +519,9 @@ impl Workspace {
                 let full_label = format!("{method} {path}");
                 let in_flight = tab.active_request.is_some() || tab.sse_streaming;
                 let outcome_color = if !in_flight && !tab.request_result.trim().is_empty() {
-                    let parsed = parse_response(&tab.request_result);
+                    let (status_code, _) = response_status_and_elapsed(&tab.request_result);
                     Some(
-                        parsed
-                            .status_code()
+                        status_code
                             .map(|code| status_color(code, cx.theme()))
                             .unwrap_or(cx.theme().red),
                     )

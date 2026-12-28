@@ -51,15 +51,12 @@ impl Workspace {
                     .iter()
                     .find(|tab| tab.id == tab_id)
                     .map(|tab| {
-                        let parsed = if tab.request_result.trim().is_empty() {
-                            None
+                        let (status_code, elapsed) = if tab.request_result.trim().is_empty() {
+                            (None, None)
                         } else {
-                            Some(parse_response(&tab.request_result))
+                            let (code, metric) = response_status_and_elapsed(&tab.request_result);
+                            (code.map(str::to_string), metric.map(str::to_string))
                         };
-                        let status_code = parsed
-                            .as_ref()
-                            .and_then(|r| r.status_code().map(str::to_string));
-                        let elapsed = parsed.as_ref().and_then(|r| r.metrics.first().cloned());
                         let in_flight = tab.active_request.is_some() || tab.sse_streaming;
                         (tab.method.clone(), status_code, elapsed, in_flight)
                     })

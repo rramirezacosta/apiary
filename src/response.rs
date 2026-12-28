@@ -30,6 +30,22 @@ fn summary_prefix(result: &str) -> Option<&'static str> {
         .find(|prefix| result.starts_with(prefix))
 }
 
+/// Extracts `(status_code, first_metric)` from only the summary line without
+/// allocating or splitting headers/body.
+pub(crate) fn response_status_and_elapsed(result: &str) -> (Option<&str>, Option<&str>) {
+    let first_line = result.lines().next().unwrap_or("");
+    let Some(prefix) = summary_prefix(first_line) else {
+        return (None, None);
+    };
+    let mut parts = first_line.split(" · ");
+    let status_part = parts.next().unwrap_or("");
+    let status_code = status_part
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.split_whitespace().next());
+    let elapsed = parts.next();
+    (status_code, elapsed)
+}
+
 pub(crate) fn parse_response(result: &str) -> ParsedResponse {
     let (summary, headers, body) = split_request_result(result);
     let (status, metrics) = match &summary {

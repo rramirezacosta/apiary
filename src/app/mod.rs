@@ -65,7 +65,7 @@ use crate::{
     },
     proto::{self, ProtoModel},
     proto_lsp::{ProtoCompletionProvider, ProtoHoverProvider},
-    response::parse_response,
+    response::{parse_response, response_status_and_elapsed},
     spec::{self, Format, SpecDocument},
     theme::{ThemePreset, apply_theme_preset},
     ui::{
@@ -683,6 +683,8 @@ struct RequestTab {
     oauth_fetching: bool,
     oauth_feedback: Option<(bool, String)>,
     response_view: ResponseBodyView,
+    /// Cache key for the last text pushed into `response_input` to avoid per-frame JSON formatting.
+    response_editor_sync_key: Option<(u64, ResponseBodyView, usize, usize)>,
     /// Expansion overrides for the JSON response tree, keyed by JSON pointer.
     json_tree_state: HashMap<String, bool>,
     allow_adhoc_body: bool,
@@ -845,6 +847,8 @@ pub struct Workspace {
     vim_message: Option<VimMessage>,
     /// Cached title last passed to `window.set_window_title`.
     last_window_title: String,
+    /// Whether the Windows `WM_CLOSE` handler has been installed on the window.
+    windows_close_hook_installed: bool,
 }
 
 const AUTH_MODES: [&str; 6] = ["none", "bearer", "basic", "header", "query", "cookie"];
@@ -1652,6 +1656,7 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             connection_details_open: false,
             last_window_title: String::new(),
+            windows_close_hook_installed: false,
             hovered_document_tab: None,
             hovered_operation: None,
             problems_drag_origin: None,

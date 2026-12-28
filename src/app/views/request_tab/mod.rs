@@ -464,10 +464,6 @@ impl Workspace {
                 )
             })
             .unwrap_or_default();
-        let tab_snippets = {
-            let live = self.live_request_snippets_for_tab(tab_id, cx);
-            if live.is_empty() { tab_snippets } else { live }
-        };
         let narrow_request_layout = window.bounds().size.width.as_f32() < breakpoint::NARROW;
         let sidebar_collapsed = self.request_sidebar_collapsed || narrow_request_layout;
 
@@ -506,49 +502,74 @@ impl Workspace {
         let canceled = result_text.starts_with("Request canceled");
 
         if !result_text.is_empty() {
-            let pretty_body = if summary.is_some() {
-                body_text.clone()
-            } else {
-                result_text.clone()
-            };
-            let content_type_header = headers_text
-                .lines()
-                .find_map(|line| {
-                    line.split_once(':').and_then(|(name, value)| {
-                        name.trim()
-                            .eq_ignore_ascii_case("content-type")
-                            .then(|| value.trim().to_ascii_lowercase())
-                    })
-                })
-                .unwrap_or_default();
-            let parsed_json = serde_json::from_str::<serde_json::Value>(&pretty_body).ok();
-            let shown_body = if response_view == ResponseBodyView::Raw && !tab_raw_body.is_empty() {
-                tab_raw_body.clone()
-            } else if let Some(json_value) = &parsed_json {
-                if response_view == ResponseBodyView::Raw {
-                    serde_json::to_string(json_value).unwrap_or_else(|_| pretty_body.clone())
-                } else {
-                    serde_json::to_string_pretty(json_value).unwrap_or_else(|_| pretty_body.clone())
-                }
-            } else {
-                pretty_body
-            };
-            let language = if parsed_json.is_some() || content_type_header.contains("json") {
-                "json"
-            } else if content_type_header.contains("yaml") {
-                "yaml"
-            } else if content_type_header.contains("html") {
-                "html"
-            } else if content_type_header.contains("xml") {
-                "xml"
-            } else {
-                "text"
-            };
-            if response_input.read(cx).value() != shown_body {
-                response_input.update(cx, |state, cx| {
-                    state.set_value(shown_body.clone(), window, cx);
-                    state.set_highlighter(language, cx);
+            let sync_key = self
+                .request_tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .map(|tab| {
+                    (
+                        tab.request_generation,
+                        response_view,
+                        result_text.len(),
+                        tab_raw_body.len(),
+                    )
                 });
+            let needs_editor_sync = self
+                .request_tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .is_none_or(|tab| tab.response_editor_sync_key != sync_key);
+            if needs_editor_sync {
+                let pretty_body = if summary.is_some() {
+                    body_text.clone()
+                } else {
+                    result_text.clone()
+                };
+                let content_type_header = headers_text
+                    .lines()
+                    .find_map(|line| {
+                        line.split_once(':').and_then(|(name, value)| {
+                            name.trim()
+                                .eq_ignore_ascii_case("content-type")
+                                .then(|| value.trim().to_ascii_lowercase())
+                        })
+                    })
+                    .unwrap_or_default();
+                let parsed_json = serde_json::from_str::<serde_json::Value>(&pretty_body).ok();
+                let shown_body = if response_view == ResponseBodyView::Raw
+                    && !tab_raw_body.is_empty()
+                {
+                    tab_raw_body.clone()
+                } else if let Some(json_value) = &parsed_json {
+                    if response_view == ResponseBodyView::Raw {
+                        serde_json::to_string(json_value).unwrap_or_else(|_| pretty_body.clone())
+                    } else {
+                        serde_json::to_string_pretty(json_value)
+                            .unwrap_or_else(|_| pretty_body.clone())
+                    }
+                } else {
+                    pretty_body
+                };
+                let language = if parsed_json.is_some() || content_type_header.contains("json") {
+                    "json"
+                } else if content_type_header.contains("yaml") {
+                    "yaml"
+                } else if content_type_header.contains("html") {
+                    "html"
+                } else if content_type_header.contains("xml") {
+                    "xml"
+                } else {
+                    "text"
+                };
+                if response_input.read(cx).value() != shown_body {
+                    response_input.update(cx, |state, cx| {
+                        state.set_value(shown_body.clone(), window, cx);
+                        state.set_highlighter(language, cx);
+                    });
+                }
+                if let Some(tab) = self.request_tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                    tab.response_editor_sync_key = sync_key;
+                }
             }
         }
 
@@ -981,7 +1002,7 @@ impl Workspace {
                 )
             })
             .child({
-                let snippets_for_menu = tab_snippets.clone();
+                let fallback_snippets = tab_snippets.clone();
                 let snippet_ws = workspace.clone();
                 let url_for_menu = url_preview.clone();
                 Button::new(format!("copy-request-snippets-{tab_id}"))
@@ -993,7 +1014,17 @@ impl Workspace {
                         &ui_language,
                         "Copy request snippet in another language",
                     ))
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                        let snippets_for_menu = {
+                            let live = snippet_ws
+                                .read(cx)
+                                .live_request_snippets_for_tab(tab_id, cx);
+                            if live.is_empty() {
+                                fallback_snippets.clone()
+                            } else {
+                                live
+                            }
+                        };
                         let ws = snippet_ws.clone();
                         let url = url_for_menu.clone();
                         let menu =

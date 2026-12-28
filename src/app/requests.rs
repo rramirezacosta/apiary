@@ -324,6 +324,7 @@ impl Workspace {
             oauth_fetching: false,
             oauth_feedback: None,
             response_view: ResponseBodyView::default(),
+            response_editor_sync_key: None,
             json_tree_state: HashMap::new(),
             allow_adhoc_body: false,
             editing_server_url: false,
