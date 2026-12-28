@@ -63,11 +63,22 @@ fn render_schema(
     }
     let indent = "  ".repeat(depth.min(12));
     let reference = schema.get("$ref").and_then(Value::as_str);
-    let type_name = schema
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or("object");
-    let mut details = type_name.to_string();
+    let mut details = match schema.get("type") {
+        Some(Value::String(name)) => name.clone(),
+        Some(Value::Array(items)) => {
+            let joined = items
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" | ");
+            if joined.is_empty() {
+                "object".to_string()
+            } else {
+                joined
+            }
+        }
+        _ => "object".to_string(),
+    };
     if let Some(format) = schema.get("format").and_then(Value::as_str) {
         details.push_str(&format!(" ({format})"));
     }
@@ -181,6 +192,13 @@ fn example_from_schema(
     if let Some(example) = schema.get("example") {
         return Some(example.clone());
     }
+    if let Some(example) = schema
+        .get("examples")
+        .and_then(Value::as_array)
+        .and_then(|examples| examples.first())
+    {
+        return Some(example.clone());
+    }
     if let Some(value) = schema.get("default") {
         return Some(value.clone());
     }
@@ -245,11 +263,17 @@ fn example_from_schema(
         }
         return Some(Value::Object(object));
     }
-    match schema
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or("string")
-    {
+    let primary_type = match schema.get("type") {
+        Some(Value::String(name)) => name.as_str(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|name| *name != "null")
+            .or_else(|| items.iter().filter_map(Value::as_str).next())
+            .unwrap_or("string"),
+        _ => "string",
+    };
+    match primary_type {
         "object" => Some(Value::Object(serde_json::Map::new())),
         "array" => {
             let item = schema

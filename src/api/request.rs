@@ -747,17 +747,24 @@ fn encode_cookie_value(value: &str) -> String {
         .collect()
 }
 
-pub(super) fn is_sensitive_name(name: &str) -> bool {
+pub fn is_sensitive_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase().replace(['-', '_'], "");
     name == "cookie"
         || name == "setcookie"
+        || name == "auth"
+        || name == "pass"
+        || name == "sig"
+        || name == "signature"
         || name.contains("authorization")
         || name.contains("token")
         || name.contains("secret")
         || name.contains("password")
+        || name.contains("passwd")
         || name.contains("apikey")
         || name.contains("key")
         || name.contains("credential")
+        || name.contains("jwt")
+        || name.contains("session")
 }
 
 fn safe_request_url(url: &Url, sensitive_path_values: &[String]) -> String {
@@ -772,7 +779,7 @@ fn safe_request_url(url: &Url, sensitive_path_values: &[String]) -> String {
     redact_sensitive_url(&safe_url)
 }
 
-pub(super) fn redact_json_body(body: &str) -> Option<String> {
+pub fn redact_json_body(body: &str) -> Option<String> {
     fn redact(value: &mut Value) {
         match value {
             Value::Object(object) => {

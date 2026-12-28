@@ -24,7 +24,8 @@ pub use model::{
 pub use request::{
     AuthInput, BuiltRequest, MultipartField, MultipartValue, RequestExtras, apply_auth,
     build_request, build_request_with_extras, encode_form_urlencoded, encode_multipart_form,
-    guess_mime_type, redact_sensitive_url, safe_url_for_display, substitute_env_vars,
+    guess_mime_type, is_sensitive_name, redact_json_body, redact_sensitive_url,
+    safe_url_for_display, substitute_env_vars,
 };
 pub use schema::{
     format_example_for_media_type, media_type_example, operation_schema_references, schema_lines,
@@ -987,5 +988,81 @@ mod tests {
                 .iter()
                 .any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
         );
+    }
+
+    #[test]
+    fn enforces_rfc6265_cookie_rules_and_expires() {
+        let mut jar = super::CookieJar::new();
+        let https = url::Url::parse("https://api.example.com/v1/login").unwrap();
+        let http = url::Url::parse("http://api.example.com/v1/login").unwrap();
+        let ip = url::Url::parse("https://10.0.0.1/").unwrap();
+
+        // Reject single-label TLD Domain and IP Domain attributes.
+        jar.store_from_headers(&https, &["bad=1; Domain=com".to_string()], 1_000);
+        jar.store_from_headers(&ip, &["ipbad=1; Domain=0.1".to_string()], 1_000);
+        assert_eq!(jar.len(1_000), 0);
+
+        // Reject Secure / __Host- / __Secure- from plain HTTP.
+        jar.store_from_headers(
+            &http,
+            &[
+                "sec=1; Secure".to_string(),
+                "__Host-a=1; Secure; Path=/".to_string(),
+            ],
+            1_000,
+        );
+        assert_eq!(jar.len(1_000), 0);
+
+        // Parse RFC 1123 Expires and delete on past Expires.
+        jar.store_from_headers(
+            &https,
+            &["exp=yes; Path=/; Expires=Wed, 01 Jan 2025 00:00:00 GMT".to_string()],
+            1_700_000_000,
+        );
+        assert!(jar.cookie_header_for_url(&https, 1_700_000_000).is_some());
+        assert!(jar.cookie_header_for_url(&https, 1_800_000_000).is_none());
+    }
+
+    #[test]
+    fn supports_openapi31_type_arrays_examples_and_nullable_combinators() {
+        let schema = json!({
+            "type": ["string", "null"],
+            "examples": ["hello"]
+        });
+        let lines = schema_lines("value", &schema, &[]);
+        assert!(lines.iter().any(|l| l.contains("string | null")));
+        let example = media_type_example(&json!({"schema": schema}), &[]);
+        assert_eq!(example, Some(json!("hello")));
+
+        let spec = json!({
+            "paths": {
+                "/item": {
+                    "get": {
+                        "responses": {
+                            "200": {
+                                "description": "ok",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {
+                                            "nullable": true,
+                                            "oneOf": [{"type": "string"}, {"type": "integer"}]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let op = operations(&spec).remove(0);
+        let report = super::validate_response_against_operation(
+            &op,
+            &[],
+            200,
+            Some("application/json"),
+            "null",
+        );
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
     }
 }
