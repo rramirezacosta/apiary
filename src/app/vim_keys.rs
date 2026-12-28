@@ -321,10 +321,10 @@ impl Workspace {
         if !self.settings.vim_mode || event.button != MouseButton::Left {
             return;
         }
-        if self
-            .active()
-            .is_some_and(|document| document.vim_engine.summary().insert)
-        {
+        if self.active().is_some_and(|document| {
+            let summary = document.vim_engine.summary();
+            summary.insert || summary.command_line.is_some()
+        }) {
             return;
         }
         let Some((editor, text, _)) = self.vim_editor_context(cx) else {
@@ -836,8 +836,13 @@ impl Workspace {
         cx.spawn(async move |workspace, cx| {
             timer.await;
             let _ = workspace.update(cx, |workspace, cx| {
-                workspace.vim_bell_until = None;
-                cx.notify();
+                if workspace
+                    .vim_bell_until
+                    .is_some_and(|deadline| deadline <= Instant::now())
+                {
+                    workspace.vim_bell_until = None;
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -948,13 +953,35 @@ impl Workspace {
         let fallback_line_height = self.settings.editor_font_size as f32
             * self.settings.editor_line_spacing_percent as f32
             / 100.0;
+        let (viewport, columns) = {
+            let state = editor.read(cx);
+            (
+                self.vim_viewport(state, fallback_line_height),
+                self.vim_columns(state),
+            )
+        };
+        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+        let buffer_name = self
+            .active()
+            .map(|document| match &document.path {
+                Some(path) => path.display().to_string(),
+                None => document.title.clone(),
+            })
+            .unwrap_or_default();
         let (outcome, visual_was_active) = {
-            let Some(engine) = self.active_mut().map(|document| &mut document.vim_engine) else {
+            let Some(document) = self.active_mut() else {
                 return;
             };
+            let (undo_hints, redo_hints) = document.vim_undo.cursor_hints();
+            let engine = &mut document.vim_engine;
             if !engine.has_pending_prefix() {
                 return;
             }
+            engine.set_viewport(Some(viewport));
+            engine.set_columns(columns);
+            engine.set_clipboard_read(clipboard);
+            engine.set_buffer_name(buffer_name);
+            engine.set_history_hints(undo_hints, redo_hints, engine.summary().cursor_offset);
             let visual_was_active = engine.summary().visual;
             (engine.pending_timeout(&text), visual_was_active)
         };
